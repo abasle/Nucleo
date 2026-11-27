@@ -1,0 +1,633 @@
+#include "Engine.h"
+#include "ProjectLock.h"
+
+#include "nucleo/core/JsonFile.h"
+#include "nucleo/core/Time.h"
+#include "nucleo/core/Version.h"
+
+#include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QJsonDocument>
+#include <QSysInfo>
+#include <QUuid>
+#include <algorithm>
+#include <csignal>
+#include <sys/types.h>
+#include <unistd.h>
+
+namespace nucleo {
+
+namespace {
+QString jf(const QString &dir, const char *name) { return dir + QLatin1Char('/') + QLatin1String(name); }
+int jobNumber(const QString &name) { return name.mid(1).toInt(); }
+} // namespace
+
+Engine::Engine(Config config, QObject *parent)
+    : QObject(parent), m_config(std::move(config)), m_layout(m_config.storageRoot),
+      m_recorder(m_config, m_layout), m_instance(QUuid::createUuid().toString(QUuid::WithoutBraces))
+{
+    connect(&m_tick, &QTimer::timeout, this, &Engine::tick);
+    connect(&m_slurmTimer, &QTimer::timeout, this, &Engine::pollSlurm);
+    connect(&m_sampleTimer, &QTimer::timeout, this, &Engine::sampleLocal);
+    connect(&m_heartbeat, &QTimer::timeout, this, &Engine::heartbeat);
+}
+
+Engine::~Engine() { stop(); }
+
+bool Engine::loadApps(QString *error)
+{
+    m_apps.clear();
+    for (const QString &dir : m_config.registrationDirs) {
+        const QStringList files = QDir(dir).entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+        for (const QString &f : files) {
+            Registration r;
+            QString e;
+            if (!Registration::load(dir + QLatin1Char('/') + f, &r, &e)) {
+                if (error) *error = e;
+                return false;
+            }
+            if (m_apps.contains(r.app)) {
+                if (error) *error = QStringLiteral("app %1 is registered twice (%2 and %3)").arg(r.app, m_apps.value(r.app).sourceFile, r.sourceFile);
+                return false;
+            }
+            qInfo().noquote() << "registered app" << r.app << r.version << "with" << r.tasks.size() << "tasks from" << r.sourceFile;
+            m_apps.insert(r.app, r);
+        }
+    }
+    return true;
+}
+
+bool Engine::start(QString *error)
+{
+    if (!QDir(m_config.storageRoot).exists()) {
+        if (error) *error = QStringLiteral("storage root %1 does not exist").arg(m_config.storageRoot);
+        return false;
+    }
+    if (!QFileInfo(m_config.nucleoRun).isExecutable()) {
+        if (error) *error = QStringLiteral("nucleo-run %1 is not executable").arg(m_config.nucleoRun);
+        return false;
+    }
+    if (!loadApps(error))
+        return false;
+    qInfo().noquote() << "Nucleo" << NUCLEO_VERSION << "instance" << m_instance << "as" << serviceUser()
+                      << "storage" << m_config.storageRoot;
+    for (const auto &app : std::as_const(m_apps)) {
+        QString e;
+        if (!m_recorder.mariadb(app.app, &e))
+            qWarning().noquote() << "MariaDB record unavailable for" << app.app << ":" << e;
+    }
+    recover();
+    m_tick.start(1000);
+    m_slurmTimer.start(m_config.slurmPollS * 1000);
+    m_sampleTimer.start(5000);
+    m_heartbeat.start(30000);
+    return true;
+}
+
+void Engine::stop()
+{
+    m_tick.stop();
+    m_slurmTimer.stop();
+    m_sampleTimer.stop();
+    m_heartbeat.stop();
+    // Running local jobs keep running (their nucleo-run writes the files); a restart re-attaches.
+    for (auto &a : m_active)
+        if (a->process && !a->preparing) {
+            a->process->disconnect(this);
+            a->process->setParent(nullptr);
+        }
+    for (const QString &dir : std::as_const(m_locked))
+        ProjectLock::release(dir, m_instance);
+    m_locked.clear();
+}
+
+// ---------------------------------------------------------------- projects
+
+Result Engine::appFor(const QString &app, const QString &user, const Registration **reg)
+{
+    const auto it = m_apps.constFind(app);
+    if (it == m_apps.constEnd())
+        return Result::fail(404, "not_found", QStringLiteral("no app %1").arg(app));
+    if (!isSafePathPart(user))
+        return Result::fail(400, "bad_request", QStringLiteral("invalid user"));
+    if (reg) *reg = &it.value();
+    return {};
+}
+
+Result Engine::lock(const QString &dir)
+{
+    QString holder;
+    if (!ProjectLock::acquire(dir, m_instance, &holder))
+        return Result::fail(409, "project_locked", QStringLiteral("project is locked by another Nucleo on %1").arg(holder),
+                            {{"holder", holder}});
+    m_locked.insert(dir);
+    return {};
+}
+
+Result Engine::lock(const Project &p) { return lock(m_layout.projectDir(p.user, p.app, p.folder)); }
+
+void Engine::heartbeat()
+{
+    for (const QString &dir : std::as_const(m_locked)) {
+        QString holder;
+        if (!ProjectLock::acquire(dir, m_instance, &holder))
+            qCritical().noquote() << "lost the lock of" << dir << "to" << holder;
+    }
+    m_recorder.retryBehind();
+}
+
+Result Engine::listProjects(const QString &app, const QString &user, QList<Project> *out)
+{
+    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+    const QString dir = m_layout.appDir(user, app);
+    const QStringList folders = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &f : folders) {
+        Project p;
+        QJsonObject o;
+        if (readJsonObject(dir + QLatin1Char('/') + f + QStringLiteral("/project.json"), &o, nullptr)
+            && Project::fromJson(o, &p, nullptr))
+            out->append(p);
+    }
+    std::sort(out->begin(), out->end(), [](const Project &a, const Project &b) { return a.number < b.number; });
+    return {};
+}
+
+Result Engine::createProject(const QString &app, const QString &user, const QString &name, Project *out)
+{
+    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+    QString e;
+    if (!m_launcher.canActFor(user, &e))
+        return Result::fail(403, "forbidden", e);
+    // Project numbers are never reused: projects.json keeps the next one.
+    const QString index = m_layout.projectsIndex(user, app);
+    QJsonObject idx;
+    readJsonObject(index, &idx, nullptr);
+    QList<Project> existing;
+    listProjects(app, user, &existing);
+    int next = std::max(idx.value("next_project").toInt(1), existing.isEmpty() ? 1 : existing.last().number + 1);
+    Project p;
+    p.app = app;
+    p.user = user;
+    p.number = next;
+    p.name = name.trimmed();
+    p.folder = projectFolderName(next, p.name, QDate::currentDate());
+    p.created = p.updated = isoNow();
+    const QString dir = m_layout.projectDir(user, app, p.folder);
+    if (QFileInfo::exists(dir))
+        return Result::fail(409, "bad_request", QStringLiteral("%1 already exists").arg(p.folder));
+    if (!QDir().mkpath(dir))
+        return Result::fail(500, "internal", QStringLiteral("cannot create %1").arg(dir));
+    if (Result r = lock(dir); !r.ok()) return r;
+    idx.insert("next_project", next + 1);
+    if (!writeJsonAtomic(index, idx, &e) || !m_recorder.writeProject(p, &e))
+        return Result::fail(500, "internal", e);
+    qInfo().noquote() << "project created" << user << app << p.folder;
+    *out = p;
+    return {};
+}
+
+Result Engine::loadProject(const QString &app, const QString &user, const QString &folder, Project *out)
+{
+    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+    if (!isSafePathPart(folder))
+        return Result::fail(400, "bad_request", QStringLiteral("invalid project"));
+    QJsonObject o;
+    QString e;
+    if (!readJsonObject(m_layout.projectDir(user, app, folder) + QStringLiteral("/project.json"), &o, &e))
+        return Result::fail(404, "not_found", QStringLiteral("no project %1").arg(folder));
+    if (!Project::fromJson(o, out, &e))
+        return Result::fail(500, "internal", e);
+    return {};
+}
+
+Result Engine::getProject(const QString &app, const QString &user, const QString &folder, Project *out)
+{
+    return loadProject(app, user, folder, out);
+}
+
+Result Engine::updateProject(const QString &app, const QString &user, const QString &folder, const QJsonObject &patch, Project *out)
+{
+    Project p;
+    if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
+    if (Result r = lock(p); !r.ok()) return r;
+    if (patch.contains("name")) p.name = patch.value("name").toString().trimmed();
+    if (patch.contains("archived")) p.archived = patch.value("archived").toBool();
+    p.updated = isoNow();
+    QString e;
+    if (!m_recorder.writeProject(p, &e))
+        return Result::fail(500, "internal", e);
+    *out = p;
+    return {};
+}
+
+bool Engine::reloadApps(QString *error)
+{
+    QHash<QString, Registration> before = m_apps;
+    if (!loadApps(error)) {
+        m_apps = before;
+        return false;
+    }
+    return true;
+}
+
+bool Engine::readJob(const QString &dir, Job *out, QString *error) const
+{
+    QJsonObject o;
+    return readJsonObject(jf(dir, jobfile::kJob), &o, error) && Job::fromJson(o, out, error);
+}
+
+Result Engine::findJob(const QString &app, const QString &user, const QString &folder, const QString &job, Job *out)
+{
+    Project p;
+    if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
+    if (!isSafePathPart(job))
+        return Result::fail(400, "bad_request", QStringLiteral("invalid job"));
+    Job j;
+    j.app = app; j.user = user; j.project = folder; j.name = job;
+    if (Active *a = active(j)) { *out = a->job; return {}; }
+    QString e;
+    if (!readJob(m_layout.jobDir(user, app, folder, job), out, &e))
+        return Result::fail(404, "not_found", QStringLiteral("no job %1 in %2").arg(job, folder));
+    return {};
+}
+
+Result Engine::getJob(const QString &app, const QString &user, const QString &folder, const QString &job, Job *out)
+{
+    return findJob(app, user, folder, job, out);
+}
+
+Result Engine::listJobs(const QString &app, const QString &user, const QString &folder, QList<Job> *out)
+{
+    Project p;
+    if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
+    const QString dir = m_layout.projectDir(user, app, folder);
+    QStringList names = QDir(dir).entryList({QStringLiteral("J*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) { return jobNumber(a) < jobNumber(b); });
+    for (const QString &n : names) {
+        Job j;
+        if (findJob(app, user, folder, n, &j).ok())
+            out->append(j);
+    }
+    return {};
+}
+
+bool Engine::commit(Job &job, std::optional<JobState> to, const QString &cause, const QString &by, Result *r)
+{
+    QString e;
+    if (!m_recorder.commit(job, to, cause, by, &e)) {
+        qCritical().noquote() << "cannot record" << key(job) << ":" << e;
+        if (r) *r = Result::fail(to && !canMove(job.state, *to) ? 409 : 500,
+                                 to && !canMove(job.state, *to) ? "invalid_transition" : "internal", e);
+        return false;
+    }
+    const QString k = key(job);
+    if (isActive(job.state)) {
+        auto it = m_active.find(k);
+        if (it == m_active.end())
+            it = m_active.insert(k, std::make_shared<Active>());
+        (*it)->job = job;
+    } else {
+        m_active.remove(k);
+    }
+    if (to)
+        qInfo().noquote() << k << "->" << toString(job.state) << "(" + cause + ")";
+    emit jobChanged(job);
+    return true;
+}
+
+QStringList Engine::childrenOf(const Job &job)
+{
+    QList<Job> jobs;
+    listJobs(job.app, job.user, job.project, &jobs);
+    QStringList out;
+    for (const Job &j : jobs)
+        if (j.parents.contains(job.name))
+            out << j.name;
+    return out;
+}
+
+bool Engine::parentsWouldCycle(const Job &job, const QStringList &parents)
+{
+    // A cycle exists if `job` is an ancestor of one of the new parents.
+    QStringList todo = parents;
+    QSet<QString> seen;
+    while (!todo.isEmpty()) {
+        const QString n = todo.takeFirst();
+        if (n == job.name) return true;
+        if (seen.contains(n)) continue;
+        seen.insert(n);
+        Job p;
+        if (findJob(job.app, job.user, job.project, n, &p).ok())
+            todo << p.parents;
+    }
+    return false;
+}
+
+Result Engine::createJob(const QString &app, const QString &user, const QString &folder, const QJsonObject &req,
+                         const SubmittedBy &by, Job *out)
+{
+    const Registration *reg = nullptr;
+    if (Result r = appFor(app, user, &reg); !r.ok()) return r;
+    QString e;
+    if (!m_launcher.canActFor(user, &e))
+        return Result::fail(403, "forbidden", e);
+    Project project;
+    if (Result r = loadProject(app, user, folder, &project); !r.ok()) return r;
+    if (Result r = lock(project); !r.ok()) return r;
+    const QString taskName = req.value("task").toString();
+    const auto spec = reg->tasks.constFind(taskName);
+    if (spec == reg->tasks.constEnd())
+        return Result::fail(404, "not_found", QStringLiteral("app %1 has no task %2").arg(app, taskName));
+
+    QJsonObject params;
+    QJsonArray errs;
+    for (const auto &pe : spec->validate(req.value("params").toObject(), &params)) errs.append(pe.toJson());
+    QStringList parents = spec->jobPickerValues(params);
+    for (const auto &p : req.value("parents").toArray())
+        if (!parents.contains(p.toString())) parents << p.toString();
+    for (const QString &p : std::as_const(parents)) {
+        Job pj;
+        if (!findJob(app, user, folder, p, &pj).ok()) {
+            errs.append(QJsonObject{{"param", "parents"}, {"message", QStringLiteral("no job %1 in this project").arg(p)}});
+            continue;
+        }
+        for (const auto &ps : spec->params)
+            if (ps.type == QLatin1String("job_picker") && params.value(ps.id).toString() == p
+                && !ps.jobTypes.isEmpty() && !ps.jobTypes.contains(pj.task))
+                errs.append(QJsonObject{{"param", ps.id}, {"message", QStringLiteral("%1 is a %2 job, not %3").arg(p, pj.task, ps.jobTypes.join(", "))}});
+    }
+    Execution ex;
+    if (!spec->resolveExecution(req.value("execution").toObject(), &ex, &e))
+        errs.append(QJsonObject{{"param", "execution"}, {"message", e}});
+    if (!errs.isEmpty())
+        return Result::fail(400, "invalid_params", QStringLiteral("invalid parameters"), {{"errors", errs}});
+
+    Job job;
+    job.app = app;
+    job.user = user;
+    job.project = folder;
+    job.name = QStringLiteral("J%1").arg(project.nextJob);
+    job.task = taskName;
+    job.title = req.value("title").toString(spec->title);
+    job.parents = parents;
+    job.execution = ex;
+    job.submittedBy = by;
+    job.nucleoVersion = QStringLiteral(NUCLEO_VERSION);
+    project.nextJob++;
+    project.updated = isoNow();
+    if (!m_recorder.writeProject(project, &e))
+        return Result::fail(500, "internal", e);
+    const QString dir = dirOf(job);
+    if (!QDir().mkpath(dir) || !writeJsonAtomic(jf(dir, jobfile::kParams), params, &e))
+        return Result::fail(500, "internal", e.isEmpty() ? QStringLiteral("cannot create %1").arg(dir) : e);
+    if (!m_recorder.create(job, by.user, &e))
+        return Result::fail(500, "internal", e);
+    emit jobChanged(job);
+    qInfo().noquote() << key(job) << "created, task" << taskName << "by" << by.user << "(" + by.client + ")";
+    if (req.value("submit").toBool())
+        submitInternal(job, by.user);
+    *out = job;
+    return {};
+}
+
+Result Engine::updateJob(const QString &app, const QString &user, const QString &folder, const QString &name,
+                         const QJsonObject &patch, Job *out)
+{
+    const Registration *reg = nullptr;
+    if (Result r = appFor(app, user, &reg); !r.ok()) return r;
+    Job job;
+    if (Result r = findJob(app, user, folder, name, &job); !r.ok()) return r;
+    Project project;
+    loadProject(app, user, folder, &project);
+    if (Result r = lock(project); !r.ok()) return r;
+    const bool editsDraft = patch.contains("params") || patch.contains("title") || patch.contains("execution") || patch.contains("parents");
+    if (editsDraft && job.state != JobState::Draft)
+        return Result::fail(409, "invalid_transition", QStringLiteral("%1 is %2; only draft jobs can be edited").arg(name, toString(job.state)));
+    QString e;
+    if (editsDraft) {
+        const TaskSpec &spec = reg->tasks.value(job.task);
+        QJsonObject current;
+        readJsonObject(jf(dirOf(job), jobfile::kParams), &current, nullptr);
+        QJsonObject requested = patch.contains("params") ? patch.value("params").toObject() : current;
+        QJsonObject params;
+        QJsonArray errs;
+        for (const auto &pe : spec.validate(requested, &params)) errs.append(pe.toJson());
+        QStringList parents = spec.jobPickerValues(params);
+        for (const auto &p : patch.value("parents").toArray())
+            if (!parents.contains(p.toString())) parents << p.toString();
+        for (const QString &p : std::as_const(parents)) {
+            Job pj;
+            if (!findJob(app, user, folder, p, &pj).ok())
+                errs.append(QJsonObject{{"param", "parents"}, {"message", QStringLiteral("no job %1 in this project").arg(p)}});
+        }
+        if (parentsWouldCycle(job, parents))
+            return Result::fail(409, "cycle", QStringLiteral("these parents would make a cycle through %1").arg(name));
+        Execution ex = job.execution;
+        if (patch.contains("execution") && !spec.resolveExecution(patch.value("execution").toObject(), &ex, &e))
+            errs.append(QJsonObject{{"param", "execution"}, {"message", e}});
+        if (!errs.isEmpty())
+            return Result::fail(400, "invalid_params", QStringLiteral("invalid parameters"), {{"errors", errs}});
+        if (!writeJsonAtomic(jf(dirOf(job), jobfile::kParams), params, &e))
+            return Result::fail(500, "internal", e);
+        job.parents = parents;
+        job.execution = ex;
+        if (patch.contains("title")) job.title = patch.value("title").toString();
+    }
+    if (patch.contains("notes"))
+        job.notes = patch.value("notes").toString();
+    Result r;
+    if (!commit(job, std::nullopt, {}, user, &r)) return r;
+    *out = job;
+    return {};
+}
+
+void Engine::submitInternal(Job &job, const QString &by)
+{
+    commit(job, JobState::Waiting, QStringLiteral("submit"), by);
+}
+
+Result Engine::jobAction(const QString &app, const QString &user, const QString &folder, const QString &name,
+                         const QString &action, const SubmittedBy &by, Job *out)
+{
+    Job job;
+    if (Result r = findJob(app, user, folder, name, &job); !r.ok()) return r;
+    Project project;
+    loadProject(app, user, folder, &project);
+    if (Result r = lock(project); !r.ok()) return r;
+    QString e;
+    if (!m_launcher.canActFor(user, &e))
+        return Result::fail(403, "forbidden", e);
+    auto bad = [&](const QString &why) {
+        return Result::fail(409, "invalid_transition", QStringLiteral("cannot %1 %2: %3").arg(action, name, why));
+    };
+    Result r;
+    Active *a = active(job);
+
+    if (action == QLatin1String("submit")) {
+        if (job.state != JobState::Draft) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        if (!commit(job, JobState::Waiting, QStringLiteral("submit"), by.user, &r)) return r;
+    } else if (action == QLatin1String("hold")) {
+        const bool localQueued = job.state == JobState::Queued && job.execution.mode == QLatin1String("local")
+                                 && !(a && (a->preparing || a->process));
+        if (job.state != JobState::Waiting && !localQueued)
+            return bad(QStringLiteral("only waiting jobs and local queued jobs not yet started can be held"));
+        if (!commit(job, JobState::Draft, QStringLiteral("hold"), by.user, &r)) return r;
+    } else if (action == QLatin1String("cancel")) {
+        if (job.state == JobState::Draft || job.state == JobState::Waiting
+            || (job.state == JobState::Queued && job.execution.slurmJobId.isEmpty() && !(a && a->process && !a->preparing))) {
+            if (a && a->preparing && a->process) { a->process->disconnect(this); a->process->kill(); }
+            if (!commit(job, JobState::Cancelled, QStringLiteral("cancel"), by.user, &r)) return r;
+        } else if (job.state == JobState::Queued || job.state == JobState::Running || job.state == JobState::Paused) {
+            if (!a) return Result::fail(500, "internal", QStringLiteral("%1 is not tracked").arg(name));
+            a->cancelRequested = true;
+            if (job.execution.mode == QLatin1String("slurm")) {
+                QProcess::startDetached(QStringLiteral("scancel"), {job.execution.slurmJobId});
+                qInfo().noquote() << key(job) << "scancel" << job.execution.slurmJobId;
+            } else {
+                const pid_t pgid = pid_t(job.local.pid);
+                ::kill(-pgid, SIGTERM);
+                if (job.state == JobState::Paused) ::kill(-pgid, SIGCONT);
+                QTimer::singleShot(10000, this, [pgid] { ::kill(-pgid, SIGKILL); });
+                qInfo().noquote() << key(job) << "SIGTERM to process group" << pgid;
+            }
+        } else {
+            return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        }
+    } else if (action == QLatin1String("pause") || action == QLatin1String("resume")) {
+        const bool pause = action == QLatin1String("pause");
+        if (job.execution.mode != QLatin1String("local")) return bad(QStringLiteral("only local jobs can be paused"));
+        if (job.state != (pause ? JobState::Running : JobState::Paused)) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        ::kill(-pid_t(job.local.pid), pause ? SIGSTOP : SIGCONT);
+        if (!commit(job, pause ? JobState::Paused : JobState::Running, action, by.user, &r)) return r;
+    } else if (action == QLatin1String("rerun")) {
+        if (!isTerminal(job.state)) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        const QString dir = dirOf(job);
+        const QString dest = dir + QStringLiteral("/attempts/") + QString::number(job.attempt);
+        QDir().mkpath(dest);
+        const QStringList keep{jobfile::kJob, jobfile::kParams, jobfile::kEvents, jobfile::kAttempts};
+        for (const QString &f : QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot))
+            if (!keep.contains(f) && !QFile::rename(dir + QLatin1Char('/') + f, dest + QLatin1Char('/') + f))
+                return Result::fail(500, "internal", QStringLiteral("cannot move %1 to %2").arg(f, dest));
+        job.attempt++;
+        job.runId.clear();
+        job.exitCode.reset();
+        job.error.clear();
+        job.local = {};
+        job.execution.slurmJobId.clear();
+        job.execution.slurmState.clear();
+        job.stale = false;
+        job.toolsVersion.clear();
+        if (!commit(job, JobState::Draft, QStringLiteral("rerun"), by.user, &r)) return r;
+        for (const QString &c : childrenOf(job)) {
+            Job child;
+            if (findJob(app, user, folder, c, &child).ok() && child.state == JobState::Succeeded && !child.stale) {
+                child.stale = true;
+                commit(child, std::nullopt, {}, QStringLiteral("service"));
+            }
+        }
+    } else if (action == QLatin1String("copy")) {
+        QJsonObject params;
+        readJsonObject(jf(dirOf(job), jobfile::kParams), &params, nullptr);
+        QJsonObject ex = job.execution.toJson();
+        for (const char *k : {"slurm_job_id", "slurm_state"}) ex.remove(QLatin1String(k));
+        for (auto it = ex.begin(); it != ex.end();)
+            it = it.value().isNull() ? ex.erase(it) : it + 1;
+        Job copy;
+        const Result cr = createJob(app, user, folder,
+                                    {{"task", job.task}, {"title", job.title + QStringLiteral(" (copy)")}, {"params", params},
+                                     {"parents", QJsonArray::fromStringList(job.parents)}, {"execution", ex}},
+                                    by, &copy);
+        if (!cr.ok()) return cr;
+        *out = copy;
+        return {};
+    } else {
+        return Result::fail(400, "bad_request", QStringLiteral("unknown action %1").arg(action));
+    }
+    if (Active *now = active(job)) *out = now->job; else *out = job;
+    return {};
+}
+
+Result Engine::deleteJob(const QString &app, const QString &user, const QString &folder, const QString &name)
+{
+    Job job;
+    if (Result r = findJob(app, user, folder, name, &job); !r.ok()) return r;
+    Project project;
+    loadProject(app, user, folder, &project);
+    if (Result r = lock(project); !r.ok()) return r;
+    if (job.state != JobState::Draft && !isTerminal(job.state))
+        return Result::fail(409, "invalid_transition", QStringLiteral("%1 is %2; cancel it first").arg(name, toString(job.state)));
+    const QStringList children = childrenOf(job);
+    if (!children.isEmpty())
+        return Result::fail(409, "has_children", QStringLiteral("%1 is a parent of %2").arg(name, children.join(", ")),
+                            {{"children", QJsonArray::fromStringList(children)}});
+    if (!QDir(dirOf(job)).removeRecursively())
+        return Result::fail(500, "internal", QStringLiteral("cannot remove %1").arg(dirOf(job)));
+    m_recorder.removeJob(job);
+    qInfo().noquote() << key(job) << "deleted by" << user;
+    return {};
+}
+
+void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done)
+{
+    const Registration *reg = nullptr;
+    if (Result r = appFor(app, user, &reg); !r.ok()) { done(r, {}); return; }
+    if (!reg->quickRequests.contains(name)) {
+        done(Result::fail(404, "not_found", QStringLiteral("app %1 has no quick request %2").arg(app, name)), {});
+        return;
+    }
+    QString e;
+    if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
+    auto *p = new QProcess(this);
+    Execution ex;
+    m_launcher.prepare(*p, user, m_launcher.environment(user, *reg, ex), QDir::tempPath());
+    const QString argsJson = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+    auto timer = new QTimer(p);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
+    connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
+        const QByteArray out = p->readAllStandardOutput();
+        const QByteArray err = p->readAllStandardError();
+        p->deleteLater();
+        const QJsonDocument d = QJsonDocument::fromJson(out.trimmed().split('\n').last());
+        if (status != QProcess::NormalExit || !d.isObject()) {
+            qWarning().noquote() << "quick" << app << name << "for" << user << "failed:" << (status != QProcess::NormalExit ? QStringLiteral("killed or timed out") : QStringLiteral("no JSON")) << err;
+            done(Result::fail(502, "tools_failed", QStringLiteral("%1 quick %2 failed").arg(reg->app, name), {{"stderr", QString::fromUtf8(err)}}), {});
+            return;
+        }
+        if (code != 0) {
+            done(Result::fail(502, "tools_failed", d.object().value("error").toString(QStringLiteral("quick request failed")),
+                              {{"exit_code", code}}), {});
+            return;
+        }
+        done({}, d.object());
+    });
+    connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError pe) {
+        if (pe != QProcess::FailedToStart) return;
+        p->deleteLater();
+        done(Result::fail(502, "tools_failed", QStringLiteral("cannot start %1: %2").arg(reg->toolsProgram, p->errorString())), {});
+    });
+    p->start(reg->toolsProgram, {QStringLiteral("quick"), name, QStringLiteral("--args"), argsJson});
+    timer->start(30000);
+}
+
+QJsonObject Engine::status() const
+{
+    QJsonArray jobs;
+    int cpus = 0;
+    for (const auto &a : m_active) {
+        jobs.append(QJsonObject{{"job", key(a->job)}, {"state", toString(a->job.state)}, {"mode", a->job.execution.mode},
+                                {"slurm_job_id", a->job.execution.slurmJobId}, {"preparing", a->preparing}});
+        if (a->job.execution.mode == QLatin1String("local") && (a->job.state == JobState::Running || a->job.state == JobState::Paused))
+            cpus += a->job.execution.cpus;
+    }
+    QJsonArray apps;
+    for (const auto &r : m_apps) apps.append(r.app);
+    return {{"version", QStringLiteral(NUCLEO_VERSION)}, {"instance", m_instance}, {"user", serviceUser()},
+            {"host", QSysInfo::machineHostName()}, {"apps", apps}, {"active_jobs", jobs}, {"local_cpus_used", cpus},
+            {"local_cpus_max", m_config.maxCpus}, {"records_behind", QJsonArray::fromStringList(m_recorder.behind())}};
+}
+
+} // namespace nucleo

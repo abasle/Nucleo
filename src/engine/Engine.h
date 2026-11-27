@@ -1,0 +1,152 @@
+#pragma once
+#include "Config.h"
+#include "Launcher.h"
+#include "Recorder.h"
+
+#include "nucleo/core/Job.h"
+#include "nucleo/core/Project.h"
+#include "nucleo/core/Registration.h"
+
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QProcess>
+#include <QSet>
+#include <QTimer>
+#include <functional>
+#include <memory>
+
+namespace nucleo {
+
+// Outcome of an engine operation; `code` is empty on success (design §11.2 error codes).
+struct Result {
+    int http = 200;
+    QString code;
+    QString message;
+    QJsonObject details;
+    bool ok() const { return code.isEmpty(); }
+    static Result fail(int http, const QString &code, const QString &message, const QJsonObject &details = {})
+    {
+        return Result{http, code, message, details};
+    }
+    QJsonObject toJson() const { return {{"error", QJsonObject{{"code", code}, {"message", message}, {"details", details}}}}; }
+};
+
+// The service's job engine: projects, jobs, scheduler, local and SLURM runners, recovery,
+// check-and-repair. Single-threaded (Qt event loop). The web API calls into it.
+class Engine : public QObject {
+    Q_OBJECT
+public:
+    explicit Engine(Config config, QObject *parent = nullptr);
+    ~Engine() override;
+
+    // Loads registrations, recovers active jobs from the storage tree, starts the timers.
+    bool start(QString *error);
+    // Loads registrations only (for `nucleo check`).
+    bool loadApps(QString *error);
+    void stop();
+
+    const Config &config() const { return m_config; }
+    const QHash<QString, Registration> &apps() const { return m_apps; }
+    QString serviceUser() const { return m_launcher.serviceUser(); }
+    bool isAdmin(const QString &user) const { return m_config.admins.contains(user); }
+    Recorder &recorder() { return m_recorder; }
+
+    Result listProjects(const QString &app, const QString &user, QList<Project> *out);
+    Result createProject(const QString &app, const QString &user, const QString &name, Project *out);
+    Result getProject(const QString &app, const QString &user, const QString &folder, Project *out);
+    // patch: {name, archived}
+    Result updateProject(const QString &app, const QString &user, const QString &folder, const QJsonObject &patch, Project *out);
+    QString storagePath(const QString &user, const QString &app) const { return m_layout.appDir(user, app); }
+    QString jobPath(const Job &j) const { return dirOf(j); }
+    bool reloadApps(QString *error);
+    Result listJobs(const QString &app, const QString &user, const QString &folder, QList<Job> *out);
+    Result getJob(const QString &app, const QString &user, const QString &folder, const QString &job, Job *out);
+    // req: {task, title, params, parents, execution, submit}
+    Result createJob(const QString &app, const QString &user, const QString &folder, const QJsonObject &req,
+                     const SubmittedBy &by, Job *out);
+    // patch: {title, params, parents, execution} (draft only), {notes} (any state)
+    Result updateJob(const QString &app, const QString &user, const QString &folder, const QString &job,
+                     const QJsonObject &patch, Job *out);
+    // action: submit, hold, cancel, pause, resume, rerun, copy
+    Result jobAction(const QString &app, const QString &user, const QString &folder, const QString &job,
+                     const QString &action, const SubmittedBy &by, Job *out);
+    Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job);
+
+    using QuickDone = std::function<void(const Result &, const QJsonObject &)>;
+    void quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done);
+
+    // Check-and-repair (design §10.2). Empty filters mean all.
+    QJsonObject check(const QString &app, const QString &user, const QString &folder, bool repair);
+
+    QJsonObject status() const;
+    void tick();
+
+signals:
+    void jobChanged(const nucleo::Job &job);
+
+private:
+    struct Active {
+        Job job;
+        QPointer<QProcess> process;   // local: nucleo-run; or the validate / sbatch step in flight
+        bool preparing = false;
+        bool cancelRequested = false;
+        bool reattached = false;      // local job found alive after a service restart
+        qint64 peakRssKb = 0;
+        double cpuS = 0;
+        qint64 lastSeenSlurm = 0;     // epoch s
+        qint64 finishingSince = 0;    // epoch s, waiting for exit_code
+        QString slurmFinal;           // final SLURM state
+        QJsonObject sacct;            // sacct record of a finished SLURM job
+        int processExit = -1;
+    };
+
+    Result loadProject(const QString &app, const QString &user, const QString &folder, Project *out);
+    bool readJob(const QString &dir, Job *out, QString *error) const;
+    Result findJob(const QString &app, const QString &user, const QString &folder, const QString &job, Job *out);
+    Result lock(const Project &p);
+    Result lock(const QString &projectDir);
+    Result appFor(const QString &app, const QString &user, const Registration **reg);
+    bool commit(Job &job, std::optional<JobState> to, const QString &cause, const QString &by, Result *r = nullptr);
+    QString key(const Job &j) const { return j.user + '/' + j.app + '/' + j.project + '/' + j.name; }
+    Active *active(const Job &j) { auto it = m_active.find(key(j)); return it == m_active.end() ? nullptr : it->get(); }
+    QString dirOf(const Job &j) const { return m_recorder.jobDir(j); }
+    bool parentsWouldCycle(const Job &job, const QStringList &parents);
+    QStringList childrenOf(const Job &job);
+
+    void submitInternal(Job &job, const QString &by);
+    void prepare(Active *a);
+    void startLocal(Active *a);
+    void startSlurm(Active *a);
+    void onLocalEnded(Active *a, int processExit);
+    void onSlurmEnded(Active *a, const QString &state, const QJsonObject &sacct);
+    void finish(Active *a);
+    void forget(Active *a);
+    void failStart(Active *a, const QString &cause, const QString &message);
+    void writeRunFiles(Active *a, const QStringList &command);
+    void writeInputs(const Job &job);
+    QJsonObject resourcesFor(Active *a) const;
+
+    void pollSlurm();
+    void sampleLocal();
+    void heartbeat();
+    void recover();
+
+    Config m_config;
+    StorageLayout m_layout;
+    Recorder m_recorder;
+    Launcher m_launcher;
+    QString m_instance;
+    QHash<QString, Registration> m_apps;
+    QHash<QString, std::shared_ptr<Active>> m_active;
+    QSet<QString> m_locked;
+    QTimer m_tick;
+    QTimer m_slurmTimer;
+    QTimer m_sampleTimer;
+    QTimer m_heartbeat;
+    QPointer<QProcess> m_slurmPoll;
+};
+
+}

@@ -65,7 +65,7 @@ The service does **not** link any app code. It knows an app only through its reg
 - One process serves all three apps and all users.
 - Started tools programs are child processes (local jobs, quick requests) or SLURM jobs; the service never runs task code in its own process. A crash in a task cannot take the service down.
 - Event-driven: one `QTimer` tick per second drives the scheduler (start ready jobs, poll SLURM at its own interval); process signals drive local job completion. No busy loops, no threads for job control (QProcess is asynchronous). Database writes run on the main thread through the single Recorder (§10).
-- On start it reads its configuration (§4.1), loads every registration file, opens MariaDB, then **recovers**: for every job in state `queued`, `running` or `finishing` in MariaDB, it opens the job folder (the truth), and
+- On start it reads its configuration (§4.1), loads every registration file, opens MariaDB, then **recovers**: it scans the job folders of the registered apps (the truth) for jobs in state `queued`, `running`, `paused` or `finishing`, and
   - local job: if the recorded PID is alive on this host with the same start time, it re-attaches by watching the PID and its `exit_code` file; otherwise it marks the job `failed` with cause `service_restart_lost_process` unless the tools program already wrote `exit_code` (then it finishes it normally);
   - SLURM job: resumes polling with the recorded SLURM job id;
   - job in `finishing`: finishing is done again from the files (it only reads files and writes records, so it can be repeated).
@@ -136,7 +136,8 @@ Transitions (the only ones allowed; `JobState::canMove(from, to)` in `nucleo-cor
 | `finishing` → `failed` | `exit_code:<n>`, `outputs_invalid`, `slurm_<STATE>` |
 | `waiting`/`queued`/`running` → `cancelled` | `cancel` by a user (local: SIGTERM, then SIGKILL after 10 s; SLURM: `scancel`) |
 | `succeeded`/`failed`/`cancelled` → `draft` | `rerun` by a user (§5.1) |
-| `running`/`queued` → `failed` | `service_restart_lost_process` (recovery, §4) |
+| `running`/`paused`/`queued` → `failed` | `service_restart_lost_process` (recovery, §4), `repair_lost_process` (§10.2) |
+| `queued` → `finishing` | `slurm_<STATE>`: a SLURM job that started and ended between two polls |
 
 ### 5.1 Re-run and children
 
@@ -182,7 +183,7 @@ Who writes each file: **N** = Nucleo service (through the Recorder or a runner),
 | `debug.log` | T | Debug detail, always full (no level filter). `nucleo-tools` `DebugLog`. |
 | `events.jsonl` | N | One JSON line per state change: `{"time":"2026-11-27T21:04:05.123Z","from":"queued","to":"running","cause":"process_started","by":"service"}`. |
 | `environment.txt` | T | Machine, user, uid/gid, OS, Nucleo version, tools program version and git commit, Qt version, SLURM job id / node list, relevant environment variables, loaded modules. Written at task start. |
-| `timing.json` | N + T | `{"submitted":…,"queued":…,"started":…,"ended":…,"recorded":…,"phases":[{"name":"motion correction","start":…,"end":…}]}`. Nucleo fills the outer times; tools add `phases`. |
+| `timing.json` | N | `{"created":…,"submitted":…,"queued":…,"started":…,"ended":…,"recorded":…,"phases":[{"name":"motion correction","start":…,"end":…}]}`. Written by Nucleo only; the tool reports its `phases` in `outputs.json` and Nucleo copies them here at finishing (one writer per file). |
 | `resources.json` | N | Requested and used resources: CPUs, memory, GPUs, wall time, disk used by the job folder; local from `/proc` sampling of the job's own process group (peak RSS, CPU time) and `getrusage`; SLURM from `sacct` (`MaxRSS`, `TotalCPU`, `Elapsed`, `AllocTRES`). |
 | `progress.json` | T | `{"fraction":0.42,"message":"movie 420/1000","time":…}`, rewritten by the tool; read by Nucleo when a client polls. |
 | `live.jsonl` | T | App-specific live data for the window's plots, one line `{"time":…,"type":"movie","data":{…}}` per item. Nucleo does not read it; clients tail it through the API (§11). Replaces CREMP's `live_progress.jsonl` and its task-specific runner signals. |
@@ -237,8 +238,8 @@ Three separate mechanisms, each in its own file, for every job:
 `TaskLog` messages are also copied into `debug.log` (so `debug.log` is complete on its own), but never the other way round.
 
 Service-level logs, in `[logs] dir`:
-- `nucleo.log` — the service log (start/stop, configuration, registration files loaded, recovery, SLURM poll errors, record errors), rotated daily, kept 90 days.
-- `requests.jsonl` — every API request: time, client address, user, client type, method, path, job/project touched, HTTP status, duration. Rotated daily, kept 1 year.
+- `nucleo-<ddMMyyyy>.log` — the service log (start/stop, configuration, registration files loaded, recovery, SLURM poll errors, record errors), one file per day, kept 90 days.
+- `requests-<ddMMyyyy>.jsonl` — every API request: time, client address, user, client type and credential, method, path, job/project touched, HTTP status, duration. One file per day, kept 1 year.
 
 ### 6.4 Time-stamping terminal output
 
@@ -433,19 +434,20 @@ If step 2 or 3 fails, the change is still valid (step 1 succeeded); the failure 
 
 SQLite (per project) and MariaDB (per app) hold the same job columns; MariaDB adds users and projects:
 
+Both records use the same tables with natural keys (`username`, `folder`, `job`), so the same rows are written to either and a project's rows can be compared directly:
+
 ```
-users(id, username UNIQUE, created)                                  -- MariaDB only
-projects(id, user_id, folder UNIQUE, name, created, updated, archived, next_job, json_sha1)  -- SQLite has one row
-jobs(id, project_id, name, task, title, state, attempt, run_id, stale, notes, parents_json,
-     params_json, execution_mode, slurm_job_id, slurm_state, partition, cpus, mem_mb, gpus,
-     exit_code, error, submitted_by, client, created, updated, queued_at, started, ended,
-     nucleo_version, tools_version, json_sha1)          -- UNIQUE(project_id, name)
-job_events(job_id, time, from_state, to_state, cause, by)
-job_outputs(job_id, path, kind)
-job_resources(job_id, mode, slurm_job_id, wait_s, wall_s, cpus_req, mem_mb_req, gpus_req,
-              cpu_pct_avg, cpu_pct_max, mem_mb_max, gpu_pct_avg, gpu_pct_max, vram_mb_max,
-              io_read_mb, io_write_mb, disk_mb)        -- from resources.json
 schema_version(version, applied)
+users(username PK, created)
+projects(username, folder, name, number, created, updated, archived, next_job, json_sha1)      PK (username, folder)
+jobs(username, folder, name, task, title, state, attempt, run_id, stale, notes, parents_json,
+     params_json, execution_mode, slurm_job_id, slurm_state, slurm_partition, cpus, mem_mb, gpus,
+     exit_code, error, submitted_user, client, created, updated, queued_at, started, ended,
+     nucleo_version, tools_version, json_sha1)                                                PK (username, folder, name)
+job_events(username, folder, job, seq, time, from_state, to_state, cause, by_who)            PK (..., seq) = line of events.jsonl
+job_outputs(username, folder, job, path, kind)                                               PK (..., path)
+job_resources(username, folder, job, mode, slurm_job_id, wait_s, wall_s, cpus_req, mem_mb_req,
+              gpus_req, cpu_s, mem_mb_max, disk_mb, data_json)                               PK (username, folder, job)
 ```
 
 - Every field of `job.json` that matters after a restart is a column (CREMP lost the SLURM job id, queue position, commands and logs on reload because they were not stored).
@@ -636,3 +638,18 @@ Other points found while writing this design, decided the same way:
 - **Q11.** Keep `paused` — **decided: yes for local jobs only**, as `SIGSTOP`/`SIGCONT` of the process group, because CREMP users have it; not for SLURM jobs, where CREMP's pause did nothing.
 - **Q12.** `follow_up` in the task JSON, so a job such as CREMP's report after a copy is created by the service even with no window open — **decided: yes**, created as `draft` unless the task JSON says `submit: true`.
 - **Q13.** App facility settings (microscopes, facility name) as one `config` file per app on the server, read by the tools program, instead of parameters injected by the window — **decided: yes**.
+
+## 17. Implementation status (version 0.1.0, step 2)
+
+Built and tested on nusbf (27/11/2026), Qt 6.11.1, SLURM 25.11.6. Tests: `ctest` in `build/` (`tst_core`, `tst_engine`: quick request, refused other user, local job with every job file, failing job and its child, pause/resume/cancel, rerun with `attempts/` and `stale`, one real SLURM job, check-and-repair). The test app is `examples/demo` (`demo-tools`: task `count`, quick request `hello`).
+
+Built: `nucleo-core`, `nucleo-tools`, `nucleo-run`, the service `nucleo` (web API §11, scheduler, local and SLURM runners, recovery by re-attaching to running local processes, Recorder, check-and-repair as `nucleo check` and `POST /admin/check`, project lock), `nucleo --local`.
+
+Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucleo builds the driver from Qt's sources against `libmariadb` (`cmake/MariaDbDriver.cmake`) into its own plugin folder (`[paths] plugins`); the shared Qt installation is not changed.
+
+Not built yet:
+- `nucleo-gui` (step 3, with CrystalEye).
+- `nucleo-launch` (§16 Q1): until the facility group and service account are given, the service serves only its own Unix user and refuses others (`forbidden`).
+- The MariaDB record has not run: there is no MariaDB account for Nucleo yet. Every write to it is reported in `nucleo.log` and the job is listed as behind (retried every 30 s and by check-and-repair).
+- `follow_up` (§16 Q12), app tables (§16 Q2), `software` checks (§7.1), deletion of old daily log files, TLS.
+- Not exercised by a test yet: `Bearer` service tokens, `nucleo --local`, `module load` lines in scripts.

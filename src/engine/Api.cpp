@@ -1,0 +1,426 @@
+#include "Api.h"
+#include "ServiceLog.h"
+
+#include "nucleo/core/JsonFile.h"
+#include "nucleo/core/Paths.h"
+#include "nucleo/core/Time.h"
+#include "nucleo/core/Version.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QHttpHeaders>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMimeDatabase>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QUrlQuery>
+#include <memory>
+#include <pwd.h>
+
+namespace nucleo {
+
+namespace {
+using Status = QHttpServerResponder::StatusCode;
+
+QJsonObject summary(const Job &j, const QString &jobDir)
+{
+    QJsonObject progress;
+    readJsonObject(jobDir + QLatin1Char('/') + QLatin1String(jobfile::kProgress), &progress, nullptr);
+    return {{"job", j.name}, {"task", j.task}, {"title", j.title}, {"state", toString(j.state)}, {"attempt", j.attempt},
+            {"parents", QJsonArray::fromStringList(j.parents)}, {"stale", j.stale}, {"mode", j.execution.mode},
+            {"progress", progress}, {"updated", j.updated}};
+}
+
+QJsonObject projectJson(const Project &p) { return p.toJson(); }
+
+QStringList splitPath(const QString &path)
+{
+    QStringList parts;
+    for (const QString &s : path.split(QLatin1Char('/'), Qt::SkipEmptyParts))
+        parts << QUrl::fromPercentEncoding(s.toUtf8());
+    return parts;
+}
+} // namespace
+
+Api::Api(Engine *engine, QObject *parent) : QObject(parent), m_engine(engine)
+{
+    for (const QString &n : engine->config().allowedNetworks) {
+        const auto subnet = QHostAddress::parseSubnet(n);
+        if (subnet.first.isNull())
+            qWarning().noquote() << "ignoring invalid network in allowed_networks:" << n;
+        else
+            m_networks << subnet;
+    }
+    loadClients();
+    m_server.setMissingHandler(this, [this](const QHttpServerRequest &req, QHttpServerResponder &responder) {
+        dispatch(req, responder);
+    });
+}
+
+void Api::loadClients()
+{
+    // clients.json: {"clients": [{"name": "mff", "token": "..."}]}
+    const QString f = m_engine->config().clientsFile;
+    if (f.isEmpty()) return;
+    QJsonObject o;
+    QString e;
+    if (!readJsonObject(f, &o, &e)) {
+        qWarning().noquote() << "no service tokens:" << e;
+        return;
+    }
+    for (const auto &v : o.value("clients").toArray()) {
+        const QJsonObject c = v.toObject();
+        if (c.value("token").toString().size() >= 32)
+            m_tokens.insert(c.value("token").toString(), c.value("name").toString());
+        else
+            qWarning().noquote() << "ignoring client" << c.value("name").toString() << ": token shorter than 32 characters";
+    }
+}
+
+quint16 Api::listen(QString *error)
+{
+    const Config &c = m_engine->config();
+    m_tcp = new QTcpServer(this);
+    const QHostAddress addr = c.localMode ? QHostAddress(QHostAddress::LocalHost) : QHostAddress(c.httpListen);
+    if (!m_tcp->listen(addr, quint16(c.httpPort)) || !m_server.bind(m_tcp)) {
+        if (error) *error = QStringLiteral("cannot listen on %1:%2: %3").arg(addr.toString()).arg(c.httpPort).arg(m_tcp->errorString());
+        return 0;
+    }
+    qInfo().noquote() << "web API on" << addr.toString() + ':' + QString::number(m_tcp->serverPort()) << "/api/v1";
+    return m_tcp->serverPort();
+}
+
+bool Api::allowedAddress(const QHostAddress &a) const
+{
+    if (m_engine->config().localMode)
+        return a.isLoopback();
+    for (const auto &n : m_networks)
+        if (a.isInSubnet(n))
+            return true;
+    return false;
+}
+
+bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error)
+{
+    const QString auth = QString::fromUtf8(req.value("authorization"));
+    caller->client = QString::fromUtf8(req.value("x-nucleo-client"));
+    caller->host = req.remoteAddress().toString();
+    if (auth.startsWith(QLatin1String("Munge "))) {
+        // The credential proves the caller's uid; unmunge refuses replays and expired credentials.
+        QProcess p;
+        p.start(QStringLiteral("unmunge"), {});
+        p.write(auth.mid(6).trimmed().toLatin1());
+        p.closeWriteChannel();
+        if (!p.waitForFinished(5000) || p.exitCode() != 0) {
+            if (error) *error = QStringLiteral("MUNGE credential refused: %1").arg(QString::fromUtf8(p.readAllStandardError()).trimmed());
+            return false;
+        }
+        const QString out = QString::fromUtf8(p.readAllStandardOutput());
+        const auto m = QRegularExpression(QStringLiteral("^UID:\\s+\\S+\\s+\\((\\d+)\\)"), QRegularExpression::MultilineOption).match(out);
+        const struct passwd *pw = m.hasMatch() ? getpwuid(uid_t(m.captured(1).toUInt())) : nullptr;
+        if (!pw) {
+            if (error) *error = QStringLiteral("MUNGE credential has no known UID");
+            return false;
+        }
+        caller->user = QString::fromLocal8Bit(pw->pw_name);
+        caller->via = QStringLiteral("munge");
+        if (caller->client.isEmpty()) caller->client = QStringLiteral("desktop");
+    } else if (auth.startsWith(QLatin1String("Bearer ")) && !m_engine->config().localMode) {
+        const QString name = m_tokens.value(auth.mid(7).trimmed());
+        if (name.isEmpty()) {
+            if (error) *error = QStringLiteral("unknown service token");
+            return false;
+        }
+        caller->user = QString::fromUtf8(req.value("x-nucleo-user"));
+        caller->via = QStringLiteral("token:") + name;
+        if (caller->client.isEmpty()) caller->client = QStringLiteral("web");
+        if (!isSafePathPart(caller->user)) {
+            if (error) *error = QStringLiteral("X-Nucleo-User is missing or invalid");
+            return false;
+        }
+    } else {
+        if (error) *error = QStringLiteral("no credential (Authorization: Munge <credential>%1)")
+                                .arg(m_engine->config().localMode ? QString() : QStringLiteral(" or Bearer <token> with X-Nucleo-User"));
+        return false;
+    }
+    if (m_engine->config().localMode && caller->user != m_engine->serviceUser()) {
+        if (error) *error = QStringLiteral("this local Nucleo serves only %1").arg(m_engine->serviceUser());
+        return false;
+    }
+    return true;
+}
+
+void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responderRef)
+{
+    QElapsedTimer timer;
+    timer.start();
+    // Shared so that an asynchronous answer (quick request) can respond later.
+    auto responder = std::make_shared<QHttpServerResponder>(std::move(responderRef));
+    const QString path = req.url().path();
+    const QStringList p = splitPath(path);
+    const QUrlQuery query = req.query();
+    const auto method = req.method();
+    const QString methodName = method == QHttpServerRequest::Method::Get ? QStringLiteral("GET")
+                             : method == QHttpServerRequest::Method::Post ? QStringLiteral("POST")
+                             : method == QHttpServerRequest::Method::Patch ? QStringLiteral("PATCH")
+                             : method == QHttpServerRequest::Method::Put ? QStringLiteral("PUT")
+                             : method == QHttpServerRequest::Method::Delete ? QStringLiteral("DELETE") : QStringLiteral("OTHER");
+    auto log = std::make_shared<QJsonObject>(QJsonObject{{"time", isoNow()}, {"address", req.remoteAddress().toString()},
+                                                         {"method", methodName}, {"path", path}});
+    auto reply = [responder, log, timer](int status, const QJsonObject &body) mutable {
+        log->insert("status", status);
+        log->insert("ms", double(timer.elapsed()));
+        ServiceLog::request(*log);
+        responder->write(QJsonDocument(body), Status(status));
+    };
+    auto replyResult = [reply](const Result &r) mutable { reply(r.http, r.toJson()); };
+    auto fail = [replyResult](int http, const QString &code, const QString &msg) mutable { replyResult(Result::fail(http, code, msg)); };
+
+    if (!allowedAddress(req.remoteAddress())) { fail(403, "forbidden", QStringLiteral("address not allowed")); return; }
+    if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+    const QStringList r = p.mid(2);
+    if (r == QStringList{"health"} && method == QHttpServerRequest::Method::Get) {
+        reply(200, {{"status", "ok"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"api", NUCLEO_API_VERSION}});
+        return;
+    }
+    Caller caller;
+    QString e;
+    if (!identify(req, &caller, &e)) { fail(401, "forbidden", e); return; }
+    log->insert("user", caller.user);
+    log->insert("client", caller.client);
+    log->insert("via", caller.via);
+
+    QJsonObject body;
+    if (!req.body().isEmpty()) {
+        QJsonParseError pe;
+        const QJsonDocument d = QJsonDocument::fromJson(req.body(), &pe);
+        if (pe.error != QJsonParseError::NoError || !d.isObject()) { fail(400, "bad_request", QStringLiteral("body is not a JSON object")); return; }
+        body = d.object();
+    }
+    const bool GET = method == QHttpServerRequest::Method::Get, POST = method == QHttpServerRequest::Method::Post,
+               PATCH = method == QHttpServerRequest::Method::Patch, PUT = method == QHttpServerRequest::Method::Put,
+               DEL = method == QHttpServerRequest::Method::Delete;
+    const bool admin = m_engine->isAdmin(caller.user);
+    const SubmittedBy by{caller.user, caller.client, caller.host};
+
+    // ---- admin
+    if (r.value(0) == QLatin1String("admin")) {
+        if (!admin) { fail(403, "forbidden", QStringLiteral("admins only")); return; }
+        if (r.size() == 2 && r[1] == QLatin1String("status") && GET) { reply(200, m_engine->status()); return; }
+        if (r.size() == 2 && r[1] == QLatin1String("check") && POST) {
+            reply(200, m_engine->check(body.value("app").toString(), body.value("user").toString(),
+                                       body.value("project").toString(), body.value("repair").toBool()));
+            return;
+        }
+        if (r.size() == 2 && r[1] == QLatin1String("reload") && POST) {
+            if (!m_engine->reloadApps(&e)) { fail(500, "internal", e); return; }
+            reply(200, {{"apps", int(m_engine->apps().size())}});
+            return;
+        }
+        fail(404, "not_found", QStringLiteral("no such path"));
+        return;
+    }
+    if (r.value(0) != QLatin1String("apps")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+    if (r.size() == 1 && GET) {
+        QJsonArray apps;
+        for (const auto &reg : m_engine->apps())
+            apps.append(QJsonObject{{"app", reg.app}, {"name", reg.name}, {"version", reg.version},
+                                    {"project_model", reg.projectModel}, {"main_task", reg.mainTask}, {"theme", reg.theme}});
+        reply(200, {{"apps", apps}});
+        return;
+    }
+    const QString app = r.value(1);
+    const auto regIt = m_engine->apps().constFind(app);
+    if (regIt == m_engine->apps().constEnd()) { fail(404, "not_found", QStringLiteral("no app %1").arg(app)); return; }
+    const Registration &reg = regIt.value();
+    // Admins may act on another user's projects with ?user=.
+    const QString user = admin && query.hasQueryItem("user") ? query.queryItemValue("user") : caller.user;
+    log->insert("for_user", user);
+    const QString section = r.value(2);
+
+    if (section == QLatin1String("tasks") && GET) {
+        if (r.size() == 3) {
+            QJsonArray tasks;
+            for (const auto &t : reg.tasks)
+                tasks.append(QJsonObject{{"task", t.task}, {"title", t.title}, {"description", t.description}});
+            reply(200, {{"tasks", tasks}});
+            return;
+        }
+        if (r.size() == 4 && reg.tasks.contains(r[3])) { reply(200, reg.tasks.value(r[3]).raw); return; }
+        fail(404, "not_found", QStringLiteral("no task %1").arg(r.value(3)));
+        return;
+    }
+    if (section == QLatin1String("quick") && r.size() == 4 && POST) {
+        m_engine->quick(app, user, r[3], body, [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
+            if (res.ok()) reply(200, out); else replyResult(res);
+        });
+        return;
+    }
+    if (section == QLatin1String("config") && r.size() == 3 && GET) {
+        QJsonObject cfg;
+        if (!reg.configFile.isEmpty() && !readJsonObject(reg.configFile, &cfg, &e)) { fail(500, "internal", e); return; }
+        reply(200, cfg);
+        return;
+    }
+    if (section == QLatin1String("preferences") && r.size() == 3 && (GET || PUT)) {
+        const QString f = m_engine->storagePath(user, app) + QStringLiteral("/preferences.json");
+        if (GET) { QJsonObject prefs; readJsonObject(f, &prefs, nullptr); reply(200, prefs); return; }
+        QDir().mkpath(m_engine->storagePath(user, app));
+        if (!writeJsonAtomic(f, body, &e)) { fail(500, "internal", e); return; }
+        reply(200, body);
+        return;
+    }
+    if (section != QLatin1String("projects")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+
+    if (r.size() == 3) {
+        if (GET) {
+            QList<Project> list;
+            if (Result res = m_engine->listProjects(app, user, &list); !res.ok()) { replyResult(res); return; }
+            QJsonArray out;
+            for (const auto &pr : list) out.append(projectJson(pr));
+            reply(200, {{"projects", out}});
+            return;
+        }
+        if (POST) {
+            Project pr;
+            if (Result res = m_engine->createProject(app, user, body.value("name").toString(), &pr); !res.ok()) { replyResult(res); return; }
+            log->insert("project", pr.folder);
+            reply(201, projectJson(pr));
+            return;
+        }
+    }
+    const QString folder = r.value(3);
+    log->insert("project", folder);
+    if (r.size() == 4) {
+        Project pr;
+        if (GET) {
+            if (Result res = m_engine->getProject(app, user, folder, &pr); !res.ok()) { replyResult(res); return; }
+            QList<Job> jobs;
+            m_engine->listJobs(app, user, folder, &jobs);
+            QJsonArray js;
+            for (const Job &j : jobs) js.append(summary(j, m_engine->jobPath(j)));
+            QJsonObject o = projectJson(pr);
+            o.insert("jobs", js);
+            reply(200, o);
+            return;
+        }
+        if (PATCH) {
+            if (Result res = m_engine->updateProject(app, user, folder, body, &pr); !res.ok()) { replyResult(res); return; }
+            reply(200, projectJson(pr));
+            return;
+        }
+    }
+    if (r.value(4) != QLatin1String("jobs")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+    if (r.size() == 5) {
+        if (GET) {
+            QList<Job> jobs;
+            if (Result res = m_engine->listJobs(app, user, folder, &jobs); !res.ok()) { replyResult(res); return; }
+            const QString since = query.queryItemValue("since");
+            const QString state = query.queryItemValue("state");
+            QJsonArray js;
+            for (const Job &j : jobs)
+                if ((since.isEmpty() || j.updated > since) && (state.isEmpty() || toString(j.state) == state))
+                    js.append(summary(j, m_engine->jobPath(j)));
+            reply(200, {{"jobs", js}, {"time", isoNow()}});
+            return;
+        }
+        if (POST) {
+            Job j;
+            if (Result res = m_engine->createJob(app, user, folder, body, by, &j); !res.ok()) { replyResult(res); return; }
+            log->insert("job", j.name);
+            reply(201, j.toJson());
+            return;
+        }
+    }
+    const QString jobName = r.value(5);
+    log->insert("job", jobName);
+    Job job;
+    if (r.size() == 6) {
+        if (GET) {
+            if (Result res = m_engine->getJob(app, user, folder, jobName, &job); !res.ok()) { replyResult(res); return; }
+            QJsonObject o = job.toJson(), progress;
+            readJsonObject(m_engine->jobPath(job) + QLatin1Char('/') + QLatin1String(jobfile::kProgress), &progress, nullptr);
+            o.insert("progress", progress);
+            reply(200, o);
+            return;
+        }
+        if (PATCH) {
+            if (Result res = m_engine->updateJob(app, user, folder, jobName, body, &job); !res.ok()) { replyResult(res); return; }
+            reply(200, job.toJson());
+            return;
+        }
+        if (DEL) {
+            if (Result res = m_engine->deleteJob(app, user, folder, jobName); !res.ok()) { replyResult(res); return; }
+            reply(200, {{"deleted", jobName}});
+            return;
+        }
+    }
+    static const QStringList actions{"submit", "hold", "cancel", "pause", "resume", "rerun", "copy"};
+    if (r.size() == 7 && POST && actions.contains(r[6])) {
+        if (Result res = m_engine->jobAction(app, user, folder, jobName, r[6], by, &job); !res.ok()) { replyResult(res); return; }
+        reply(r[6] == QLatin1String("copy") ? 201 : 200, job.toJson());
+        return;
+    }
+    if (r.size() >= 7 && GET) {
+        if (Result res = m_engine->getJob(app, user, folder, jobName, &job); !res.ok()) { replyResult(res); return; }
+        const QString dir = m_engine->jobPath(job);
+        if (r.size() == 7 && r[6] == QLatin1String("events")) {
+            QFile f(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents));
+            QJsonArray events;
+            if (f.open(QIODevice::ReadOnly))
+                while (!f.atEnd()) {
+                    const QJsonDocument d = QJsonDocument::fromJson(f.readLine().trimmed());
+                    if (d.isObject()) events.append(d.object());
+                }
+            reply(200, {{"events", events}});
+            return;
+        }
+        if (r.size() == 8 && r[6] == QLatin1String("logs")) {
+            static const QHash<QString, QString> logs{
+                {"stdout", jobfile::kStdout}, {"stderr", jobfile::kStderr}, {"task", jobfile::kTaskLog},
+                {"debug", jobfile::kDebugLog}, {"live", jobfile::kLive}, {"slurm.out", jobfile::kSlurmOut},
+                {"slurm.err", jobfile::kSlurmErr}};
+            if (!logs.contains(r[7])) { fail(404, "not_found", QStringLiteral("no log %1").arg(r[7])); return; }
+            QFile f(dir + QLatin1Char('/') + logs.value(r[7]));
+            const qint64 from = query.queryItemValue("from").toLongLong();
+            QByteArray data;
+            qint64 next = 0;
+            if (f.open(QIODevice::ReadOnly)) {
+                f.seek(std::min(from, f.size()));
+                data = f.readAll();
+                next = f.pos();
+            }
+            QHttpHeaders h;
+            h.append("Content-Type", "text/plain; charset=utf-8");
+            h.append("X-Next-Offset", QByteArray::number(next));
+            log->insert("status", 200);
+            log->insert("ms", double(timer.elapsed()));
+            ServiceLog::request(*log);
+            responder->write(data, h, Status::Ok);
+            return;
+        }
+        if (r[6] == QLatin1String("files")) {
+            // The path must stay inside the job folder (no "..", no symlink escape).
+            const QString rel = r.mid(7).join(QLatin1Char('/'));
+            const QString canonicalDir = QFileInfo(dir).canonicalFilePath();
+            const QString target = QFileInfo(dir + QLatin1Char('/') + rel).canonicalFilePath();
+            if (rel.isEmpty() || target.isEmpty() || !target.startsWith(canonicalDir + QLatin1Char('/')) || !QFileInfo(target).isFile()) {
+                fail(404, "not_found", QStringLiteral("no file %1 in %2").arg(rel, jobName));
+                return;
+            }
+            auto *f = new QFile(target);
+            if (!f->open(QIODevice::ReadOnly)) { delete f; fail(500, "internal", QStringLiteral("cannot read %1").arg(rel)); return; }
+            log->insert("status", 200);
+            log->insert("ms", double(timer.elapsed()));
+            ServiceLog::request(*log);
+            responder->write(f, QMimeDatabase().mimeTypeForFile(target).name().toUtf8(), Status::Ok);
+            return;
+        }
+    }
+    fail(404, "not_found", QStringLiteral("no such path"));
+}
+
+}

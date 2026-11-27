@@ -1,0 +1,133 @@
+// nucleo: the Nucleo service (design §4).
+//   nucleo [--config FILE] serve
+//   nucleo [--config FILE] check [--app A] [--user U] [--project P] [--repair]
+//   nucleo --local --storage DIR --apps DIR [--port N]     (desktop "local" option, design §12.1)
+//   nucleo --init [--config FILE]                          (asks for the storage root)
+//   nucleo --version
+#include "Api.h"
+#include "Engine.h"
+#include "ServiceLog.h"
+
+#include "nucleo/core/Version.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSettings>
+#include <QTextStream>
+#include <QThread>
+#include <csignal>
+
+using namespace nucleo;
+
+namespace {
+void onSignal(int) { QCoreApplication::quit(); }
+
+QString option(const QStringList &a, const QString &name)
+{
+    const qsizetype i = a.indexOf(name);
+    return i >= 0 && i + 1 < a.size() ? a.at(i + 1) : QString();
+}
+
+int init(const QString &configPath)
+{
+    QTextStream in(stdin), out(stdout);
+    out << "Processing storage root (projects go to <root>/<user>/<app>/...): " << Qt::flush;
+    const QString root = in.readLine().trimmed();
+    if (root.isEmpty() || !QDir(root).exists()) {
+        out << "not an existing folder: " << root << '\n';
+        return 1;
+    }
+    QSettings s(configPath, QSettings::IniFormat);
+    s.setValue("storage/root", QDir(root).absolutePath());
+    s.sync();
+    if (s.status() != QSettings::NoError) {
+        out << "cannot write " << configPath << '\n';
+        return 1;
+    }
+    out << "storage root written to " << configPath << '\n';
+    return 0;
+}
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("nucleo"));
+    app.setApplicationVersion(QStringLiteral(NUCLEO_VERSION));
+    const QStringList a = app.arguments();
+    QTextStream err(stderr), out(stdout);
+    const QString configPath = option(a, QStringLiteral("--config")).isEmpty() ? QStringLiteral("/etc/nucleo/nucleo.conf")
+                                                                                 : option(a, QStringLiteral("--config"));
+    if (a.contains(QStringLiteral("--version"))) {
+        out << "nucleo " << NUCLEO_VERSION << " (API " << NUCLEO_API_VERSION << ", Qt " << qVersion() << ")\n";
+        return 0;
+    }
+    if (a.contains(QStringLiteral("--init")))
+        return init(configPath);
+
+    Config config;
+    QString error;
+    if (a.contains(QStringLiteral("--local"))) {
+        config.localMode = true;
+        config.storageRoot = option(a, QStringLiteral("--storage"));
+        config.registrationDirs = {option(a, QStringLiteral("--apps"))};
+        config.httpPort = option(a, QStringLiteral("--port")).toInt();
+        config.logsDir = config.storageRoot + QStringLiteral("/.nucleo-logs");
+        config.nucleoRun = QCoreApplication::applicationDirPath() + QStringLiteral("/nucleo-run");
+        config.pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/../lib/nucleo/plugins");
+        config.maxCpus = QThread::idealThreadCount();
+        if (config.storageRoot.isEmpty() || config.registrationDirs.first().isEmpty()) {
+            err << "usage: nucleo --local --storage DIR --apps DIR [--port N]\n";
+            return 2;
+        }
+    } else if (!Config::load(configPath, &config, &error)) {
+        err << "nucleo: " << error << '\n';
+        return 2;
+    }
+    ServiceLog::install(config.logsDir);
+    // Nucleo's own MariaDB driver first; Qt's own QMYSQL driver needs a library this system lacks.
+    QCoreApplication::addLibraryPath(QDir(config.pluginDir).absolutePath());
+
+    const QString cmd = a.size() > 1 && !a.at(1).startsWith(QLatin1String("--")) ? a.at(1)
+                      : a.contains(QStringLiteral("--local")) ? QStringLiteral("serve") : QString();
+    // Skip the value of --config when it comes first.
+    const qsizetype ci = a.indexOf(QStringLiteral("--config"));
+    const QString command = ci == 1 && a.size() > 3 ? a.at(3) : cmd;
+
+    if (command == QLatin1String("check")) {
+        Engine engine(config);
+        if (!engine.loadApps(&error)) { err << "nucleo: " << error << '\n'; return 2; }
+        const QJsonObject report = engine.check(option(a, QStringLiteral("--app")), option(a, QStringLiteral("--user")),
+                                                option(a, QStringLiteral("--project")), a.contains(QStringLiteral("--repair")));
+        out << QJsonDocument(report).toJson(QJsonDocument::Indented);
+        engine.stop();
+        return report.value("issues").toInt() > report.value("repaired").toInt() ? 1 : 0;
+    }
+    if (command != QLatin1String("serve")) {
+        err << "usage: nucleo [--config FILE] serve | check [--app A] [--user U] [--project P] [--repair]\n"
+               "       nucleo --local --storage DIR --apps DIR [--port N] | --init [--config FILE] | --version\n";
+        return 2;
+    }
+
+    Engine engine(config);
+    if (!engine.start(&error)) {
+        qCritical().noquote() << "cannot start:" << error;
+        return 1;
+    }
+    Api api(&engine);
+    const quint16 port = api.listen(&error);
+    if (port == 0) {
+        qCritical().noquote() << error;
+        return 1;
+    }
+    if (config.localMode)
+        out << "port " << port << Qt::endl; // read by the desktop window
+    std::signal(SIGTERM, onSignal);
+    std::signal(SIGINT, onSignal);
+    const int rc = app.exec();
+    engine.stop();
+    qInfo().noquote() << "stopped";
+    return rc;
+}

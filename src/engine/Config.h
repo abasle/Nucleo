@@ -1,0 +1,36 @@
+#pragma once
+#include <QString>
+#include <QStringList>
+
+namespace nucleo {
+
+// nucleo.conf (INI), design §4.1.
+struct Config {
+    QString storageRoot;
+    QString httpListen = QStringLiteral("0.0.0.0");
+    int httpPort = 8740;
+    QStringList allowedNetworks;
+    QString mariaHost = QStringLiteral("localhost");
+    int mariaPort = 3306;
+    QString mariaUser;
+    QString mariaPasswordFile;
+    QString mariaSocket;
+    QStringList registrationDirs;
+    int maxCpus = 8;
+    int maxJobs = 4;
+    int maxGpus = 0;
+    int slurmPollS = 15;
+    int slurmLostS = 600;
+    QString logsDir;
+    QStringList admins;
+    QString clientsFile;   // service tokens (MFF), design §11.1
+    bool localMode = false; // nucleo --local: 127.0.0.1, own user only
+    QString nucleoRun;   // path of nucleo-run
+    QString pluginDir;   // Nucleo's own Qt plugins (MariaDB SQL driver)
+    QString sourceFile;
+
+    static bool load(const QString &path, Config *out, QString *error);
+    QString mariaPassword() const; // read from mariaPasswordFile
+};
+
+}
