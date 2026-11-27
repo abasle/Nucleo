@@ -1,9 +1,9 @@
 # Nucleo — design
 
-Status: **draft for approval** (27/11/2026). No code is written until the user approves this design through `master`.
+Status: **approved** by the user through `master` on 27/11/2026 (commit 3b196f1), with the recommended answer to every question in §16. Those answers are now decisions.
 Source: `Nucleo-plan.md` (decided with the user on 14/11/2026, copied into the local `CLAUDE.md`) and CREMP's runner on branch `frozen` (1885eb4), read by the `cremp` session (see §15 for what was taken from it).
 
-Decisions marked **[open]** are listed again in §16 with a recommendation; they are not settled.
+Points that were open are listed in §16 with the decision taken.
 
 ---
 
@@ -160,7 +160,7 @@ Transitions (the only ones allowed; `JobState::canMove(from, to)` in `nucleo-cor
     J1/  J2/  ...            job folders
 ```
 
-Project folder and job names: **[open, §16 Q6]**, recommended `P<n>_<name>_<ddMMyy>` and `J<n>` as in CREMP.
+Project folder and job names (§16 Q6): `P<n>_<name>_<ddMMyy>` and `J<n>`, as in CREMP.
 
 Permissions: folders are created by the launch step running **as the asking user** (§16 Q1), mode `2770` with the user's primary group; `namlb` has full permission on all folders (an ACL `u:namlb:rwx` with a default ACL on `<storage root>`, set once at installation).
 
@@ -353,7 +353,7 @@ How CREMP's `PipelineTask` virtuals map (§15): `type` → `name`; `defaultParam
 
 ### 8.1 Scheduler
 
-Every second: for each `waiting` job whose parents all `succeeded` → `queued`; for each `queued` local job, start it if its `cpus` and `gpus` fit in the free local budget (`max_cpus`, `max_jobs`, local GPUs) — first submitted, first started, in the order stored in MariaDB (`queued_at`), so the order survives a restart; a job that does not fit does not block smaller jobs behind it from other users. SLURM jobs go to SLURM as soon as they are `queued` (SLURM does the queuing). Readiness is computed in one place (`Scheduler::isReady`); CREMP computed it in three places and had no CPU budget. Concurrency limits per user: **[open, §16 Q8]**.
+Every second: for each `waiting` job whose parents all `succeeded` → `queued`; for each `queued` local job, start it if its `cpus` and `gpus` fit in the free local budget (`max_cpus`, `max_jobs`, local GPUs) — first submitted, first started, in the order stored in MariaDB (`queued_at`), so the order survives a restart; a job that does not fit does not block smaller jobs behind it from other users. SLURM jobs go to SLURM as soon as they are `queued` (SLURM does the queuing). Readiness is computed in one place (`Scheduler::isReady`); CREMP computed it in three places and had no CPU budget. Concurrency limits per user: none in version 1 (§16 Q8).
 
 ### 8.2 Starting a job
 
@@ -473,7 +473,7 @@ HTTP + JSON, Qt HTTP Server, trusted network only, progress by polling. All path
 ### 11.1 Who is asking (trusted network)
 
 - Requests from addresses outside `allowed_networks` are refused (403) before routing.
-- Every request names the user: **[open, §16 Q1]**. Recommended:
+- Every request names the user (§16 Q1):
   - desktop clients send a MUNGE credential (`Authorization: Munge <cred>`), made by `munge` on the workstation; Nucleo checks it with `unmunge` and takes the uid from it. MUNGE is already running here for SLURM (`AuthType = auth/munge`, checked on nusbf.ncl.ac.uk), so a desktop cannot claim to be someone else;
   - MFF's server sends a service token (`Authorization: Bearer <token>`, in `/etc/nucleo/clients.json`) plus `X-Nucleo-User: <username>`; MFF has already authenticated the user;
   - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user.
@@ -526,7 +526,7 @@ Polling: clients poll `GET …/jobs?since=<last updated>` every 2 s while a job 
 ### 12.1 Server or local
 
 - Default: the window connects to the Nucleo service on the server (`nucleo-gui` setting `server=http://nusbf:8740`).
-- "Local" option: the window starts `nucleo --local --port 0 --storage <path>` on the workstation as the logged-in user (it prints its port on stdout; the window reads it), and talks to it over `127.0.0.1`. Same API, same job folders, same records (SQLite always; MariaDB if reachable — **[open]** recommended: yes, same MariaDB, so jobs run locally still appear on the web). Local SLURM submission works if the workstation is a SLURM submit host.
+- "Local" option: the window starts `nucleo --local --port 0 --storage <path>` on the workstation as the logged-in user (it prints its port on stdout; the window reads it), and talks to it over `127.0.0.1`. Same API, same job folders, same records (the server's MariaDB too, §16 Q7, so jobs run locally appear on the web; if MariaDB cannot be reached, the rows are marked behind and check-and-repair writes them later). Local SLURM submission works if the workstation is a SLURM submit host.
 - Command line: `<app>-tools run --job-dir …` can always be run by hand (`rerun.sh` does that); for submitting through Nucleo from a terminal, `nucleo-cli` (part of the `nucleo` package) calls the API.
 
 ### 12.2 Project lock
@@ -538,7 +538,7 @@ Polling: clients poll `GET …/jobs?since=<last updated>` every 2 s while a job 
 - The service never runs tool code as its own account (§10, §16 Q1).
 - File access through the API (`/files/`, `/logs/`) resolves the path and refuses anything outside the job folder (no `..`, no symlink escape).
 - Quick request names and task names are checked against the registration file; parameters go to the tools program as a JSON file, never through a shell.
-- No HTTPS in version 1 (trusted network, as in the plan); MUNGE credentials and the MFF token make the user identity checkable without it. **[open]** TLS can be added in Qt HTTP Server later without changing the API.
+- No HTTPS in version 1 (trusted network, as in the plan); MUNGE credentials and the MFF token make the user identity checkable without it. TLS can be added in Qt HTTP Server later without changing the API.
 
 ## 14. Build and version scheme
 
@@ -603,35 +603,36 @@ Source: the `cremp` session's reading of branch `frozen` (1885eb44), with `file:
 
 **CREMP-specific tables:** `file_inventory` (275,756 rows in the user's live database, written by earlier CREMP versions; no writer on `frozen`), `file_inventory_stats`, `software_environments` → app tables (§16 Q2), declared by CREMP, not part of Nucleo's schema.
 
-## 16. Open questions and recommendations
+## 16. Decisions on the open questions
 
-These are not decided. Each needs the user's decision through `master`.
+Approved by the user through `master` on 27/11/2026: each recommendation below is the decision. Still to be given: the facility users group and the service account for Q1 (asked of `master`); until then the service runs jobs only for its own user.
 
 **Q1. How a service account starts tools and SLURM jobs as the asking user.**
-Recommendation: the service runs as a dedicated unprivileged account `nucleo`. It starts every tools process and every `sbatch`/`scancel` through one small launcher, `nucleo-launch`, allowed by a single sudoers rule (`nucleo ALL=(%<facility users group>) NOPASSWD: /usr/local/libexec/nucleo/nucleo-launch`; the group name is to be given). `nucleo-launch` accepts only fixed sub-commands (`run-local`, `sbatch`, `scancel`, `quick`, `validate`, `mkdir-job`), checks that the job folder is under `<storage root>/<that user>/`, that the program is a registered tools program, and then executes it as that user (sudo has already switched uid). The user identity it acts for comes only from a checked MUNGE credential (desktop) or the MFF token + user name (§11.1). SLURM then sees the real user, so GRES and fair-share checks work (requirement 8). The local Nucleo (§12.1) runs as the user and needs none of this.
+**Decided:** the service runs as a dedicated unprivileged account `nucleo`. It starts every tools process and every `sbatch`/`scancel` through one small launcher, `nucleo-launch`, allowed by a single sudoers rule (`nucleo ALL=(%<facility users group>) NOPASSWD: /usr/local/libexec/nucleo/nucleo-launch`; the group name is to be given). `nucleo-launch` accepts only fixed sub-commands (`run-local`, `sbatch`, `scancel`, `quick`, `validate`, `mkdir-job`), checks that the job folder is under `<storage root>/<that user>/`, that the program is a registered tools program, and then executes it as that user (sudo has already switched uid). The user identity it acts for comes only from a checked MUNGE credential (desktop) or the MFF token + user name (§11.1). SLURM then sees the real user, so GRES and fair-share checks work (requirement 8). The local Nucleo (§12.1) runs as the user and needs none of this.
 Alternatives considered: running the service as root (too much power in an HTTP server); one Nucleo per user started on demand (many processes, harder MariaDB/queue view); SLURM REST `slurmrestd` with per-user JWT (only covers SLURM, not local jobs).
 
 **Q2. Who fills app-specific tables (e.g. CREMP's file inventory) when tools never write a database.**
-Recommendation: the app declares its extra tables in its registration (`app_tables`: table name, columns, types, key). Tools write rows with `ctx.addTableRow(table, row)` into `table_<name>.jsonl` in the job folder (CREMP's `file_inventory` has 275,756 rows in one user's database, too many for `outputs.json`). The Recorder inserts them into SQLite and MariaDB (tables prefixed `app_`) in `finishing`, in the same order as the other records. The files stay the truth, so check-and-repair can rebuild app tables too.
+**Decided:** the app declares its extra tables in its registration (`app_tables`: table name, columns, types, key). Tools write rows with `ctx.addTableRow(table, row)` into `table_<name>.jsonl` in the job folder (CREMP's `file_inventory` has 275,756 rows in one user's database, too many for `outputs.json`). The Recorder inserts them into SQLite and MariaDB (tables prefixed `app_`) in `finishing`, in the same order as the other records. The files stay the truth, so check-and-repair can rebuild app tables too.
 
 **Q3. Keeping a tools program warm for quick requests.**
-Recommendation: not in version 1. Start the tools program per quick request and measure (`requests.jsonl` has the duration). If a quick request the GUI waits on takes more than ~300 ms, add a `serve` mode to `nucleo-tools` (one process per app and user, JSON lines over stdin/stdout, closed after 10 minutes idle) without changing the API.
+**Decided:** not in version 1. Start the tools program per quick request and measure (`requests.jsonl` has the duration). If a quick request the GUI waits on takes more than ~300 ms, add a `serve` mode to `nucleo-tools` (one process per app and user, JSON lines over stdin/stdout, closed after 10 minutes idle) without changing the API.
 
 **Q4. How API/library changes are announced to the app sessions.**
-Recommendation: `CHANGELOG.md` in this repo, one entry per version with "Breaking", "Added", "Fixed". Every MAJOR or MINOR release: the `nucleo` session messages `master` and the three app sessions with the version and the changelog entry. Apps state the version they need in `find_package` (§14), so a build against a too-old Nucleo fails at configure time.
+**Decided:** `CHANGELOG.md` in this repo, one entry per version with "Breaking", "Added", "Fixed". Every MAJOR or MINOR release: the `nucleo` session messages `master` and the three app sessions with the version and the changelog entry. Apps state the version they need in `find_package` (§14), so a build against a too-old Nucleo fails at configure time.
 
 **Q5. Where Nucleo's documentation lives.**
-Recommendation: in this repo, `docs/`: `design.md` (this file), `api.md` (web API, for the MFF module and `nucleo-gui`), `job-folder.md` (every file of §6, for anyone debugging a job), `tools-guide.md` (how to write a tools program and a task, for the app sessions). Installed to `<prefix>/share/doc/nucleo/`.
+**Decided:** in this repo, `docs/`: `design.md` (this file), `api.md` (web API, for the MFF module and `nucleo-gui`), `job-folder.md` (every file of §6, for anyone debugging a job), `tools-guide.md` (how to write a tools program and a task, for the app sessions). Installed to `<prefix>/share/doc/nucleo/`.
 
 **Q6. Project and job naming on disk.**
-Recommendation: keep CREMP's scheme. Project folder `P<n>_<name>_<ddMMyy>` (`P<n>_<ddMMyy>` with no name; n counted per user per app and never reused, kept in `<storage root>/<user>/<app>/projects.json`; name reduced to letters, digits, `_` and `-`, spaces to `_`, as CREMP's `sanitizeName`; date of creation), fixed at creation; the display name is in `project.json` and can be changed without renaming the folder. Jobs `J<n>`, counted per project, never reused (a deleted job's number is not given again).
+**Decided:** keep CREMP's scheme. Project folder `P<n>_<name>_<ddMMyy>` (`P<n>_<ddMMyy>` with no name; n counted per user per app and never reused, kept in `<storage root>/<user>/<app>/projects.json`; name reduced to letters, digits, `_` and `-`, spaces to `_`, as CREMP's `sanitizeName`; date of creation), fixed at creation; the display name is in `project.json` and can be changed without renaming the folder. Jobs `J<n>`, counted per project, never reused (a deleted job's number is not given again).
 
-Other points found while writing this design that also need a decision:
+Other points found while writing this design, decided the same way:
 
-- **Q7.** Should jobs run by a "local" Nucleo on a workstation also be written to the server's MariaDB (recommended: yes, so the web sees them)?
-- **Q8.** Per-user limits on local jobs (recommended: none in version 1; the global CPU budget only).
-- **Q9.** Qt HTTP Server must be installed into Qt 6.11.1 with the maintenance tool (§14) before step 2. Who does it (it changes the shared Qt installation)?
-- **Q10.** `gh` is not installed on this machine, so the GitHub repo description ("C++ engine core (service, job runner, tools and GUI libraries) for the NUSBF Qt apps") was not set; it needs setting on github.com or `gh` installing.
-- **Q11.** Keep `paused` (recommended: yes for local jobs only, as `SIGSTOP`/`SIGCONT` of the process group, because CREMP users have it; not for SLURM jobs, where CREMP's pause did nothing).
-- **Q12.** `follow_up` in the task JSON, so a job such as CREMP's report after a copy is created by the service even with no window open (recommended: yes, created as `draft` unless the task JSON says `submit: true`).
-- **Q13.** App facility settings (microscopes, facility name) as one `config` file per app on the server, read by the tools program, instead of parameters injected by the window (recommended: yes).
+- **Q7.** Should jobs run by a "local" Nucleo on a workstation also be written to the server's MariaDB — **decided: yes**, so the web sees them.
+- **Q8.** Per-user limits on local jobs — **decided: none in version 1**; the global CPU budget only.
+- **Q9.** Qt HTTP Server must be installed into Qt 6.11.1 with the maintenance tool (§14): the user is adding it (27/11/2026).
+- **Q9b.** Qt 6.11.1's MySQL driver links `libmysqlclient.so.21`, which this Debian 13 machine does not have (it has `libmariadb.so.3`); and MariaDB has no account for Nucleo yet. Both are asked of `master`.
+- **Q10.** `gh` is not installed on this machine, so the GitHub repo description ("C++ engine core (service, job runner, tools and GUI libraries) for the NUSBF Qt apps") was not set; it still needs setting on github.com or `gh` installing.
+- **Q11.** Keep `paused` — **decided: yes for local jobs only**, as `SIGSTOP`/`SIGCONT` of the process group, because CREMP users have it; not for SLURM jobs, where CREMP's pause did nothing.
+- **Q12.** `follow_up` in the task JSON, so a job such as CREMP's report after a copy is created by the service even with no window open — **decided: yes**, created as `draft` unless the task JSON says `submit: true`.
+- **Q13.** App facility settings (microscopes, facility name) as one `config` file per app on the server, read by the tools program, instead of parameters injected by the window — **decided: yes**.
