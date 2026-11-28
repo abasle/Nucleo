@@ -73,8 +73,10 @@ Registered today: `temcontrol` (TemControl, the Krios), `temcontrol-sim` (simula
 
 ```json
 {"request_id": "mff-7f3a...", "command": "set_magnification", "args": {"value": 105000},
- "timeout_s": 30, "queue_if_offline": false, "on_behalf_of": "jsmith"}
+ "timeout_s": 30, "queue_if_offline": false, "on_behalf_of": "jsmith", "lease_id": "l-7997f66a-c7cd"}
 ```
+
+- `lease_id`: the remote control lease (§4.1). It is **required for control commands**. A control command is any command the agent did not publish with `"control": false`, so every command also when no list is published.
 
 - `request_id` (required, ≤ 128 chars, unique per controller): idempotency key. Repeating a `request_id` returns the existing command (HTTP 200, `"duplicate": true`); it is never executed twice. Kept for 24 h.
 - `timeout_s` (optional, 1–3600; default `default_timeout_s`): deadline from acceptance to a reply.
@@ -87,7 +89,7 @@ Answer `202 Accepted`:
  "created": "...", "deadline": "...", "by": "namlb", "on_behalf_of": "jsmith", "seq": 1235}
 ```
 
-Refusals (no command created): `400 bad_request` (missing fields, payload > 256 KiB), `403 forbidden`, `404 not_found` (instrument), `409 instrument_offline`, `422 unknown_command` (not in the agent's published list).
+Refusals (no command created): `400 bad_request` (missing fields, payload > 256 KiB), `403 forbidden`, `404 not_found` (instrument), `409 instrument_offline`, `409 lease_required` (a control command without the current lease of this controller), `409 local_control` (the local operator has control), `422 unknown_command` (not in the agent's published list). The error's `details` carries the lease state where it applies.
 
 Command states: `queued` → `delivered` (agent took it) → `acknowledged` (agent accepted it) → `succeeded` | `failed`. From any non-final state: `timed_out` (deadline passed) or `cancelled`. If an agent does not acknowledge a delivered command within `ack_timeout_s`, it goes back to `queued` and is delivered again (agents must ignore a command id they have already seen). A reply arriving after `timed_out` is recorded in the stream as a `reply` with `"late": true`; the status stays `timed_out`.
 
@@ -97,7 +99,37 @@ Command states: `queued` → `delivered` (agent took it) → `acknowledged` (age
 
 Nucleo restarts (tested 28/11/2026): `request_id` de-duplication survives (it is kept with the commands on disk); `queued` commands stay queued; `acknowledged` commands stay acknowledged and are **never** delivered again (the agent may still send their reply); a command `delivered` but not yet acknowledged goes back to `queued` and is delivered again **with the same id** (`attempt` + 1), so an agent must ignore a command id it has already received. Deadlines keep running across a restart.
 
-Ordering and concurrency: commands are delivered to the agent in acceptance order. Nucleo has no control lock: any controller in `controllers` may command; every command is logged with who sent it. Whether the agent runs commands one at a time is the agent's choice.
+Ordering and concurrency: commands are delivered to the agent in acceptance order. Control commands need the lease (§4.1); read commands may come from any controller in `controllers`. Every command is logged with who sent it. Whether the agent runs commands one at a time is the agent's choice.
+
+### 4.1 Remote control lease, and the local operator first (decided by the user, 28/11/2026)
+
+The local operator always comes first. Remote control, from the web GUI or the AI through Nucleo, is a **lease** that Nucleo grants to one holder at a time and for a limited time. The local operator can take control back at any moment.
+
+| Request | Answer |
+|---|---|
+| `GET /instruments/{name}/lease` | `{"remote": <lease> or null, "local": {"taken", "by", "since"}}` |
+| `POST /instruments/{name}/lease` `{"ttl_s": 300, "on_behalf_of": "jsmith"}` | `201 <lease>`; `200 <lease>` renewed when the same holder asks again; `409 lease_held` (details: the state); `409 local_control` |
+| `POST /instruments/{name}/lease/{id}/renew` `{"ttl_s": 300, "on_behalf_of": "jsmith"}` | `200 <lease>`; `404` when it is not the current lease (expired, released or revoked); `403` when not sent by the holder |
+| `POST /instruments/{name}/lease/{id}/release` `{"on_behalf_of": "jsmith"}` (an admin: `{"force": true}`) | `200` the state; `403` when not the holder |
+
+`<lease>`: `{"id": "l-…", "by": "<MUNGE user>", "on_behalf_of": "…", "granted": "…", "expires": "…"}`.
+
+- **Holder.** The holder is the MUNGE user plus `on_behalf_of`, because every web user reaches Nucleo as the same Unix user.
+  - A request from the same MUNGE user with another `on_behalf_of` is another holder: it gets `409 lease_held`.
+  - A control command must carry the lease's `id` and the holder's `on_behalf_of`, from the holder's MUNGE user.
+  - Only the holder renews or releases. An admin may release someone else's lease with `"force": true`.
+- **Errors.** Every lease error (`403`, `404`, `409 lease_held`, `409 local_control`, `409 lease_required`) carries the state in `error.details`. `GET /instruments/{name}` includes it as `lease`.
+- **Read commands.** They are not checked for a lease, and no lease is recorded for them.
+- **Time.** `ttl_s` is 30–3600 s, 300 by default. A lease not renewed expires. When the lease ends (expired, released or revoked), its control commands still queued are cancelled. Commands already delivered are the agent's to finish or refuse.
+- **Local control.** The agent reports whether the local operator has taken control (`POST /agent/lease {"local": true|false, "by": "<operator>"}`, docs/instrument-agent.md §4).
+  - While it is taken, the current lease is **revoked** at once, and new leases and control commands are refused with `409 local_control`.
+  - A new agent run (`hello`) starts without local control.
+- **Visibility.**
+  - Every change is a `lease` entry in the stream and in the messages log, and is saved in `lease.json` (it survives a restart).
+  - The agent's poll answers carry the state, and a held poll is answered at once when it changes.
+  - Stream entries have type `lease`, in two shapes: after every change, the state `{remote, local}`; when a lease ends, also `{state: expired|released|revoked, lease_id, reason}`.
+- **Simulator test switch:** `POST /instruments/temcontrol-sim/simulator {"local": true, "by": "…"}` takes local control and `{"local": false}` gives it back. It can be combined with `"online"`.
+
 
 ## 5. The stream (replies, events, state, command changes)
 

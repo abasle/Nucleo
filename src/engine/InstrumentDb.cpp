@@ -72,8 +72,8 @@ bool InstrumentDb::migrate(QString *error)
         return false;
     }
     if (current == kSchemaVersion) return true;
-    // Migration 1.
-    const QStringList ddl{
+    QStringList ddl;
+    if (current < 1) ddl = QStringList{
         QStringLiteral("CREATE TABLE instruments (name VARCHAR(64) NOT NULL PRIMARY KEY, title VARCHAR(255), simulator VARCHAR(32), "
                        "registered VARCHAR(32) NOT NULL, updated VARCHAR(32) NOT NULL)") + tail,
         QStringLiteral("CREATE TABLE instrument_sessions (instrument VARCHAR(64) NOT NULL, session VARCHAR(64) NOT NULL, "
@@ -88,6 +88,7 @@ bool InstrumentDb::migrate(QString *error)
                        "attempt INTEGER NOT NULL, ok INTEGER, result_json LONGTEXT, error LONGTEXT, json_sha1 VARCHAR(40) NOT NULL, "
                        "PRIMARY KEY (instrument, id), KEY by_created (instrument, created), KEY by_user (by_user, created))") + tail,
     };
+    if (current < 2) ddl << QStringLiteral("ALTER TABLE instrument_commands ADD COLUMN lease_id VARCHAR(32) AFTER on_behalf_of");
     for (const QString &s : ddl)
         if (!exec(s, error)) return false;
     QSqlQuery ins(QSqlDatabase::database(m_connection, false));
@@ -143,12 +144,12 @@ bool InstrumentDb::upsertCommand(const QString &instrument, const QJsonObject &c
     const QVariant ok = reply.contains("ok") ? QVariant(reply.value("ok").toBool() ? 1 : 0) : QVariant(QMetaType::fromType<int>());
     QString errorText = reply.value("error").isObject() ? compact(reply.value("error")) : reply.value("error").toString();
     return upsertRow(m_connection, m_name, QStringLiteral("instrument_commands"),
-                     {"instrument", "id", "request_id", "command", "args_json", "status", "by_user", "on_behalf_of", "session",
+                     {"instrument", "id", "request_id", "command", "args_json", "status", "by_user", "on_behalf_of", "lease_id", "session",
                       "created", "delivered", "acknowledged", "finished", "deadline", "attempt", "ok", "result_json", "error", "json_sha1"},
                      {"instrument", "id"},
                      {instrument, c.value("id").toString(), text(c.value("request_id")), c.value("command").toString(),
                       compact(c.value("args")), c.value("status").toString(), c.value("by").toString(), text(c.value("on_behalf_of")),
-                      text(c.value("session")), c.value("created").toString(), text(c.value("delivered")), text(c.value("acknowledged")),
+                      text(c.value("lease_id")), text(c.value("session")), c.value("created").toString(), text(c.value("delivered")), text(c.value("acknowledged")),
                       text(c.value("finished")), text(c.value("deadline")), c.value("attempt").toInt(), ok,
                       reply.contains("result") ? QVariant(compact(reply.value("result"))) : QVariant(QMetaType::fromType<QString>()),
                       errorText.isEmpty() ? QVariant(QMetaType::fromType<QString>()) : QVariant(errorText), sha},

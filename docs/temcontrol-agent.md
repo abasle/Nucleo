@@ -16,6 +16,8 @@ For the TemControl session (Qt 6.8.3 C++, Tundra PC 192.168.1.211). **The agent 
 | Data on nusbf | `/home/local/nusbf/MFF-core/nucleo/.nucleo/instruments/temcontrol/` (stream, messages, `log/sessions/<session>/`) |
 | Simulator for the cryoEM GUI | `temcontrol-sim` (built into Nucleo, `docs/instruments.md` §8) |
 
+Remote control lease (28/11/2026, user's decision): publish `get_state` with `"control": false`, or it is a control command that needs a lease. Report local control with `POST /agent/lease` (`docs/instrument-agent.md` §4).
+
 Added on 28/11/2026 at TemControl's request (`docs/instrument-agent.md`):
 - `POST /agent/goodbye {"session"}` on close, after `session_end`: Nucleo shows TemControl offline at once.
 - Every `401` gives Nucleo's clock in `error.details` (`server_time`, `server_unix`, `max_skew_s`: 120).
@@ -28,7 +30,7 @@ The cryoEM GUI has **no command, argument or state names built in**. It shows th
 **Safety: TemControl must validate every command and every argument itself, and refuse unsafe values.** Nobody upstream does it:
 - the cryoEM GUI does not check argument types or ranges (`range` is only display text);
 - Nucleo checks only that the command name is in the published list; it does not look at the arguments;
-- any user with access to the cryoEM page can send commands; there is no control lock.
+- read commands (published with `"control": false`) can come from any user with access to the cryoEM page; every other command only from the holder of the remote control lease, and never while the local operator has control (`docs/instruments.md` §4.1).
 
 Shapes the cryoEM GUI reads (keep them):
 - `reply`: `{"ok": true, "result": {...}}` or `{"ok": false, "error": "text"}` (an object `{"message": "..."}` is also accepted as `error`).

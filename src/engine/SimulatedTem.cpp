@@ -23,7 +23,7 @@ SimulatedTem::SimulatedTem(Instrument *instrument) : QObject(nullptr), m_inst(in
                {"stage", QJsonObject{{"x_um", 0.0}, {"y_um", 0.0}, {"z_um", 0.0}, {"alpha_deg", 0.0}}},
                {"column_valves_open", false}, {"beam_blanked", true}, {"vacuum_pa", 2.1e-6}, {"busy", false}};
     const QJsonArray commands{
-        QJsonObject{{"name", "get_state"}, {"description", "Full state"}, {"args", QJsonArray()}},
+        QJsonObject{{"name", "get_state"}, {"description", "Full state"}, {"control", false}, {"args", QJsonArray()}},
         QJsonObject{{"name", "set_magnification"}, {"description", "Set the magnification"}, {"args", QJsonArray{arg("value", "integer", "50-1500000")}}},
         QJsonObject{{"name", "set_defocus"}, {"description", "Set the defocus"}, {"args", QJsonArray{arg("um", "real", "-20..20")}}},
         QJsonObject{{"name", "set_spot_size"}, {"description", "Set the spot size"}, {"args", QJsonArray{arg("value", "integer", "1-11")}}},

@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace nucleo {
 
@@ -53,9 +54,23 @@ struct InstrumentCommand {
     QString acknowledged;
     QString finished;
     QString session;      // the agent's run in progress when the command was accepted
+    QString leaseId;      // the remote control lease it was sent under (control commands)
     bool isOpen() const { return status == QLatin1String("queued") || status == QLatin1String("delivered") || status == QLatin1String("acknowledged"); }
     QJsonObject toJson() const;
     static InstrumentCommand fromJson(const QJsonObject &o);
+};
+
+// Remote control lease (docs/instruments.md §4.1): one holder at a time, for a limited time; the
+// local operator can take control back at any moment, which revokes it.
+struct InstrumentLease {
+    QString id;
+    QString by;         // MUNGE user of the controller
+    QString onBehalfOf; // web user or AI
+    QString granted;
+    QString expires;
+    qint64 expiresMs = 0;
+    QJsonObject toJson() const;
+    static InstrumentLease fromJson(const QJsonObject &o);
 };
 
 // Result of an instrument operation: http status; error code empty on success.
@@ -63,7 +78,7 @@ struct InstrumentResult {
     int http = 200;
     QString code;
     QString message;
-    QJsonObject body;
+    QJsonObject body; // the answer; on failure, the error details
     bool ok() const { return code.isEmpty(); }
 };
 
@@ -103,7 +118,16 @@ public:
     InstrumentResult logSessionFile(const QString &session) const;
     QJsonObject logEntries(const QString &session, const QString &kind, qint64 after, int limit) const;
 
-    // Simulator only
+    // Remote control lease (docs/instruments.md §4.1)
+    QJsonObject leaseJson() const; // {remote: <lease> | null, local: {taken, by, since}}
+    InstrumentResult requestLease(const QJsonObject &body, const QString &by, const QString &address);
+    InstrumentResult renewLease(const QString &id, const QJsonObject &body, const QString &by, const QString &address);
+    InstrumentResult releaseLease(const QString &id, const QJsonObject &body, const QString &by, bool admin, const QString &address);
+    // The agent reports whether the local operator has control: {"local": bool, "by": "<local user>"}.
+    InstrumentResult agentLease(const QJsonObject &body, const QString &address);
+
+    // Simulator only: {"online": bool} and/or {"local": bool, "by": "..."} (test switches).
+    InstrumentResult simulator(const QJsonObject &body, const QString &by);
     InstrumentResult setSimulatorOnline(bool online, const QString &by);
 
     void tick();
@@ -121,6 +145,12 @@ private:
     void saveMeta();
     void setStatus(InstrumentCommand &c, const QString &status, const QJsonObject &extra = {});
     void record(const InstrumentCommand &c); // the command's three records (InstrumentLog)
+    bool isControlCommand(const QString &name) const;
+    void endLease(const QString &state, const QString &reason);
+    void setLocal(bool taken, const QString &by, const QString &reason);
+    void saveLease();
+    void announceLease(); // stream entry, and the held poll answered so that the agent learns it at once
+    QJsonObject pollAnswer(const QJsonArray &commands) const { return {{"commands", commands}, {"lease", leaseJson()}}; }
     bool online() const;
     void updateOnline();
     void deliverToWaiting();
@@ -155,6 +185,10 @@ private:
     QList<std::shared_ptr<Waiter>> m_readers;
     struct AgentWait { QString agentId; QString address; JsonDone done; QTimer *timer = nullptr; };
     QList<std::shared_ptr<AgentWait>> m_agentWaits;
+
+    std::optional<InstrumentLease> m_lease;
+    bool m_localControl = false;
+    QString m_localBy, m_localSince;
 
     std::unique_ptr<InstrumentLog> m_log;
     std::unique_ptr<SimulatedTem> m_sim;

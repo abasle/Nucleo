@@ -14,7 +14,7 @@ struct Config;
 // here, only run sessions and commands.
 class InstrumentDb {
 public:
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2; // 2: instrument_commands.lease_id
 
     ~InstrumentDb();
     static std::unique_ptr<InstrumentDb> open(const Config &config, QString *error);

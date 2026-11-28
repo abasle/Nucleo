@@ -254,7 +254,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (method != QHttpServerRequest::Method::Post || !parseBody(&body)) { fail(400, "bad_request", QStringLiteral("POST with a JSON object body")); return; }
         const QString addr = req.remoteAddress().toString();
         auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
-            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message));
+            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
         };
         if (r[3] == QLatin1String("hello")) { inst->hello(body, addr); reply(200, inst->status()); return; }
         if (r[3] == QLatin1String("poll")) {
@@ -276,6 +276,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         }
         if (r[3] == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
         if (r[3] == QLatin1String("goodbye")) { answer(inst->goodbye(body, addr)); return; }
+        if (r[3] == QLatin1String("lease")) { answer(inst->agentLease(body, addr)); return; }
         if (r[3] == QLatin1String("log")) {
             if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
             answer(inst->log(body.value("events").toArray(), addr));
@@ -326,7 +327,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (!mayControl(inst)) { fail(403, "forbidden", QStringLiteral("%1 is not a controller of %2").arg(caller.user, inst->config().name)); return; }
         log->insert("instrument", inst->config().name);
         auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
-            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message));
+            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
         };
         const QString sub = r.value(2);
         if (r.size() == 2 && GET) { reply(200, inst->status()); return; }
@@ -337,6 +338,15 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         if (r.size() == 3 && sub == QLatin1String("commands") && GET) { reply(200, inst->openCommands()); return; }
+        // Remote control lease (docs/instruments.md §4.1)
+        if (r.size() == 3 && sub == QLatin1String("lease") && GET) { reply(200, inst->leaseJson()); return; }
+        if (r.size() == 3 && sub == QLatin1String("lease") && POST) {
+            log->insert("on_behalf_of", body.value("on_behalf_of").toString());
+            answer(inst->requestLease(body, caller.user, addr));
+            return;
+        }
+        if (r.size() == 5 && sub == QLatin1String("lease") && r[4] == QLatin1String("renew") && POST) { answer(inst->renewLease(r[3], body, caller.user, addr)); return; }
+        if (r.size() == 5 && sub == QLatin1String("lease") && r[4] == QLatin1String("release") && POST) { answer(inst->releaseLease(r[3], body, caller.user, admin, addr)); return; }
         if (r.size() == 4 && sub == QLatin1String("commands") && GET) { answer(inst->command(r[3])); return; }
         if (r.size() == 5 && sub == QLatin1String("commands") && r[4] == QLatin1String("cancel") && POST) {
             answer(inst->cancel(r[3], caller.user + (body.value("on_behalf_of").toString().isEmpty() ? QString() : QStringLiteral(" for ") + body.value("on_behalf_of").toString()), addr));
@@ -365,7 +375,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                                         query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500));
             return;
         }
-        if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->setSimulatorOnline(body.value("online").toBool(), caller.user)); return; }
+        if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->simulator(body, caller.user)); return; }
         fail(404, "not_found", QStringLiteral("no such path"));
         return;
     }
