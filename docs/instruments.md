@@ -155,6 +155,35 @@ Nothing is lost while either side is offline: Nucleo keeps queued commands (to t
 
 Every message in either direction is appended to `<storage root>/.nucleo/instruments/<name>/messages-<ddMMyyyy>.jsonl`: time, direction (`controller→nucleo`, `nucleo→agent`, `agent→nucleo`), who (MUNGE user and `on_behalf_of`, or agent id), source address, kind, command id, payload. The stream itself is in `stream-<ddMMyyyy>.jsonl` in the same folder; open commands and the last state are in `commands.json` and `state.json` (rewritten at each change). Errors go to `<storage root>/.nucleo/logs/nucleo-ddMMyyyy.log`; every HTTP request also goes to `requests-<ddMMyyyy>.jsonl`.
 
+### 7.1 Records of runs and commands (three records, 28/11/2026)
+
+Decided by the user on 28/11/2026: instrument runs (sessions) and commands are recorded in MariaDB as well, for every instrument. The rule is the same as for jobs (design §10). There are three records, written only by Nucleo, in one place in its code (`InstrumentLog`), in this order:
+
+1. **Files, the truth.** In `<storage root>/.nucleo/instruments/<name>/`:
+   - `commands/<id>.json`: one file per command, rewritten at each change;
+   - `log/sessions/<session>/events.jsonl` and `session_end.json` (§6.1).
+2. **SQLite**, `log/log.sqlite`, which holds:
+   - the tables `events` (every log line), `sessions` and `commands`;
+   - schema version 2. Version 1 gets its `commands` table filled from the files when Nucleo starts.
+   It is rebuilt from the files when it is missing.
+3. **MariaDB**, database `<prefix>instruments` (`nucleo_instruments` in production; the app name `instruments` is reserved). It holds runs and commands only. **Log lines are not in MariaDB.**
+
+| Table | Key | Columns |
+|---|---|---|
+| `instruments` | `name` | `title`, `simulator`, `registered`, `updated` |
+| `instrument_sessions` | `instrument`, `session` | `first_time`, `last_time`, `started`, `ended`, `unclean`, `log_lines`, `has_session_file`, `session_file_bytes`, `start_data_json`, `row_sha1` |
+| `instrument_commands` | `instrument`, `id` | who: `by_user`, `on_behalf_of`; what: `command`, `args_json`, `request_id`; when: `created`, `delivered`, `acknowledged`, `finished`, `deadline`; result: `status`, `ok`, `result_json`, `error`; also `attempt`, `session`, `json_sha1` |
+
+- A command's `session` is the agent's run in progress when the command was accepted (the last `session_start` not yet ended).
+- Commands that Nucleo refused (400, 409, 422) are not commands. They stay in the messages log (§7).
+- A failure in step 2 or 3 does not undo step 1. When MariaDB cannot be reached, the instruments keep working. Nucleo tries again every 60 s and then brings every instrument's rows up to date with SQLite. The same catch-up runs at every start.
+- Check-and-repair:
+  - `nucleo check [--repair]`, and `POST /admin/check` when it is not limited to an app;
+  - compares the command files and the session folders (line counts and session files) with SQLite, and SQLite with MariaDB;
+  - repairs by rebuilding from the files: missing or stale rows are written again, rows with no file are deleted, and a wrong log index is rebuilt whole;
+  - the report lists, per instrument, `{record, kind, key, issue, repaired}`.
+- Tested on 28/11/2026 with `tests/instrument_records_test.py` (18/18), with MariaDB unreachable, and with offline repair.
+
 ## 8. Simulated TemControl (`temcontrol-sim`)
 
 Runs inside Nucleo, through the same command path as a real agent (queue, delivery, acknowledgement, reply, stream). Commands (provisional; the real list comes from TemControl):

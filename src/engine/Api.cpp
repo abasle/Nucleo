@@ -375,8 +375,18 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (!admin) { fail(403, "forbidden", QStringLiteral("admins only")); return; }
         if (r.size() == 2 && r[1] == QLatin1String("status") && GET) { reply(200, m_engine->status()); return; }
         if (r.size() == 2 && r[1] == QLatin1String("check") && POST) {
-            reply(200, m_engine->check(body.value("app").toString(), body.value("user").toString(),
-                                       body.value("project").toString(), body.value("repair").toBool()));
+            const bool repair = body.value("repair").toBool();
+            QJsonObject report = m_engine->check(body.value("app").toString(), body.value("user").toString(),
+                                                 body.value("project").toString(), repair);
+            // Instruments' records (docs/instruments.md §7.1), unless the check is limited to an app's projects.
+            if (m_instruments && body.value("app").toString().isEmpty() && body.value("user").toString().isEmpty()
+                && body.value("project").toString().isEmpty()) {
+                const QJsonObject ir = m_instruments->check(repair);
+                report.insert("instruments", ir.value("instruments"));
+                report.insert("issues", report.value("issues").toInt() + ir.value("issues").toInt());
+                report.insert("repaired", report.value("repaired").toInt() + ir.value("repaired").toInt());
+            }
+            reply(200, report);
             return;
         }
         if (r.size() == 2 && r[1] == QLatin1String("reload") && POST) {

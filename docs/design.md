@@ -675,6 +675,8 @@ Instrument log and sessions (28/11/2026): `POST /agent/log` stores the agent's l
 
 Generic instruments (28/11/2026): an instrument is a registration file and a key in `[instruments] dir`, with no code (`docs/instruments.md` §1). The agent API for any instrument program is `docs/instrument-agent.md` (written for Scouteum and TemControl). Added at TemControl's request: `/agent/goodbye`, the server clock in every agent `401`, and agent batches up to 4 MiB with a per-line limit (oversized lines `rejected`). `[logs] dir` and `instruments.json`'s `data_dir` were removed: both follow the storage root. Tested with two real agent slots (`temcontrol`, `scouteum`): `instruments_smoke.py` 40/40 each, `instrument_log_test.py` 22/22 + 3/3 after a restart each.
 
+Instrument records (28/11/2026, user's decision): runs and commands of every instrument in the three records: files (`commands/<id>.json`, session folders), the instrument's SQLite file, and MariaDB `<prefix>instruments`. Log lines are in the files and SQLite only. Check-and-repair covers them (`docs/instruments.md` §7.1); `tests/instrument_records_test.py` 18/18.
+
 Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.
 - Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.

@@ -1,6 +1,8 @@
 #include "Instruments.h"
 #include "SimulatedTem.h"
 #include "InstrumentLog.h"
+#include "InstrumentDb.h"
+#include "Config.h"
 
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Time.h"
@@ -33,7 +35,10 @@ QJsonObject InstrumentCommand::toJson() const
     QJsonObject o{{"id", id}, {"request_id", requestId}, {"command", command}, {"args", args}, {"status", status},
                   {"created", created}, {"deadline", deadline}, {"attempt", attempt}, {"by", by}, {"on_behalf_of", onBehalfOf}};
     if (!reply.isEmpty()) o.insert("reply", reply);
+    if (!delivered.isEmpty()) o.insert("delivered", delivered);
+    if (!acknowledged.isEmpty()) o.insert("acknowledged", acknowledged);
     if (!finished.isEmpty()) o.insert("finished", finished);
+    if (!session.isEmpty()) o.insert("session", session);
     return o;
 }
 
@@ -52,7 +57,10 @@ InstrumentCommand InstrumentCommand::fromJson(const QJsonObject &o)
     c.by = o.value("by").toString();
     c.onBehalfOf = o.value("on_behalf_of").toString();
     c.reply = o.value("reply").toObject();
+    c.delivered = o.value("delivered").toString();
+    c.acknowledged = o.value("acknowledged").toString();
     c.finished = o.value("finished").toString();
+    c.session = o.value("session").toString();
     return c;
 }
 
@@ -128,9 +136,11 @@ bool Instrument::load(QString *error)
         const QString eid = e.value("data").toObject().value("event_id").toString();
         if (!eid.isEmpty()) m_eventIds.insert(eid, nowMs());
     }
-    m_log = std::make_unique<InstrumentLog>(m_dir + QStringLiteral("/log"));
+    m_log = std::make_unique<InstrumentLog>(m_dir, m_config.name);
     if (!m_log->open(error))
         return false;
+    // Every command kept in commands.json has its record file (and SQLite row); unchanged ones are rewritten identically.
+    for (const QString &id : std::as_const(m_order)) record(m_commands.value(id));
     // Delivered but not acknowledged before the restart: deliver again.
     for (auto &c : m_commands)
         if (c.status == QLatin1String("delivered")) setStatus(c, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "nucleo restart"}});
@@ -226,10 +236,20 @@ void Instrument::setStatus(InstrumentCommand &c, const QString &status, const QJ
 {
     c.status = status;
     if (isFinal(status)) c.finished = isoNow();
+    else if (status == QLatin1String("delivered")) c.delivered = isoNow();
+    else if (status == QLatin1String("acknowledged")) c.acknowledged = isoNow();
     QJsonObject data = extra;
     data.insert("status", status);
     append(QStringLiteral("command"), data, c.id, QStringLiteral("nucleo"));
     saveCommands();
+    record(c);
+}
+
+void Instrument::record(const InstrumentCommand &c)
+{
+    QString e;
+    if (!m_log->recordCommand(c.toJson(), &e))
+        qCritical().noquote() << "instrument" << m_config.name << "command" << c.id << "not recorded:" << e;
 }
 
 bool Instrument::online() const
@@ -318,6 +338,7 @@ InstrumentResult Instrument::submit(const QJsonObject &body, const QString &by, 
     c.deadline = toIso(QDateTime::fromMSecsSinceEpoch(c.deadlineMs, QTimeZone::UTC));
     c.by = by;
     c.onBehalfOf = onBehalf;
+    c.session = m_log->currentSession();
     m_commands.insert(c.id, c);
     m_order << c.id;
     m_requestIds.insert(by + QLatin1Char('\n') + requestId, c.id);
@@ -326,6 +347,7 @@ InstrumentResult Instrument::submit(const QJsonObject &body, const QString &by, 
                               c.id, QStringLiteral("nucleo"));
     saveCommands();
     saveMeta();
+    record(c);
     QJsonObject o = c.toJson();
     o.insert("seq", seq);
     logMessage(QStringLiteral("nucleo→controller"), by, address, QStringLiteral("accepted"), c.id, {{"request_id", requestId}});
@@ -678,7 +700,10 @@ void Instrument::tick()
 InstrumentHub::InstrumentHub(QObject *parent)
     : QObject(parent), m_bootId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
-    connect(&m_tick, &QTimer::timeout, this, [this] { for (auto *i : std::as_const(m_instruments)) i->tick(); });
+    connect(&m_tick, &QTimer::timeout, this, [this] {
+        for (auto *i : std::as_const(m_instruments)) i->tick();
+        syncMaria();
+    });
 }
 
 InstrumentHub::~InstrumentHub() = default;
@@ -696,8 +721,10 @@ QStringList InstrumentHub::names() const
     return n;
 }
 
-bool InstrumentHub::load(const QString &registrationDir, const QString &dataDir, QString *error)
+bool InstrumentHub::load(const Config &config, QString *error)
 {
+    m_config = &config;
+    const QString registrationDir = config.instrumentsDir, dataDir = config.instrumentsDataDir;
     if (registrationDir.isEmpty()) return true;
     const QDir reg(registrationDir);
     if (!reg.exists()) {
@@ -759,8 +786,76 @@ bool InstrumentHub::load(const QString &registrationDir, const QString &dataDir,
         if (!inst->load(error)) return false;
         m_instruments.insert(c.name, inst);
     }
+    syncMaria();
     m_tick.start(1000);
     return true;
+}
+
+void InstrumentHub::syncMaria()
+{
+    // MariaDB is the third record: when it cannot be reached the instruments keep working and their rows
+    // are brought up to date once it can (tried at most once a minute).
+    bool behind = !m_db;
+    for (auto *i : std::as_const(m_instruments)) behind = behind || i->records()->mariaBehind();
+    if (!behind || m_instruments.isEmpty() || QDateTime::currentMSecsSinceEpoch() < m_nextMariaTry) return;
+    m_nextMariaTry = QDateTime::currentMSecsSinceEpoch() + 60000;
+    if (!m_db) {
+        m_db = InstrumentDb::open(*m_config, &m_dbError);
+        if (!m_db) {
+            qWarning().noquote() << "instruments: MariaDB" << InstrumentDb::databaseName(*m_config) << ":" << m_dbError << "(retried in 60 s)";
+            return;
+        }
+        qInfo().noquote() << "instruments: MariaDB" << m_db->name() << "open";
+    }
+    QString e;
+    for (auto *i : std::as_const(m_instruments)) {
+        const auto &c = i->config();
+        if (!m_db->upsertInstrument(c.name, c.title, c.simulator, &e) || !i->records()->setMariaDb(m_db.get(), &e)) {
+            qWarning().noquote() << "instruments: MariaDB" << c.name << ":" << e << "(reopened and retried in 60 s)";
+            for (auto *j : std::as_const(m_instruments)) j->records()->setMariaDb(nullptr, nullptr);
+            m_db.reset();
+            m_dbError = e;
+            return;
+        }
+    }
+}
+
+QJsonObject InstrumentHub::check(bool repair)
+{
+    QJsonArray out;
+    int issues = 0, repaired = 0;
+    for (const QString &n : names()) {
+        const QJsonObject r = m_instruments.value(n)->records()->check(repair, m_db.get(), m_dbError);
+        issues += r.value("issue_count").toInt();
+        repaired += r.value("repaired").toInt();
+        out.append(r);
+    }
+    return {{"instruments", out}, {"issues", issues}, {"repaired", repaired}};
+}
+
+QJsonObject InstrumentHub::checkOffline(const Config &config, bool repair)
+{
+    QJsonArray out;
+    int issues = 0, repaired = 0;
+    QString dbError;
+    std::unique_ptr<InstrumentDb> db = InstrumentDb::open(config, &dbError);
+    // Every instrument with data (registered now or not).
+    const QStringList names = QDir(config.instrumentsDataDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QString &n : names) {
+        InstrumentLog log(config.instrumentsDataDir + QLatin1Char('/') + n, n);
+        QString e;
+        QJsonObject r;
+        if (!log.open(&e)) {
+            r = {{"instrument", n}, {"issue_count", 1}, {"repaired", 0},
+                 {"issues", QJsonArray{QJsonObject{{"record", "sqlite"}, {"issue", e}, {"repaired", false}}}}};
+        } else {
+            r = log.check(repair, db.get(), dbError);
+        }
+        issues += r.value("issue_count").toInt();
+        repaired += r.value("repaired").toInt();
+        out.append(r);
+    }
+    return {{"instruments", out}, {"issues", issues}, {"repaired", repaired}};
 }
 
 }

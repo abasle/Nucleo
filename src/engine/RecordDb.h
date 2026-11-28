@@ -26,6 +26,9 @@ public:
     static std::unique_ptr<RecordDb> openSqlite(const QString &file, QString *error);
     static std::unique_ptr<RecordDb> openMariaDb(const Config &config, const QString &app, QString *error);
     static QString mariaDbName(const QString &prefix, const QString &app);
+    // Opens a MariaDB connection named `connection`, creates database `dbName` if needed and selects
+    // it. On failure the connection is removed. Shared with the instrument records (InstrumentDb).
+    static bool openMariaConnection(const Config &config, const QString &connection, const QString &dbName, QString *error);
 
     Dialect dialect() const { return m_dialect; }
     QString name() const { return m_label; }

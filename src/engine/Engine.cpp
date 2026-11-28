@@ -50,6 +50,11 @@ bool Engine::loadApps(QString *error)
                 if (error) *error = e;
                 return false;
             }
+            if (r.app == QLatin1String("instruments")) {
+                // <prefix>instruments is the instruments' MariaDB database (docs/instruments.md §7.1).
+                if (error) *error = QStringLiteral("%1: the app name \"instruments\" is reserved").arg(r.sourceFile);
+                return false;
+            }
             if (m_apps.contains(r.app)) {
                 if (error) *error = QStringLiteral("app %1 is registered twice (%2 and %3)").arg(r.app, m_apps.value(r.app).sourceFile, r.sourceFile);
                 return false;

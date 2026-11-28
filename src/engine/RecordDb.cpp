@@ -62,34 +62,44 @@ std::unique_ptr<RecordDb> RecordDb::openSqlite(const QString &file, QString *err
     return r;
 }
 
+bool RecordDb::openMariaConnection(const Config &c, const QString &conn, const QString &dbName, QString *error)
+{
+    {
+        QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), conn);
+        bool ok = d.isValid();
+        if (!ok) {
+            if (error) *error = QStringLiteral("MariaDB: Qt SQL driver QMYSQL is not available");
+        } else {
+            d.setHostName(c.mariaHost);
+            d.setPort(c.mariaPort);
+            d.setUserName(c.mariaUser);
+            d.setPassword(c.mariaPassword());
+            if (!c.mariaSocket.isEmpty())
+                d.setConnectOptions(QStringLiteral("UNIX_SOCKET=") + c.mariaSocket);
+            ok = d.open();
+            if (!ok && error) *error = QStringLiteral("MariaDB %1@%2: %3").arg(c.mariaUser, c.mariaHost, d.lastError().text());
+        }
+        if (ok) {
+            QSqlQuery q(d);
+            ok = q.exec(QStringLiteral("CREATE DATABASE IF NOT EXISTS `%1` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin").arg(dbName))
+                 && q.exec(QStringLiteral("USE `%1`").arg(dbName));
+            if (!ok && error) *error = QStringLiteral("MariaDB %1: %2").arg(dbName, q.lastError().text());
+        }
+        if (ok) return true;
+        d.close();
+    }
+    QSqlDatabase::removeDatabase(conn);
+    return false;
+}
+
 std::unique_ptr<RecordDb> RecordDb::openMariaDb(const Config &c, const QString &app, QString *error)
 {
     const QString dbName = mariaDbName(c.dbPrefix, app);
     const QString conn = QStringLiteral("mariadb:") + dbName + QLatin1Char(':') + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    {
-        QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), conn);
-        if (!d.isValid()) {
-            if (error) *error = QStringLiteral("MariaDB: Qt SQL driver QMYSQL is not available");
-            d = QSqlDatabase();
-            QSqlDatabase::removeDatabase(conn);
-            return nullptr;
-        }
-        d.setHostName(c.mariaHost);
-        d.setPort(c.mariaPort);
-        d.setUserName(c.mariaUser);
-        d.setPassword(c.mariaPassword());
-        if (!c.mariaSocket.isEmpty())
-            d.setConnectOptions(QStringLiteral("UNIX_SOCKET=") + c.mariaSocket);
-        if (!d.open()) {
-            if (error) *error = QStringLiteral("MariaDB %1@%2: %3").arg(c.mariaUser, c.mariaHost, d.lastError().text());
-            d = QSqlDatabase();
-            QSqlDatabase::removeDatabase(conn);
-            return nullptr;
-        }
-    }
+    if (!openMariaConnection(c, conn, dbName, error))
+        return nullptr;
     std::unique_ptr<RecordDb> r(new RecordDb(Dialect::MariaDb, conn, dbName));
-    if (!r->exec(QStringLiteral("CREATE DATABASE IF NOT EXISTS `%1` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin").arg(dbName), error)
-        || !r->exec(QStringLiteral("USE `%1`").arg(dbName), error) || !r->migrate(error))
+    if (!r->migrate(error))
         return nullptr;
     return r;
 }

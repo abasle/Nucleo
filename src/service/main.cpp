@@ -117,8 +117,17 @@ int main(int argc, char **argv)
     if (command == QLatin1String("check")) {
         Engine engine(config);
         if (!engine.loadApps(&error)) { err << "nucleo: " << error << '\n'; return 2; }
-        const QJsonObject report = engine.check(option(a, QStringLiteral("--app")), option(a, QStringLiteral("--user")),
-                                                option(a, QStringLiteral("--project")), a.contains(QStringLiteral("--repair")));
+        const bool repair = a.contains(QStringLiteral("--repair"));
+        QJsonObject report = engine.check(option(a, QStringLiteral("--app")), option(a, QStringLiteral("--user")),
+                                          option(a, QStringLiteral("--project")), repair);
+        // Instruments' records (docs/instruments.md §7.1), unless the check is limited to an app's projects.
+        if (option(a, QStringLiteral("--app")).isEmpty() && option(a, QStringLiteral("--user")).isEmpty()
+            && option(a, QStringLiteral("--project")).isEmpty() && !config.instrumentsDir.isEmpty()) {
+            const QJsonObject ir = InstrumentHub::checkOffline(config, repair);
+            report.insert("instruments", ir.value("instruments"));
+            report.insert("issues", report.value("issues").toInt() + ir.value("issues").toInt());
+            report.insert("repaired", report.value("repaired").toInt() + ir.value("repaired").toInt());
+        }
         out << QJsonDocument(report).toJson(QJsonDocument::Indented);
         engine.stop();
         return report.value("issues").toInt() > report.value("repaired").toInt() ? 1 : 0;
@@ -135,7 +144,7 @@ int main(int argc, char **argv)
         return 1;
     }
     InstrumentHub instruments;
-    if (!instruments.load(config.instrumentsDir, config.instrumentsDataDir, &error)) {
+    if (!instruments.load(config, &error)) {
         qCritical().noquote() << "instruments:" << error;
         return 1;
     }

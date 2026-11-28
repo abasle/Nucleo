@@ -15,6 +15,8 @@ namespace nucleo {
 
 class SimulatedTem;
 class InstrumentLog;
+class InstrumentDb;
+struct Config;
 
 // Instrument channel (docs/instruments.md): controllers send commands; an agent (an instrument's
 // control program, e.g. TemControl or Scouteum, or the built-in simulator) takes them; replies, events, state and command changes form one ordered
@@ -47,7 +49,10 @@ struct InstrumentCommand {
     QString by;
     QString onBehalfOf;
     QJsonObject reply;
+    QString delivered;    // last delivery to the agent
+    QString acknowledged;
     QString finished;
+    QString session;      // the agent's run in progress when the command was accepted
     bool isOpen() const { return status == QLatin1String("queued") || status == QLatin1String("delivered") || status == QLatin1String("acknowledged"); }
     QJsonObject toJson() const;
     static InstrumentCommand fromJson(const QJsonObject &o);
@@ -104,6 +109,7 @@ public:
     void tick();
     // Answers every waiting long-poll now (before the HTTP server goes away).
     void releaseWaiters();
+    InstrumentLog *records() const { return m_log.get(); }
     bool checkNonce(const QString &nonce); // false when seen in the last 10 minutes
 
 private:
@@ -114,6 +120,7 @@ private:
     void pruneOld();
     void saveMeta();
     void setStatus(InstrumentCommand &c, const QString &status, const QJsonObject &extra = {});
+    void record(const InstrumentCommand &c); // the command's three records (InstrumentLog)
     bool online() const;
     void updateOnline();
     void deliverToWaiting();
@@ -159,9 +166,14 @@ class InstrumentHub : public QObject {
 public:
     explicit InstrumentHub(QObject *parent = nullptr);
     ~InstrumentHub() override;
-    // registrationDir: <name>.json and <name>.key per instrument (docs/instruments.md §1); empty: no
-    // instruments. dataDir: <root>/.nucleo/instruments, one folder per instrument.
-    bool load(const QString &registrationDir, const QString &dataDir, QString *error);
+    // [instruments] dir: <name>.json and <name>.key per instrument (docs/instruments.md §1); empty: no
+    // instruments. Data: <root>/.nucleo/instruments/<name>. MariaDB: <prefix>instruments (§7.1).
+    // `config` must outlive the hub.
+    bool load(const Config &config, QString *error);
+    // Check-and-repair of the instruments' records (live, from the service).
+    QJsonObject check(bool repair);
+    // The same from `nucleo check`, without a running service.
+    static QJsonObject checkOffline(const Config &config, bool repair);
     Instrument *get(const QString &name) const { return m_instruments.value(name); }
     QStringList names() const;
     QString bootId() const { return m_bootId; }
@@ -169,9 +181,15 @@ public:
     void shutdown();
 
 private:
+    void syncMaria(); // opens MariaDB if needed and brings every instrument's rows up to date
+
+    const Config *m_config = nullptr;
     QHash<QString, Instrument *> m_instruments;
     QString m_bootId;
     QTimer m_tick;
+    std::unique_ptr<InstrumentDb> m_db;
+    QString m_dbError;
+    qint64 m_nextMariaTry = 0;
 };
 
 }
