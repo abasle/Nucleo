@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <QTextStream>
 #include <atomic>
@@ -107,8 +108,18 @@ int ToolsProgram::exec(int argc, char **argv)
 
 int ToolsProgram::describe()
 {
+    // With --check-software, each task lists its programs and where they were found here.
+    const bool check = QCoreApplication::arguments().contains(QStringLiteral("--check-software"));
     QJsonArray tasks, quick;
-    for (auto it = m_tasks.cbegin(); it != m_tasks.cend(); ++it) tasks.append(it.key());
+    for (auto it = m_tasks.cbegin(); it != m_tasks.cend(); ++it) {
+        if (!check) { tasks.append(it.key()); continue; }
+        QJsonObject progs;
+        for (const QString &p : (*it)()->requiredPrograms()) {
+            const QString found = QStandardPaths::findExecutable(p);
+            progs.insert(p, found.isEmpty() ? QJsonValue() : QJsonValue(found));
+        }
+        tasks.append(QJsonObject{{"task", it.key()}, {"programs", progs}});
+    }
     for (auto it = m_quick.cbegin(); it != m_quick.cend(); ++it) quick.append(it.key());
     printJson({{"app", m_app}, {"version", m_version}, {"nucleo_version", QStringLiteral(NUCLEO_VERSION)},
                {"tasks", tasks}, {"quick", quick}});
@@ -224,6 +235,16 @@ int ToolsProgram::runJob(const QString &jobDirArg)
         log.error(QStringLiteral("this tools program has no task %1").arg(taskName));
         footer(QStringLiteral("internal error"));
         return InternalError;
+    }
+    QStringList missing;
+    for (const QString &prog : task->requiredPrograms())
+        if (QStandardPaths::findExecutable(prog).isEmpty())
+            missing << prog;
+    if (!missing.isEmpty()) {
+        log.error(QStringLiteral("programs not found on %1: %2 (PATH=%3)")
+                      .arg(QSysInfo::machineHostName(), missing.join(QStringLiteral(", ")), qEnvironmentVariable("PATH")));
+        footer(QStringLiteral("missing software"));
+        return TaskFailed;
     }
     const auto errors = task->validate(params, inputs);
     if (!errors.isEmpty()) {

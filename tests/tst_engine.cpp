@@ -7,6 +7,8 @@
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Paths.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -131,6 +133,27 @@ private slots:
             QVERIFY2(QFileInfo::exists(dir + '/' + f), f);
         QCOMPARE(job(j.name).exitCode.value_or(-9), 0);
         QCOMPARE(sqliteSha(j.name), fileSha1(dir + "/job.json"));
+        // follow_up: a summary draft whose parent is this job.
+        QList<Job> jobs;
+        m_engine->listJobs("demo", m_user, m_project, &jobs);
+        bool followUp = false;
+        for (const Job &x : jobs)
+            followUp = followUp || (x.task == "summary" && x.parents == QStringList{j.name} && x.state == JobState::Draft
+                                    && x.submittedBy.client == "service");
+        QVERIFY(followUp);
+    }
+
+    void describeSoftware()
+    {
+        QProcess p;
+        p.start(QStringLiteral(DEMO_TOOLS), {"describe", "--check-software"});
+        QVERIFY(p.waitForFinished(10000));
+        const QJsonObject d = QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+        bool found = false;
+        for (const auto &t : d.value("tasks").toArray())
+            if (t.toObject().value("task") == "count")
+                found = !t.toObject().value("programs").toObject().value("hostname").toString().isEmpty();
+        QVERIFY(found);
     }
 
     void failingJob()

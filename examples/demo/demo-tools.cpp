@@ -15,6 +15,7 @@ using namespace nucleo::tools;
 class CountTask : public Task {
 public:
     QString name() const override { return QStringLiteral("count"); }
+    QStringList requiredPrograms() const override { return {QStringLiteral("hostname")}; }
 
     QList<ParamError> validate(const QJsonObject &params, const QList<InputJob> &inputs) const override
     {
@@ -69,10 +70,26 @@ public:
     }
 };
 
+// Created by Nucleo as a follow_up of each successful count (draft, interactive).
+class SummaryTask : public Task {
+public:
+    QString name() const override { return QStringLiteral("summary"); }
+    int run(TaskContext &ctx) override
+    {
+        const InputJob *src = ctx.input(ctx.params().value("source_job").toString());
+        if (!src) { ctx.log().error(QStringLiteral("no source job in inputs.json")); return 1; }
+        const int count = src->outputs.value("results").toObject().value("count").toInt();
+        ctx.setResult(QStringLiteral("count"), count);
+        ctx.log().info(QStringLiteral("%1 counted to %2").arg(src->job).arg(count));
+        return 0;
+    }
+};
+
 int main(int argc, char **argv)
 {
     ToolsProgram program(QStringLiteral("demo"), QStringLiteral(NUCLEO_VERSION));
     program.addTask([] { return std::make_unique<CountTask>(); });
+    program.addTask([] { return std::make_unique<SummaryTask>(); });
     program.addQuick(QStringLiteral("hello"), [](const QJsonObject &args, QJsonObject *result, QString *error) {
         const QString name = args.value("name").toString();
         if (name.isEmpty()) { *error = QStringLiteral("args.name is required"); return false; }

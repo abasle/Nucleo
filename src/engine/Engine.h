@@ -123,6 +123,7 @@ private:
     void onLocalEnded(Active *a, int processExit);
     void onSlurmEnded(Active *a, const QString &state, const QJsonObject &sacct);
     void finish(Active *a);
+    void runFollowUps(const Job &job);
     void forget(Active *a);
     void failStart(Active *a, const QString &cause, const QString &message);
     void writeRunFiles(Active *a, const QStringList &command);

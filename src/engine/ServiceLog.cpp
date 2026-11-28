@@ -4,6 +4,8 @@
 #include "nucleo/core/Time.h"
 
 #include <QDate>
+#include <QDateTime>
+#include <QFileInfo>
 #include <QDir>
 #include <QMutex>
 #include <cstdio>
@@ -39,6 +41,18 @@ void ServiceLog::install(const QString &logsDir)
 }
 
 QString ServiceLog::logsDir() { return gDir; }
+
+void ServiceLog::prune()
+{
+    if (gDir.isEmpty()) return;
+    const QDateTime now = QDateTime::currentDateTime();
+    const QFileInfoList files = QDir(gDir).entryInfoList({QStringLiteral("nucleo-*.log"), QStringLiteral("requests-*.jsonl")}, QDir::Files);
+    for (const QFileInfo &f : files) {
+        const int keepDays = f.fileName().startsWith(QLatin1String("nucleo-")) ? 90 : 365;
+        if (f.lastModified().daysTo(now) > keepDays && QFile::remove(f.absoluteFilePath()))
+            qInfo().noquote() << "removed old log" << f.fileName();
+    }
+}
 
 void ServiceLog::request(const QJsonObject &entry)
 {

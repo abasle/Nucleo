@@ -26,6 +26,8 @@ public:
     virtual QString name() const = 0;
     // Checks beyond the task JSON (files exist, parents fit together...). Default: none.
     virtual QList<ParamError> validate(const QJsonObject &params, const QList<InputJob> &inputs) const;
+    // External programs the task calls (looked up in PATH where the task runs, before run()).
+    virtual QStringList requiredPrograms() const { return {}; }
     // Does the work. Returns 0 on success, 1 when the task failed.
     virtual int run(TaskContext &ctx) = 0;
 };

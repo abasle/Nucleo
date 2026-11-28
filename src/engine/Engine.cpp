@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "ProjectLock.h"
+#include "ServiceLog.h"
 
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Time.h"
@@ -132,6 +133,8 @@ Result Engine::lock(const Project &p) { return lock(m_layout.projectDir(p.user, 
 
 void Engine::heartbeat()
 {
+    static QDate pruned;
+    if (pruned != QDate::currentDate()) { ServiceLog::prune(); pruned = QDate::currentDate(); }
     for (const QString &dir : std::as_const(m_locked)) {
         QString holder;
         if (!ProjectLock::acquire(dir, m_instance, &holder))

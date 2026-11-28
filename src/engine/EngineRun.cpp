@@ -503,6 +503,31 @@ void Engine::finish(Active *a)
             : QStringLiteral("job ended with %1; see task.log and stderr.log").arg(cause);
         commit(job, JobState::Failed, cause, QStringLiteral("service"));
     }
+    runFollowUps(Job(job)); // copy: `a` is gone after a terminal commit
+}
+
+// follow_up in the task JSON (design §7.2, §16 Q12): jobs the service creates when a job reaches a
+// state, so they also happen with no window open. "${job}" in their parameters is the job's name.
+void Engine::runFollowUps(const Job &job)
+{
+    const TaskSpec spec = m_apps.value(job.app).tasks.value(job.task);
+    for (const auto &v : spec.followUp) {
+        const QJsonObject f = v.toObject();
+        if (f.value("on").toString() != toString(job.state))
+            continue;
+        QJsonObject params = f.value("params").toObject();
+        for (auto it = params.begin(); it != params.end(); ++it)
+            if (it.value().isString())
+                it.value() = it.value().toString().replace(QStringLiteral("${job}"), job.name);
+        Job created;
+        const Result r = createJob(job.app, job.user, job.project,
+                                   {{"task", f.value("task").toString()}, {"params", params}, {"submit", f.value("submit").toBool()}},
+                                   SubmittedBy{job.user, QStringLiteral("service"), QStringLiteral("follow_up:") + job.name}, &created);
+        if (r.ok())
+            qInfo().noquote() << key(job) << "follow_up created" << created.name << "task" << created.task;
+        else
+            qWarning().noquote() << key(job) << "follow_up" << f.value("task").toString() << "not created:" << r.message << r.details;
+    }
 }
 
 void Engine::sampleLocal()

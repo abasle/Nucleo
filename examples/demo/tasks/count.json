@@ -5,15 +5,65 @@
   "description": "Counts to n, one step every delay_ms milliseconds, and writes count.txt. Test task for Nucleo.",
   "interactive": false,
   "execution": {
-    "modes": ["local", "slurm"],
+    "modes": [
+      "local",
+      "slurm"
+    ],
     "default": "local",
-    "local": {"cpus": 1},
-    "slurm": {"partition": "cpu", "cpus": 1, "mem_mb": 500, "time_limit": "00:10:00"}
+    "local": {
+      "cpus": 1
+    },
+    "slurm": {
+      "partition": "cpu",
+      "cpus": 1,
+      "mem_mb": 500,
+      "time_limit": "00:10:00"
+    }
   },
   "params": [
-    {"id": "n", "type": "integer", "label": "Count to", "default": 10, "min": 1, "max": 100000, "required": true},
-    {"id": "delay_ms", "type": "integer", "label": "Delay per step (ms)", "default": 100, "min": 0, "max": 60000},
-    {"id": "fail", "type": "checkbox", "label": "Fail at the end", "default": false},
-    {"id": "source_job", "type": "job_picker", "label": "Previous count", "job_types": ["count"], "status_filter": ["succeeded"]}
+    {
+      "id": "n",
+      "type": "integer",
+      "label": "Count to",
+      "default": 10,
+      "min": 1,
+      "max": 100000,
+      "required": true
+    },
+    {
+      "id": "delay_ms",
+      "type": "integer",
+      "label": "Delay per step (ms)",
+      "default": 100,
+      "min": 0,
+      "max": 60000
+    },
+    {
+      "id": "fail",
+      "type": "checkbox",
+      "label": "Fail at the end",
+      "default": false
+    },
+    {
+      "id": "source_job",
+      "type": "job_picker",
+      "label": "Previous count",
+      "job_types": [
+        "count"
+      ],
+      "status_filter": [
+        "succeeded"
+      ]
+    }
+  ],
+  "follow_up": [
+    {
+      "on": "succeeded",
+      "task": "summary",
+      "params": {
+        "source_job": "${job}"
+      },
+      "submit": false
+    }
   ]
 }

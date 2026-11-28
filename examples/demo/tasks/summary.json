@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "task": "summary",
+  "title": "Summary",
+  "description": "Created by Nucleo after a successful count (follow_up test): reads the count of its parent.",
+  "interactive": true,
+  "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}},
+  "params": [
+    {"id": "source_job", "type": "job_picker", "label": "Count job", "job_types": ["count"], "required": true}
+  ]
+}

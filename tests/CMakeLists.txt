@@ -8,6 +8,7 @@ add_dependencies(tst_engine nucleo-run nucleo-launch demo-tools nucleo-sqldriver
 target_compile_definitions(tst_engine PRIVATE
     NUCLEO_RUN="$<TARGET_FILE:nucleo-run>"
     NUCLEO_LAUNCH="$<TARGET_FILE:nucleo-launch>"
+    DEMO_TOOLS="$<TARGET_FILE:demo-tools>"
     PLUGIN_DIR="${NUCLEO_PLUGIN_DIR}"
     DEMO_APPS_DIR="${CMAKE_BINARY_DIR}/apps"
     TEST_STORAGE_PARENT="${CMAKE_BINARY_DIR}")
