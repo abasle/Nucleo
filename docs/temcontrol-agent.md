@@ -75,29 +75,28 @@ manager.post(req, body);
 5. **Offline queue**: when Nucleo is unreachable, keep replies, events and state in order and send them when it is back, with their original ids (duplicates are dropped by Nucleo, so resending is safe).
 6. **Event ids**: every event has a unique `id` (UUID); a resent event keeps its id.
 7. **State**: send a full snapshot at start, after every change, and every ~10 s while idle.
-8. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`).
+8. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`, `"value out of range"`, `"unknown argument"`).
+10. **Validate everything** (§5): unknown commands, missing or extra arguments, wrong types, out-of-range or unsafe values are refused with a reply `ok: false`; never executed.
 9. Who asked: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user); TemControl may show and log them.
 
-## 5. Commands the cryoEM GUI sends today
+## 5. Commands: TemControl chooses them (corrected 28/11/2026 with the cryoEM session)
 
-The cryoEM module was built and tested against Nucleo's simulated TemControl with this list (provisional; the names and arguments TemControl publishes in `hello` are what Nucleo enforces, so any difference must be agreed with the cryoEM session before TemControl goes live):
+The cryoEM GUI has **no command, argument or state names built in**. It shows the list TemControl publishes in `hello` (`name`, `description`, `args[{name, type, range}]` as help text) and sends the chosen name with a JSON object of arguments **typed by the user**. With no published list it shows a free text box. It never sends a command by itself (no automatic `get_state` or `abort`), and it shows `state` as raw JSON without reading any field. So TemControl chooses its own command set and state fields.
 
-| command | args | reply `result` |
-|---|---|---|
-| `get_state` | — | the full state |
-| `set_magnification` | `value` (integer) | `{"magnification": n}` |
-| `set_defocus` | `um` (real) | `{"defocus_um": x}` |
-| `set_spot_size` | `value` (integer) | `{"spot_size": n}` |
-| `move_stage` | any of `x_um`, `y_um`, `z_um`, `alpha_deg` (real) | `{"stage": {"x_um", "y_um", "z_um", "alpha_deg"}}`; `progress` events with `fraction` and `stage` meanwhile |
-| `column_valves` | `open` (bool) | `{"column_valves_open": b}` |
-| `beam_blank` | `blanked` (bool) | `{"beam_blanked": b}` |
-| `acquire_image` | `exposure_s` (real) | `{"image_id": "...", "exposure_s": x}`; `exposure` events meanwhile |
-| `abort` | — | `{"aborted": "<command id or null>"}`; the aborted command replies `ok: false, error: "aborted"` |
+**Safety: TemControl must validate every command and every argument itself, and refuse unsafe values.** Nobody upstream does it:
+- the cryoEM GUI does not check argument types or ranges (`range` is only display text);
+- Nucleo checks only that the command name is in the published list; it does not look at the arguments;
+- any user with access to the cryoEM page can send commands; there is no control lock.
 
-State fields the GUI reads: `magnification`, `defocus_um`, `spot_size`, `stage {x_um, y_um, z_um, alpha_deg}`, `column_valves_open`, `beam_blanked`, `vacuum_pa`, `busy`.
+Shapes the cryoEM GUI reads (keep them):
+- `reply`: `{"ok": true, "result": {...}}` or `{"ok": false, "error": "text"}` (an object `{"message": "..."}` is also accepted as `error`).
+- `events`: `kind` plus any fields in `data`; the GUI shows `kind` and the rest as JSON.
+- `state`: any JSON object.
+
+For reference, Nucleo's simulator (used to test the cryoEM module) offers: `get_state`, `set_magnification {value}`, `set_defocus {um}`, `set_spot_size {value}`, `move_stage {x_um, y_um, z_um, alpha_deg}` (with `progress` events), `column_valves {open}`, `beam_blank {blanked}`, `acquire_image {exposure_s}` (with `exposure` events), `abort`. These are an example only; nothing requires them.
 
 ## 6. Testing
 
 - Status as Nucleo sees it (from nusbf, for the facility): `GET /api/v1/instruments/temcontrol` (MUNGE), field `online`, `agent`, `last_seen`.
-- A first test: `hello`, then `poll` with `wait: 0` → `{"commands": []}`; then the cryoEM GUI sends `get_state`.
+- A first test: `hello`, then `poll` with `wait: 0` → `{"commands": []}`; then a harmless read-only command sent from the cryoEM GUI.
 - Nucleo logs every message to and from the agent (`messages-ddMMyyyy.jsonl` on nusbf), so both sides can be compared when something does not match.
