@@ -115,6 +115,9 @@ private:
     qint64 m_nextSeq = 1;
     int m_nextCommand = 1;
     QList<QJsonObject> m_ring;
+    QList<qint64> m_ringSizes; // bytes of each entry (compact JSON)
+    qint64 m_ringBytes = 0;
+    void pushRing(const QJsonObject &entry, qint64 bytes);
     QJsonObject m_state;
     QString m_stateTime;
     qint64 m_stateSeq = 0;

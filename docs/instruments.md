@@ -121,7 +121,7 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 ```
 
 - `type`: `command` (a status change of a command, with `data.status`), `reply` (the agent's answer: `data.ok`, `data.result` or `data.error`, maybe `data.late`), `event` (anything the agent reports: `data.kind` and fields; `command_id` when it belongs to a command), `state` (full state snapshot), `agent` (connection changes: `data.online`, `data.agent`).
-- History: the last 10 000 entries per instrument are served (older ones stay in the daily log files on the server). If `after` is older than `oldest_seq - 1`, the answer has `"gap": true` and starts at `oldest_seq`: the client should re-read `/state` and the open commands.
+- History: the last 10 000 entries per instrument, and at most 64 MiB of them, are served (older ones stay in the daily log files on the server). With large state snapshots the 64 MiB limit comes first (e.g. about 330 snapshots of 200 KiB). If `after` is older than `oldest_seq - 1`, the answer has `"gap": true` and starts at `oldest_seq`: the client should re-read `/state` and the open commands.
 - Restart detection: compare `epoch`. A different `epoch` means the stream was reset: start again from `after=0`. `boot_id` only tells that Nucleo restarted (the stream continues).
 
 ## 6. Agent side (TemControl)

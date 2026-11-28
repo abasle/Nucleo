@@ -75,7 +75,7 @@ manager.post(req, body);
 5. **Errors**: a `401` caused by the clock (`ts ... 120 s`) is retried after a back-off (fix the clock), never in a tight loop; a `404` on `/reply` (Nucleo does not know the command id) is logged and dropped like 400/413/422.
 6. **Offline queue**: when Nucleo is unreachable, keep replies, events and state in order and send them when it is back, with their original ids (duplicates are dropped by Nucleo, so resending is safe).
 7. **Event ids**: every event has a unique `id` (UUID); a resent event keeps its id.
-8. **State**: send a full snapshot at start and after every change. Every state that differs from the last one is kept by Nucleo (10 000 stream entries in memory, plus daily files), so avoid fields that change at every snapshot unless the value itself changed (e.g. a reading time), and keep snapshots small (a few KiB).
+8. **State**: send a full snapshot at start and after every change. Every state that differs from the last one is kept by Nucleo (the last 10 000 stream entries and at most 64 MiB in memory, everything in daily files), so avoid fields that change at every snapshot unless the value itself changed (e.g. a reading time), and keep snapshots small (a few KiB).
 9. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`, `"value out of range"`, `"unknown argument"`).
 10. Who asked: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user); TemControl may show and log them.
 11. **Validate everything** (§5): unknown commands, missing or extra arguments, wrong types, out-of-range or unsafe values are refused with a reply `ok: false`; never executed.

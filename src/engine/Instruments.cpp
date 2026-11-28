@@ -17,7 +17,10 @@
 namespace nucleo {
 
 namespace {
+// In memory: the last 10 000 stream entries, and at most 64 MiB of them (large state snapshots);
+// older entries stay in the daily stream files and a reader behind them gets gap = true.
 constexpr int kRingSize = 10000;
+constexpr qint64 kRingBytes = 64LL * 1024 * 1024;
 constexpr qint64 kOnlineMs = 30000;
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
 QString day() { return QDate::currentDate().toString(QStringLiteral("ddMMyyyy")); }
@@ -87,20 +90,21 @@ bool Instrument::load(QString *error)
         const QDate da = QDate::fromString(a.mid(7, 8), QStringLiteral("ddMMyyyy")), db = QDate::fromString(b.mid(7, 8), QStringLiteral("ddMMyyyy"));
         return da > db;
     });
-    QList<QJsonObject> loaded;
+    QList<QPair<QJsonObject, qint64>> loaded;
+    qint64 loadedBytes = 0;
     for (const QString &f : std::as_const(files)) {
         QFile in(m_dir + QLatin1Char('/') + f);
         if (!in.open(QIODevice::ReadOnly)) continue;
-        QList<QJsonObject> part;
+        QList<QPair<QJsonObject, qint64>> part;
         while (!in.atEnd()) {
-            const QJsonDocument d = QJsonDocument::fromJson(in.readLine().trimmed());
-            if (d.isObject()) part << d.object();
+            const QByteArray line = in.readLine().trimmed();
+            const QJsonDocument d = QJsonDocument::fromJson(line);
+            if (d.isObject()) { part << qMakePair(d.object(), qint64(line.size())); loadedBytes += line.size(); }
         }
         loaded = part + loaded;
-        if (loaded.size() >= kRingSize) break;
+        if (loaded.size() >= kRingSize || loadedBytes >= kRingBytes) break;
     }
-    if (loaded.size() > kRingSize) loaded = loaded.mid(loaded.size() - kRingSize);
-    m_ring = loaded;
+    for (const auto &[entry, bytes] : std::as_const(loaded)) pushRing(entry, bytes);
     if (!m_ring.isEmpty())
         m_nextSeq = std::max(m_nextSeq, m_ring.last().value("seq").toInteger() + 1);
     QJsonObject st;
@@ -126,6 +130,17 @@ bool Instrument::load(QString *error)
     qInfo().noquote() << "instrument" << m_config.name << (m_config.simulated ? "(simulated)" : "") << "epoch" << m_epoch
                       << "next seq" << m_nextSeq << "open commands" << openCommands().value("commands").toArray().size();
     return true;
+}
+
+void Instrument::pushRing(const QJsonObject &entry, qint64 bytes)
+{
+    m_ring << entry;
+    m_ringSizes << bytes;
+    m_ringBytes += bytes;
+    while (m_ring.size() > 1 && (m_ring.size() > kRingSize || m_ringBytes > kRingBytes)) {
+        m_ring.removeFirst();
+        m_ringBytes -= m_ringSizes.takeFirst();
+    }
 }
 
 void Instrument::saveMeta()
@@ -173,8 +188,7 @@ qint64 Instrument::append(const QString &type, const QJsonObject &data, const QS
     if (!commandId.isEmpty()) entry.insert("command_id", commandId);
     if (!source.isEmpty()) entry.insert("source", source);
     const qint64 seq = m_nextSeq++;
-    m_ring << entry;
-    if (m_ring.size() > kRingSize) m_ring.removeFirst();
+    pushRing(entry, QJsonDocument(entry).toJson(QJsonDocument::Compact).size());
     QString e;
     if (!appendJsonLine(m_dir + QStringLiteral("/stream-") + day() + QStringLiteral(".jsonl"), entry, &e))
         qCritical().noquote() << "instrument" << m_config.name << ":" << e;
