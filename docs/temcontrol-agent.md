@@ -60,7 +60,7 @@ manager.post(req, body);
 | `/ack` | `{"ids": ["c-000042"]}` | 200 `{"unknown": [...]}` |
 | `/reply` | `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": "c-000042", "ok": false, "error": "text"}` | 200 `{}`; `{"duplicate": true}` (already recorded); `{"late": true}` (the command had timed out or been cancelled: recorded, status unchanged) |
 | `/events` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "command_id": "<id or empty>", "data": {...}}]}` | 200 `{"added": n, "duplicates": m}` |
-| `/state` | `{"time": "<ISO 8601 UTC>", "state": {...full snapshot...}}` | 200 `{}` |
+| `/state` | `{"time": "<ISO 8601 UTC>", "state": {...full snapshot...}}` | 200 `{}`; `{"unchanged": true}` when identical to the previous snapshot (not stored again) |
 
 - `hello`: at start and whenever the command list changes. The list is shown to the GUI and **enforced**: once published, Nucleo refuses (422) any command not in it.
 - `poll` is the heartbeat: the agent is "online" while a poll is held or the last request is less than 30 s old. Poll again **at once** after each answer (one poll in flight at a time). Set the HTTP client's transfer timeout above 30 s.
@@ -72,12 +72,13 @@ manager.post(req, body);
 2. **Never run a command id twice**: keep the ids already received (at least until their `deadline`, also across a TemControl restart) and ignore a command whose id was seen; still `ack` it.
 3. **Respect `deadline`** (ISO 8601 UTC): if it has passed before starting, reply `ok: false, error: "deadline passed"` and do not execute.
 4. **One reply per command**, with its `id`. Long actions send `events` with `command_id` meanwhile (e.g. `kind: "progress"` with `fraction`).
-5. **Offline queue**: when Nucleo is unreachable, keep replies, events and state in order and send them when it is back, with their original ids (duplicates are dropped by Nucleo, so resending is safe).
-6. **Event ids**: every event has a unique `id` (UUID); a resent event keeps its id.
-7. **State**: send a full snapshot at start, after every change, and every ~10 s while idle.
-8. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`, `"value out of range"`, `"unknown argument"`).
-10. **Validate everything** (§5): unknown commands, missing or extra arguments, wrong types, out-of-range or unsafe values are refused with a reply `ok: false`; never executed.
-9. Who asked: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user); TemControl may show and log them.
+5. **Errors**: a `401` caused by the clock (`ts ... 120 s`) is retried after a back-off (fix the clock), never in a tight loop; a `404` on `/reply` (Nucleo does not know the command id) is logged and dropped like 400/413/422.
+6. **Offline queue**: when Nucleo is unreachable, keep replies, events and state in order and send them when it is back, with their original ids (duplicates are dropped by Nucleo, so resending is safe).
+7. **Event ids**: every event has a unique `id` (UUID); a resent event keeps its id.
+8. **State**: send a full snapshot at start and after every change. Every state that differs from the last one is kept by Nucleo (10 000 stream entries in memory, plus daily files), so avoid fields that change at every snapshot unless the value itself changed (e.g. a reading time), and keep snapshots small (a few KiB).
+9. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`, `"value out of range"`, `"unknown argument"`).
+11. **Validate everything** (§5): unknown commands, missing or extra arguments, wrong types, out-of-range or unsafe values are refused with a reply `ok: false`; never executed.
+10. Who asked: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user); TemControl may show and log them.
 
 ## 5. Commands: TemControl chooses them (corrected 28/11/2026 with the cryoEM session)
 

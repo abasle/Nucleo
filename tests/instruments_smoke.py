@@ -174,6 +174,9 @@ s, e = call("POST", TC + "/commands", {"request_id": rid(), "command": "not_in_l
 check("HTTP agent's published list enforced -> 422", s == 422, e)
 s, stp = call("POST", TC + "/agent/state", {"state": {"magnification": 1}}, auth="agent")
 check("agent state accepted", s == 200 and call("GET", TC + "/state")[1]["state"]["magnification"] == 1, stp)
+before = call("GET", TC)[1]["last_seq"]
+s, same = call("POST", TC + "/agent/state", {"state": {"magnification": 1}}, auth="agent")
+check("identical state: 'unchanged', no new stream entry", same.get("unchanged") and call("GET", TC)[1]["last_seq"] == before, (same, before))
 
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")

@@ -152,7 +152,7 @@ Endpoints (all `POST`, JSON body):
 - `/instruments/{name}/agent/ack` `{"ids": ["c-000042"]}`
 - `/instruments/{name}/agent/reply` `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": ..., "ok": false, "error": "..."}`. Idempotent by `id`.
 - `/instruments/{name}/agent/events` `{"events": [{"id": "<uuid>", "time": "...", "kind": "...", "command_id": "...", "data": {...}}]}` — batched; duplicates (same `id`) are dropped, so an agent can resend its offline queue safely.
-- `/instruments/{name}/agent/state` `{"time": "...", "state": {...}}` — full snapshot.
+- `/instruments/{name}/agent/state` `{"time": "...", "state": {...}}` — full snapshot. A snapshot identical to the previous one is answered `{"unchanged": true}`, logged as unchanged, and adds no stream entry.
 
 Nothing is lost while either side is offline: Nucleo keeps queued commands (to their deadline) on disk; the agent keeps its replies and events and resends them with their ids when Nucleo is reachable again.
 

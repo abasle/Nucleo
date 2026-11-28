@@ -528,9 +528,20 @@ InstrumentResult Instrument::postState(const QJsonObject &body, const QString &a
 {
     m_lastSeenMs = nowMs();
     m_lastSeen = isoNow();
+    if (!body.value("state").isObject()) {
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("state"), {}, body);
+        return {400, QStringLiteral("bad_request"), QStringLiteral("state must be a JSON object"), {}};
+    }
+    const QJsonObject state = body.value("state").toObject();
+    // A periodic snapshot identical to the last one is logged as "unchanged" and adds no stream entry
+    // (the stream keeps 10 000 entries in memory; the agent's polls already show it is alive).
+    if (state == m_state && m_stateSeq > 0) {
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("state"), {},
+                   {{"time", body.value("time")}, {"unchanged", true}, {"same_as_seq", m_stateSeq}});
+        return {200, {}, {}, {{"unchanged", true}}};
+    }
     logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("state"), {}, body);
-    if (!body.value("state").isObject()) return {400, QStringLiteral("bad_request"), QStringLiteral("state must be a JSON object"), {}};
-    append(QStringLiteral("state"), body.value("state").toObject(), {}, QStringLiteral("agent"));
+    append(QStringLiteral("state"), state, {}, QStringLiteral("agent"));
     return {200, {}, {}, {}};
 }
 
