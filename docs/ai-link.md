@@ -1,16 +1,46 @@
 # Nucleo and the AI — design (draft for the user's approval, 28/11/2026)
 
-**Status:** design only; no code until the user approves it.
+**Status:** design only; no code until the user approves it. Updated on 28/11/2026 with mff-ai's answers.
 
 **The user's request (28/11/2026):** "we need nucleo as well to communicate with the ai. Requests will be sent to nucleo and nucleo will give some jobs to ai like analysing an image or a video stream or making material and methods or other text. The idea is that nucleo will have the knowledge to build context, and also really be like a skill telling the ai what to do. Possibly also having the ability to build skills."
 
-**What is known of the AI side** comes from the mff-ai session's evidence notes (26–27/11/2026), not yet confirmed with mff-ai:
-- the facility's own AI runs on NUSBF-GPU6 with vLLM:
-  - Qwen3.6 27B (bf16 or FP8), 262 144 tokens of context;
-  - other models switchable one at a time (Mistral Small 3.2 24B, DeepSeek R1 Distill 32B); a switch takes 1–3 min;
-- a guard model, Qwen3Guard-Gen-0.6B, checks question, scope and answer;
-- mff-ai has chat skills (`SKILL.md` with name and description, plus reference files), a per-answer skill log, a scan that hides IPs, hosts and paths from users, and web tools with address checks;
-- whether a vision model and whisper are available is **not known yet** (asked).
+**The AI side**, as mff-ai answered on 28/11/2026 from the live state of GPU6 and its own code:
+- **Models** (all on GPU 3 of NUSBF-GPU6; GPUs 0–2 are Slurm's):
+  - **Qwen3.6 27B** (bf16, 262 144 tokens, `:8000`, model `qwen`) is loaded, and **it is also the vision model**: images go to it directly, with no separate vision model;
+  - other models only by switching, one at a time: `qwen-fp8kv`, `qwen-fp8`, `mistral` (with vision), `deepseek` (no vision);
+  - video means frames, sent as images;
+  - **Whisper large-v3-turbo** for speech to text on `:8003`;
+  - **Qwen3Guard-Gen-0.6B** as the guard on `:8002` (8 192 tokens);
+  - about 1.8 GB of GPU memory is left, so nothing else fits on GPU 3.
+- **Guard:** it checks **text only**, at most 12 000 characters. Images are not checked.
+- **Scan:** a regex redactor in mff-ai that hides:
+  - private and loopback IPv4 addresses, with or without a port;
+  - host names on `.local`, `.lan`, `.internal`, `.intranet`, `.corp` and `.localdomain`;
+  - absolute and `~/` paths;
+  - Windows shares and drive paths;
+  - the configured hosts, and the AI servers' own names.
+  It cannot be called from outside today.
+- **Model switches:** started only by an administrator or developer (Setup → Model), one at a time. There is no API for jobs. During a switch new answers wait, and the switch waits up to 15 min for running answers.
+- **Answer queue:** one first-in, first-out queue. By default 8 answers run at once, 1 per person, and each person may ask 30 questions per 10 min. There is no priority between chat and jobs today.
+- **Limits:**
+  - images at most 10 MB each (an admin can raise it to 100), 10 per question;
+  - answers 4 096 tokens by default, 8 192 when thinking, 16 384 at most;
+  - questions at most 200 KB;
+  - at most 120 s to the first token and 900 s per answer.
+- **Skills:** `SKILL.md` front matter is exactly `name` (≤ 64 characters) and `description` (≤ 1 024), with a body that must not be empty.
+  - Tag, audience (user, staff, developer) and enabled are kept in mff-ai's database, not in the file.
+  - Extra files are named with letters, digits, `.`, `-` and `_`, starting with a letter or digit.
+  - mff-ai agrees to `skill.json` beside `SKILL.md`.
+- **Privacy (the user's rules in mff-ai):**
+  - logs never keep question or answer text, only level, stage, result, categories, tool, model and token counts;
+  - chats are stored only in the person's own server storage;
+  - a user sees data about their own projects only, decided before anything reaches the model;
+  - finance details only for developers and facility staff;
+  - server and database knowledge only for developers.
+- **mff-ai's position:**
+  - it recommends that Nucleo go **through mff-ai** (one model-switch lock, one queue, one guard, one log);
+  - **no such endpoint exists yet, and building it is the user's decision**;
+  - a service identity for Nucleo (a MUNGE user `nucleo` or a service token) is a question for mff-core.
 
 ## 1. The idea in one paragraph
 
@@ -52,9 +82,9 @@ Nucleo: access check → AI job (app "ai", task = skill) → context → mff-ai 
 A skill is a folder of files, registered like an app (design §6), in `[ai] skills_dirs` (`/etc/nucleo/ai-skills`, root-owned) plus each app's own skills shipped with its registration:
 
 ```
-<skill>/SKILL.md        frontmatter + instructions (the same front matter as mff-ai's skills, so one format)
+<skill>/SKILL.md        front matter (name ≤ 64, description ≤ 1 024) + a non-empty body: exactly mff-ai's format
 <skill>/skill.json      what Nucleo needs to run it (below)
-<skill>/files/...       reference files (tables, examples, templates), read by Nucleo into the context
+<skill>/<file>          reference files beside SKILL.md (names: letters, digits, . - _), read by Nucleo into the context
 ```
 
 `SKILL.md`:
@@ -93,8 +123,9 @@ Use only the facts in the context; every number must come from it; ...
   - `markdown`, `text` or `json`; for `json`, a JSON Schema that Nucleo validates, retrying once with the validation error, then failing the job;
   - `must_cite_context`: the answer refers to the context's numbered items, so a reader can trace every statement.
 - **`model`**:
-  - `kind` is `text`, `vision` or `audio` (§6);
-  - `prefer` names a model; when another is loaded, the skill says whether to wait for a switch or use the loaded one (open question Q4).
+  - `kind` is `text`, `vision` (the loaded Qwen, or `mistral`) or `audio` (Whisper) (§6);
+  - `prefer` names a model.
+  - Jobs never start a model switch: only an admin does (mff-ai). A job needing vision while a model without vision is loaded (`deepseek`) fails at once with that reason (Q4).
 - **`who`**: the roles that may run the skill, and whether the context is limited to the asker's own data (§8).
 - **Versions:**
   - `version` is a whole number, raised at every change;
@@ -129,14 +160,16 @@ How it works:
 
 ## 5. Calling the AI
 
-- Recommended: **through mff-ai** (Q2), so that one place owns:
+- Recommended by both mff-ai and Nucleo: **through mff-ai** (Q2), so that one place owns:
   - the GPU and its model switching (one model at a time);
   - the guard and the scan;
   - the usage log and the per-skill log.
   Nucleo then holds no model endpoint or guard settings of its own.
 - mff-ai would offer Nucleo a small internal endpoint taking `{model kind/prefer, messages, images, max_tokens, temperature, guard flags, purpose: "nucleo:<skill>", user, job}`, with no tools and no web, answering `{text, model, tokens, guard results, timing}`.
-- Nucleo authenticates as the `nucleo` service. To be agreed with mff-ai.
-- The other way: Nucleo calls vLLM on GPU6 directly, with the guard called by Nucleo. That would duplicate the guard, the model switching and the logs, and is the fallback if mff-ai cannot offer the endpoint.
+- **The endpoint does not exist yet.** It is the user's decision (Q2), and the service identity Nucleo would use is a question for mff-core (Q12).
+- mff-ai proposes that jobs get a **lower-priority lane with their own limit** in its queue, so that chats are not slowed (Q5).
+- The endpoint would also apply the guard (text), the scope rules and the output scan, so that Nucleo does not copy them.
+- The other way: Nucleo calls vLLM on GPU6 directly. Then the guard, the scope check and the output scan are all Nucleo's job, and a direct caller competes blindly with chats and can meet a model switch in the middle of an answer. Not recommended.
 - Every answer goes into the job folder:
   - `ai_answer.json`: raw answer, model, tokens, guard results, times;
   - `result.md` or `result.json`: checked against the output format.
@@ -146,8 +179,9 @@ How it works:
 
 - **Images** (a drop image from CrystalEye, a grid square, a diffraction image rendered to PNG):
   - `inputs` of type `image`, by path (a file the user can read) or uploaded;
-  - Nucleo resizes to the model's limit (e.g. longest side 1344 px), keeps the original's SHA-256 and the sent copy in the job folder, and sends it to a vision model;
-  - many images (a plate of 96 drops) are batched in one job, with one answer per image in `result.json`.
+  - Nucleo resizes to the model's limit (e.g. longest side 1344 px, always under mff-ai's 10 MB), keeps the original's SHA-256 and the sent copy in the job folder, and sends it to the loaded vision model (Qwen3.6 27B);
+  - many images (a plate of 96 drops) go in one job, in requests of at most 10 images (mff-ai's limit), with one answer per image in `result.json`;
+  - images are not checked by the guard (it checks text only), so only images from facility data or the user's own upload are accepted.
 - **Recorded video** (a file):
   - frames are sampled by `nucleo-ai` with ffmpeg: every N seconds, or on scene change, up to a frame budget;
   - frames are analysed as images; the result is per frame, plus a summary.
@@ -157,7 +191,7 @@ How it works:
   - it posts a Nucleo event per result, which the GUI follows with the job's live log;
   - frames are kept only when the skill says so.
   - The video itself does not go through the instrument channel (TemControl and Scouteum both plan it outside). Where the stream comes from (RTSP on the instrument LAN, files on a share) is open question Q6.
-- **Audio** (whisper): a transcript job (dictated notes, recorded meetings) is a skill with `model.kind: audio`, if whisper is offered (Q3).
+- **Audio**: a transcript job (dictated notes, recorded meetings) is a skill with `model.kind: audio`, run with Whisper large-v3-turbo. The transcript is text, so it goes through the guard before any further step.
 
 ## 7. Long text: materials and methods, reports
 
@@ -203,6 +237,11 @@ The facts come from the records, and the AI does only the writing:
 ## 10. AI jobs are normal Nucleo jobs
 
 - They live in app `ai` (a built-in registration whose tasks are the enabled skills), with job folder, states, parents, and the three records (job.json first, then SQLite, then MariaDB `nucleo_ai`).
+- **Text is kept only in the job folder**, which is the user's own storage, like mff-ai's chats. The SQLite and MariaDB records and Nucleo's logs keep **no question, context or answer text**, as in mff-ai's logs. They keep only:
+  - who, which skill and version, when;
+  - the model, tokens in and out, images and frames;
+  - the guard results (stage, result, categories);
+  - the job's result state.
 - They follow the logging rule: `stdout.log`, `stderr.log`, `task.log`, `debug.log` and `events.jsonl`, plus:
   - `ai_request.json`, `context.json` and `ai_answer.json`;
   - `result.*`;
@@ -215,31 +254,39 @@ The facts come from the records, and the AI does only the writing:
 
 - **The guard:**
   - every request's text inputs and every answer go through the guard (mff-ai's Qwen3Guard), with the same policy as the chat;
-  - images are not guard-checked by a text guard (Q3: whether mff-ai has an image check);
+  - the guard checks text only (up to 12 000 characters); images are not checked, so only images from facility data or the user's own upload are accepted (Q3);
   - a refusal fails the job with the guard's category, and the inputs stay in the job folder for review.
 - **No private data leaves the facility:**
   - the only AI endpoint Nucleo may call is in `[ai] endpoints`: facility hosts only (GPU6, through mff-ai); Nucleo refuses any other host, as mff-ai's web tool refuses internal ones;
   - AI jobs have **no web tools**: the context is built by Nucleo from facility data and nothing is fetched from outside.
-- **The scan:**
-  - context items are passed through the same scan as mff-ai's answers when the skill is for users (IPs, hosts, internal paths replaced by labels);
-  - names and e-mails of other users are not included unless the skill needs them.
+- **The scan:** answers to users go through mff-ai's output scan (private IPs, internal host names, absolute and share paths, the configured hosts). Through the endpoint it is mff-ai's; called directly, Nucleo would apply the same rules. Context items that are logs or paths are scanned the same way for skills whose audience is users. Names and e-mails of other users are not included unless the skill needs them.
+- **Access rules**, mff-ai's applied to the context **before anything reaches the model**:
+  - own projects only for users;
+  - finance only for developers and facility staff;
+  - server and database knowledge (service logs, hosts, configuration) only for developers.
 - **Prompt injection:**
   - file contents in the context are data, never instructions: they are quoted as labelled items, and the instructions come only from the skill;
   - an AI answer can never trigger an action by itself; actions (§8) go through Nucleo's own checks.
-- **Limits:** request size, images, frames, tokens and stream duration are capped per skill and globally.
+- **Limits:** request size, images, frames, tokens and stream duration are capped per skill and globally, always within mff-ai's:
+  - 200 KB of question text;
+  - 10 images of 10 MB;
+  - 16 384 answer tokens;
+  - 120 s to the first token and 900 s per answer.
 
 ## 12. Open questions for the user (with recommendations)
 
 | # | Question | Recommendation |
 |---|---|---|
 | Q1 | May AI jobs read the asking user's project files and job records to build the context (always as that user, only what they can read)? | **Yes**: it is the point of "Nucleo has the knowledge". The manifest in the job folder shows every item sent. |
-| Q2 | Does Nucleo call the AI through mff-ai, or call vLLM on GPU6 directly? | **Through mff-ai**: one owner for models, guard, scan and usage logs. Direct only if mff-ai cannot offer the endpoint. |
-| Q3 | Which models: a vision model for images and frames? whisper for audio? | **To confirm with mff-ai.** Images need a vision model loaded; recommend one vision-capable model kept available, so that image jobs do not wait for a switch. |
-| Q4 | When the skill's preferred model is not loaded: wait for a switch, use the loaded one, or fail? | **Use the loaded model** when it has the needed kind (text/vision). Wait only for skills that require a specific model, and never switch models for a background job while people are chatting (mff-ai decides switches). |
-| Q5 | How many AI jobs at once, and how long may a stream job run? | **2 at once** (GPU6 serves about 2 long contexts at bf16), stream jobs at most 4 h, both settings. |
+| Q2 | Shall mff-ai build an internal endpoint for Nucleo (no tools, no web, with guard, scope and scan), or shall Nucleo call vLLM on GPU6 directly? | **Build the endpoint in mff-ai** (mff-ai recommends it too): one owner for the model lock, the queue, the guard, the scan and the logs. A direct caller would compete blindly with chats. |
+| Q3 | Images are not checked by the guard (text only). Accept images only from facility data and the user's own uploads? | **Yes.** Vision is the loaded Qwen3.6 27B; Whisper large-v3-turbo does audio; both already run on GPU6. |
+| Q4 | When the loaded model lacks what a job needs (e.g. `deepseek` has no vision): fail the job, or wait? | **Fail at once with the reason.** Jobs never start a switch (only an admin does); a skill may say it waits, up to a limit, for skills that cannot run on another model. |
+| Q5 | How many AI jobs at once, and with what priority against chats? | **A lower-priority job lane in mff-ai's queue** (mff-ai's proposal), **2 jobs at once** (GPU6 holds about 2 full-length contexts at bf16), stream jobs at most 4 h; all settings. |
 | Q6 | Live video: where do frames come from (RTSP on the instrument LAN, a share, the instrument program)? | **Decide per instrument later**: first build recorded video and images; live streams when a camera source is chosen. |
 | Q7 | Materials and methods: a draft for the user only, with a check that every number comes from the records? | **Yes**: a draft with `references.bib`, marked "needs review" when the check finds an unsupported number; never sent anywhere by Nucleo. |
 | Q8 | May facility staff run skills on other users' projects (e.g. "why did this user's job fail")? | **Yes for staff roles, read-only, logged**, run as the staff member's account (so file permissions still apply; `namlb` already has full access). |
 | Q9 | May an AI job send commands to instruments? | **Read commands only at first.** Control commands later, only per request with the user's explicit choice, through the lease, never while the local operator has control. |
 | Q10 | Where do skills live, and who approves new ones? | **Files** (`/etc/nucleo/ai-skills` plus each app's own), drafts proposed by Nucleo in `<root>/.nucleo/ai-skills/drafts`, **enabled only by an admin**. |
-| Q11 | Should Nucleo's skills and mff-ai's chat skills be one set? | **One file format** (`SKILL.md` front matter), separate sets at first: chat skills answer people, Nucleo skills run jobs. Merge later if useful. |
+| Q11 | Should Nucleo's skills and mff-ai's chat skills be one set? | **One file format** (`SKILL.md` exactly as mff-ai's, plus `skill.json`), separate sets at first: chat skills answer people, Nucleo skills run jobs. Merge later if useful. |
+| Q12 | Which identity does Nucleo use towards MFF for the AI endpoint (a MUNGE user `nucleo`, or an MFF service token)? | **A service token issued by mff-core** for Nucleo, with every call carrying the asking user (as mff-cryoem's calls to Nucleo carry `on_behalf_of`). For mff-core to decide. |
+| Q13 | Where does AI text live? | **Only in the job folder** (the user's own storage, like chats); the records and logs keep no text (who, skill, when, model, tokens, guard results only), as in mff-ai. |

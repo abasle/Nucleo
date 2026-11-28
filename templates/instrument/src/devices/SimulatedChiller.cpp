@@ -1,8 +1,10 @@
 #include "SimulatedChiller.h"
 
 #include <QThread>
-#include <algorithm>
 #include <cmath>
+
+using nucleo::app::DeviceRequest;
+using nucleo::app::DeviceResponse;
 
 SimulatedChiller::SimulatedChiller(const QJsonObject &c)
     : m_temp(c.value("ambient_c").toDouble(21.0)), m_setpoint(c.value("setpoint_c").toDouble(20.0)),
@@ -12,9 +14,10 @@ SimulatedChiller::SimulatedChiller(const QJsonObject &c)
     m_clock.start();
 }
 
-void SimulatedChiller::delay()
+bool SimulatedChiller::open(QString *)
 {
     if (m_callMs > 0) QThread::msleep(m_callMs);
+    return true;
 }
 
 void SimulatedChiller::advance()
@@ -26,48 +29,20 @@ void SimulatedChiller::advance()
     else m_temp += target > m_temp ? step : -step;
 }
 
-void SimulatedChiller::open() { delay(); }
-
-double SimulatedChiller::temperature()
+DeviceResponse SimulatedChiller::execute(const DeviceRequest &r)
 {
-    delay();
-    int hang = 0;
-    {
-        QMutexLocker l(&m_mutex);
-        std::swap(hang, m_hangMs);
+    if (m_callMs > 0) QThread::msleep(m_callMs);
+    advance();
+    const QString key = r.op + QLatin1Char(' ') + r.target;
+    if (key == QLatin1String("read Chiller.Temperature")) {
+        if (m_hangMs > 0) { QThread::msleep(m_hangMs); m_hangMs = 0; }
+        return DeviceResponse::success(std::round(m_temp * 100) / 100, source());
     }
-    if (hang > 0) QThread::msleep(hang);
-    QMutexLocker l(&m_mutex);
-    advance();
-    return std::round(m_temp * 100) / 100;
-}
-
-double SimulatedChiller::setpoint()
-{
-    delay();
-    QMutexLocker l(&m_mutex);
-    return m_setpoint;
-}
-
-void SimulatedChiller::setSetpoint(double c)
-{
-    delay();
-    QMutexLocker l(&m_mutex);
-    advance();
-    m_setpoint = c;
-}
-
-bool SimulatedChiller::running()
-{
-    delay();
-    QMutexLocker l(&m_mutex);
-    return m_running;
-}
-
-void SimulatedChiller::setRunning(bool on)
-{
-    delay();
-    QMutexLocker l(&m_mutex);
-    advance();
-    m_running = on;
+    if (key == QLatin1String("read Chiller.Setpoint")) return DeviceResponse::success(m_setpoint, source());
+    if (key == QLatin1String("read Chiller.Running")) return DeviceResponse::success(m_running, source());
+    if (key == QLatin1String("read Chiller.Model")) return DeviceResponse::success(QStringLiteral("simulated chiller"), source());
+    if (key == QLatin1String("write Chiller.Setpoint")) { m_setpoint = r.value.toDouble(); return DeviceResponse::success(m_setpoint, source()); }
+    if (key == QLatin1String("call Chiller.Start")) { m_running = true; return DeviceResponse::success(true, source()); }
+    if (key == QLatin1String("call Chiller.Stop")) { m_running = false; return DeviceResponse::success(false, source()); }
+    return DeviceResponse::failure(QStringLiteral("not_implemented"), QStringLiteral("%1 is not implemented").arg(key), source());
 }

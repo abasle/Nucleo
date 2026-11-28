@@ -24,7 +24,7 @@ class Worker : public QObject {
     Q_OBJECT
 public:
     explicit Worker(const QString &name, QObject *parent = nullptr);
-    // Waits up to stopWaitMs for the job in progress; a driver that never returns is left behind.
+    // Runs the jobs already queued, waiting up to stopWaitMs in all; a driver that never returns is left behind.
     ~Worker() override;
     void setStopWait(int ms) { m_stopWaitMs = ms; }
 

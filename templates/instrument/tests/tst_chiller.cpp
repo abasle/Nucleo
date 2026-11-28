@@ -1,6 +1,6 @@
 // The template instrument: the core with its simulated device, then chillerd and chillerctl as programs.
+#include "ChillerBackend.h"
 #include "ChillerCore.h"
-#include "SimulatedChiller.h"
 
 #include "nucleo/app/LocalLink.h"
 
@@ -23,6 +23,16 @@ Answer run(ChillerCore &core, const QString &cmd, const QJsonObject &args, const
     return a;
 }
 QJsonObject lease() { return {{"remote", QJsonObject{{"id", "l-1"}, {"by", "namlb"}, {"on_behalf_of", "web"}, {"expires", "2026-11-28T23:00:00.000Z"}}}}; }
+std::unique_ptr<ChillerCore> core(const QJsonObject &device, const QJsonObject &config)
+{
+    QString e;
+    QJsonObject d = device;
+    d.insert("type", "simulated");
+    BackendFactory f = chillerBackendFactory(d, &e);
+    SafetyPolicy p;
+    if (!chillerSafetyPolicy(&p, &e)) qFatal("allow-list: %s", qPrintable(e));
+    return std::make_unique<ChillerCore>(f, p, config);
+}
 QStringList kinds(const QString &logDir)
 {
     QStringList out;
@@ -40,10 +50,14 @@ class TestChiller : public QObject {
 private slots:
     void coreCommandsAndControl()
     {
-        ChillerCore core(std::make_unique<SimulatedChiller>(QJsonObject{{"call_ms", 0}, {"rate_c_per_s", 50}}), {{"poll_ms", 100}});
+        auto c = ::core({{"call_ms", 0}, {"rate_c_per_s", 50}}, {{"poll_ms", 100}});
+        ChillerCore &core = *c;
         core.start();
         const CallContext local{Source::Local, "local:1"};
         const CallContext remote{Source::Remote, "nucleo", "namlb", "web", "c-1"};
+        Answer early = run(core, "get_state", {}, local);
+        QTRY_VERIFY_WITH_TIMEOUT(!core.state().get("chiller.source").stale, 3000); // the device is open
+        QVERIFY(early.ok);
         QVERIFY(run(core, "set_setpoint", {{"value", 10}}, local).ok);
         QVERIFY(run(core, "start", {}, local).ok);
         QTRY_COMPARE_WITH_TIMEOUT(core.state().get("chiller.temperature_c").value.toDouble(), 10.0, 3000);
@@ -68,9 +82,25 @@ private slots:
         QCOMPARE(names, QStringList({"get_state", "set_setpoint", "start", "stop"}));
     }
 
+    void allowListInterlock()
+    {
+        auto c = ::core({{"call_ms", 0}, {"ambient_c", 38}}, {{"poll_ms", 100}});
+        ChillerCore &core = *c;
+        core.start();
+        const CallContext local{Source::Local, "local:1"};
+        QTRY_VERIFY_WITH_TIMEOUT(!core.state().get("chiller.temperature_c").stale, 3000);
+        Answer a = run(core, "start", {}, local);
+        QVERIFY2(!a.ok && a.error.startsWith("not_allowed_now") && a.error.contains("too warm"), qPrintable(a.error));
+        QVERIFY(run(core, "stop", {}, local).ok); // stopping is always allowed
+        QCOMPARE(core.state().get("chiller.source").value.toString(), QString("simulated"));
+        a = run(core, "allowlist", {}, local);
+        QVERIFY(a.ok && a.result.value("entries").toArray().size() == 7);
+    }
+
     void aDeviceThatHangsBecomesUnknown()
     {
-        ChillerCore core(std::make_unique<SimulatedChiller>(QJsonObject{{"call_ms", 0}, {"hang_ms", 1500}}), {{"poll_ms", 100}, {"timeout_ms", 300}});
+        auto c = ::core({{"call_ms", 0}, {"hang_ms", 1500}}, {{"poll_ms", 100}, {"timeout_ms", 300}});
+        ChillerCore &core = *c;
         core.start();
         QTRY_VERIFY_WITH_TIMEOUT(!core.state().get("chiller.model").stale, 2000);
         QVERIFY(core.state().get("chiller.temperature_c").stale); // the first read hangs

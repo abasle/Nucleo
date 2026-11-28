@@ -1,4 +1,5 @@
 #include "ChillerServer.h"
+#include "ChillerBackend.h"
 
 #include "nucleo/app/JsonLog.h"
 
@@ -30,9 +31,11 @@ ChillerServer::~ChillerServer() { shutdown(); }
 bool ChillerServer::start(const app::AppConfig &config, QString *error)
 {
     const QJsonObject deviceConfig = config.section(QStringLiteral("device"));
-    std::unique_ptr<ChillerDevice> device = createChillerDevice(deviceConfig, error);
-    if (!device) return false;
-    m_core = std::make_unique<ChillerCore>(std::move(device), deviceConfig);
+    app::BackendFactory factory = chillerBackendFactory(deviceConfig, error);
+    if (!factory) return false;
+    app::SafetyPolicy policy;
+    if (!chillerSafetyPolicy(&policy, error)) return false;
+    m_core = std::make_unique<ChillerCore>(std::move(factory), std::move(policy), deviceConfig);
     connect(m_core.get(), &ChillerCore::log, this, [](const QString &l, const QString &kind, const QJsonObject &data) {
         JsonLog::instance().write(level(l), kind, data);
     });

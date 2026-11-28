@@ -2,8 +2,8 @@
 
 using namespace nucleo::app;
 
-ChillerCore::ChillerCore(std::unique_ptr<ChillerDevice> device, const QJsonObject &config, QObject *parent)
-    : QObject(parent), m_device(std::move(device)), m_worker(QStringLiteral("chiller-device")),
+ChillerCore::ChillerCore(BackendFactory factory, SafetyPolicy policy, const QJsonObject &config, QObject *parent)
+    : QObject(parent), m_router(QStringLiteral("chiller"), std::move(factory), std::move(policy), &m_state), m_poller(&m_state),
       m_timeoutMs(config.value("timeout_ms").toInt(2000))
 {
     const int pollMs = config.value("poll_ms").toInt(1000);
@@ -12,18 +12,21 @@ ChillerCore::ChillerCore(std::unique_ptr<ChillerDevice> device, const QJsonObjec
     m_state.define(QStringLiteral("chiller.setpoint_c"), QStringLiteral("number"), 5 * pollMs);
     m_state.define(QStringLiteral("chiller.running"), QStringLiteral("bool"), 5 * pollMs);
     m_state.define(QStringLiteral("chiller.model"), QStringLiteral("string"), 0);
+    m_state.define(QStringLiteral("chiller.source"), QStringLiteral("string"), 0);
     m_state.define(QStringLiteral("control.local"), QStringLiteral("bool"), 0);
     m_state.define(QStringLiteral("control.local_by"), QStringLiteral("string"), 0);
     m_state.define(QStringLiteral("control.remote"), QStringLiteral("string"), 0);
     m_state.set(QStringLiteral("control.local"), false);
     m_state.set(QStringLiteral("control.local_by"), QString());
     m_state.set(QStringLiteral("control.remote"), QString());
-    m_poll.setInterval(pollMs);
-    connect(&m_poll, &QTimer::timeout, this, &ChillerCore::poll);
-    connect(&m_worker, &Worker::stuck, this, [this](const QString &what) {
-        emit log(QStringLiteral("error"), QStringLiteral("device_stuck"), {{"call", what}});
+    m_poller.add(&m_router, QStringLiteral("Chiller.Temperature"), QStringLiteral("chiller.temperature_c"), pollMs, m_timeoutMs);
+    m_poller.add(&m_router, QStringLiteral("Chiller.Setpoint"), QStringLiteral("chiller.setpoint_c"), pollMs, m_timeoutMs);
+    m_poller.add(&m_router, QStringLiteral("Chiller.Running"), QStringLiteral("chiller.running"), pollMs, m_timeoutMs);
+    connect(&m_poller, &Poller::readFailed, this, [this](const QString &target, const QString &code, const QString &message) {
+        emit log(QStringLiteral("warning"), QStringLiteral("device_read_failed"), {{"target", target}, {"code", code}, {"message", message}});
     });
-    connect(&m_worker, &Worker::recovered, this, [this](const QString &what, qint64 ms) {
+    connect(&m_router, &DeviceRouter::stuck, this, [this](const QString &what) { emit log(QStringLiteral("error"), QStringLiteral("device_stuck"), {{"call", what}}); });
+    connect(&m_router, &DeviceRouter::recovered, this, [this](const QString &what, qint64 ms) {
         emit log(QStringLiteral("warning"), QStringLiteral("device_recovered"), {{"call", what}, {"ms", ms}});
     });
     registerCommands();
@@ -33,40 +36,23 @@ ChillerCore::ChillerCore(std::unique_ptr<ChillerDevice> device, const QJsonObjec
 
 void ChillerCore::start()
 {
-    call(QStringLiteral("open"), [](ChillerDevice &d) {
-        d.open();
-        return JobResult::success(d.model());
-    }, [this](bool ok, const QJsonObject &r, const QString &e) {
-        if (ok) m_state.set(QStringLiteral("chiller.model"), r.value("value"));
-        emit log(ok ? QStringLiteral("info") : QStringLiteral("error"), QStringLiteral("device_open"), ok ? r : QJsonObject{{"error", e}});
-    });
-    poll();
-    m_poll.start();
-}
-
-void ChillerCore::call(const QString &what, std::function<JobResult(ChillerDevice &)> job, Reply reply)
-{
-    ChillerDevice *d = m_device.get();
-    m_worker.run(what, [d, job] { return job(*d); }, m_timeoutMs, [reply](const JobResult &r) {
-        reply(r.ok, r.ok ? QJsonObject{{"value", r.value}} : QJsonObject(), r.error);
+    m_router.open(m_timeoutMs, [this](bool ok, const QString &error) {
+        emit log(ok ? QStringLiteral("info") : QStringLiteral("error"), QStringLiteral("device_open"), {{"ok", ok}, {"error", error}, {"source", m_router.source()}});
+        if (!ok) return;
+        m_state.set(QStringLiteral("chiller.source"), m_router.source());
+        m_router.request({QStringLiteral("read"), QStringLiteral("Chiller.Model"), {}, {}}, m_timeoutMs, [this](const DeviceResponse &r) {
+            if (r.ok) m_state.set(QStringLiteral("chiller.model"), r.value);
+        });
+        m_poller.start();
     });
 }
 
-void ChillerCore::poll()
+void ChillerCore::device(const DeviceRequest &r, const QString &stateKey, const QString &resultKey, Reply reply)
 {
-    if (m_worker.pending() > 0) return; // the last read is not back yet (or the device is stuck)
-    call(QStringLiteral("read"), [](ChillerDevice &d) {
-        return JobResult::success(QJsonObject{{"t", d.temperature()}, {"s", d.setpoint()}, {"r", d.running()}});
-    }, [this](bool ok, const QJsonObject &r, const QString &e) {
-        if (!ok) {
-            for (const char *k : {"chiller.temperature_c", "chiller.setpoint_c", "chiller.running"}) m_state.setUnknown(QLatin1String(k));
-            emit log(QStringLiteral("warning"), QStringLiteral("device_read_failed"), {{"error", e}});
-            return;
-        }
-        const QJsonObject v = r.value("value").toObject();
-        m_state.set(QStringLiteral("chiller.temperature_c"), v.value("t"));
-        m_state.set(QStringLiteral("chiller.setpoint_c"), v.value("s"));
-        m_state.set(QStringLiteral("chiller.running"), v.value("r"));
+    m_router.request(r, m_timeoutMs, [this, stateKey, resultKey, reply](const DeviceResponse &resp) {
+        if (!resp.ok) { reply(false, {}, QStringLiteral("%1: %2").arg(resp.code, resp.message)); return; }
+        if (!stateKey.isEmpty()) m_state.set(stateKey, resp.value);
+        reply(true, {{resultKey, resp.value}, {"source", resp.source}}, {});
     });
 }
 
@@ -91,6 +77,8 @@ void ChillerCore::setRemoteLease(const QJsonObject &lease)
 
 void ChillerCore::registerCommands()
 {
+    // The commands' argument specs repeat the allow-list's ranges so that a refusal names the argument;
+    // the allow-list still checks every device request, whoever sends it.
     m_commands.add({QStringLiteral("get_state"), QStringLiteral("The chiller's state"), {}, false, true},
                    [this](const QJsonObject &, const CallContext &ctx, Reply reply) {
                        reply(true, ctx.source == Source::Local ? m_state.detailed() : m_state.snapshot(), {});
@@ -98,23 +86,17 @@ void ChillerCore::registerCommands()
     m_commands.add({QStringLiteral("set_setpoint"), QStringLiteral("Set the temperature setpoint"),
                     {ArgSpec{QStringLiteral("value"), QStringLiteral("number"), true, 4.0, 40.0, {}, 0, QStringLiteral("degrees C")}}, true, true},
                    [this](const QJsonObject &a, const CallContext &, Reply reply) {
-                       const double v = a.value("value").toDouble();
-                       call(QStringLiteral("set_setpoint"), [v](ChillerDevice &d) { d.setSetpoint(v); return JobResult::success(v); },
-                            [this, reply](bool ok, const QJsonObject &r, const QString &e) {
-                                if (ok) m_state.set(QStringLiteral("chiller.setpoint_c"), r.value("value"));
-                                reply(ok, ok ? QJsonObject{{"setpoint_c", r.value("value")}} : QJsonObject(), e);
-                            });
+                       device({QStringLiteral("write"), QStringLiteral("Chiller.Setpoint"), a.value("value"), {}}, QStringLiteral("chiller.setpoint_c"),
+                              QStringLiteral("setpoint_c"), reply);
                    });
-    for (const bool on : {true, false}) {
-        m_commands.add({on ? QStringLiteral("start") : QStringLiteral("stop"), on ? QStringLiteral("Start cooling") : QStringLiteral("Stop cooling"), {}, true, true},
-                       [this, on](const QJsonObject &, const CallContext &, Reply reply) {
-                           call(on ? QStringLiteral("start") : QStringLiteral("stop"), [on](ChillerDevice &d) { d.setRunning(on); return JobResult::success(on); },
-                                [this, reply](bool ok, const QJsonObject &r, const QString &e) {
-                                    if (ok) m_state.set(QStringLiteral("chiller.running"), r.value("value"));
-                                    reply(ok, ok ? QJsonObject{{"running", r.value("value")}} : QJsonObject(), e);
-                                });
-                       });
-    }
+    m_commands.add({QStringLiteral("start"), QStringLiteral("Start cooling (refused when the bath is above 35 °C)"), {}, true, true},
+                   [this](const QJsonObject &, const CallContext &, Reply reply) {
+                       device({QStringLiteral("call"), QStringLiteral("Chiller.Start"), {}, {}}, QStringLiteral("chiller.running"), QStringLiteral("running"), reply);
+                   });
+    m_commands.add({QStringLiteral("stop"), QStringLiteral("Stop cooling"), {}, true, true},
+                   [this](const QJsonObject &, const CallContext &, Reply reply) {
+                       device({QStringLiteral("call"), QStringLiteral("Chiller.Stop"), {}, {}}, QStringLiteral("chiller.running"), QStringLiteral("running"), reply);
+                   });
     // Local only (not offered through Nucleo).
     m_commands.add({QStringLiteral("take_control"), QStringLiteral("The local operator takes control (remote control stops)"),
                     {ArgSpec{QStringLiteral("by"), QStringLiteral("string"), false, {}, {}, {}, 64}}, true, false},
@@ -126,5 +108,9 @@ void ChillerCore::registerCommands()
                    [this](const QJsonObject &, const CallContext &, Reply reply) {
                        setLocalControl(false, {});
                        reply(true, {{"local", false}}, {});
+                   });
+    m_commands.add({QStringLiteral("allowlist"), QStringLiteral("The device allow-list"), {}, false, false},
+                   [this](const QJsonObject &, const CallContext &, Reply reply) {
+                       reply(true, {{"entries", m_router.policy().entries()}, {"source", m_router.source()}}, {});
                    });
 }

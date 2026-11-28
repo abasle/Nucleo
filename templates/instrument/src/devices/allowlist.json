@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {"target": "Chiller.Model", "kind": "read"},
+    {"target": "Chiller.Temperature", "kind": "read"},
+    {"target": "Chiller.Setpoint", "kind": "read"},
+    {"target": "Chiller.Running", "kind": "read"},
+    {"target": "Chiller.Setpoint", "kind": "write", "value": {"type": "number", "min": 4, "max": 40}, "min_interval_ms": 200,
+     "help": "degrees C"},
+    {"target": "Chiller.Start", "kind": "call",
+     "when": [{"state": "chiller.temperature_c", "max": 35, "message": "the bath is too warm (above 35 °C) or its temperature is unknown"}]},
+    {"target": "Chiller.Stop", "kind": "call"}
+  ]
+}

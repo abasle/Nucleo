@@ -1,6 +1,7 @@
 // nucleo-app: command registry, state store, local link, JSON log sessions, configuration, worker timeouts.
 #include "nucleo/app/AppConfig.h"
 #include "nucleo/app/CommandRegistry.h"
+#include "nucleo/app/Devices.h"
 #include "nucleo/app/JsonLog.h"
 #include "nucleo/app/LocalLink.h"
 #include "nucleo/app/StateStore.h"
@@ -16,6 +17,36 @@
 using namespace nucleo::app;
 
 namespace {
+// A backend that records the thread it lives on and can block.
+struct FakeBackend : Backend {
+    static inline QThread *createdOn = nullptr, *destroyedOn = nullptr;
+    static inline int blockMs = 0;
+    FakeBackend() { createdOn = QThread::currentThread(); }
+    ~FakeBackend() override { destroyedOn = QThread::currentThread(); }
+    QString source() const override { return QStringLiteral("fake"); }
+    bool open(QString *) override { return true; }
+    DeviceResponse execute(const DeviceRequest &r) override
+    {
+        if (blockMs > 0) { const int ms = blockMs; blockMs = 0; QThread::msleep(ms); }
+        if (r.target == QLatin1String("Dev.Fail")) return DeviceResponse::failure("device_error", "it broke", source());
+        return DeviceResponse::success(r.op == QLatin1String("write") ? r.value : QJsonValue(7), source());
+    }
+};
+DeviceResponse ask(DeviceRouter &router, const DeviceRequest &r, int timeoutMs = 2000)
+{
+    DeviceResponse out;
+    bool done = false;
+    router.request(r, timeoutMs, [&](const DeviceResponse &x) { out = x; done = true; });
+    (void)QTest::qWaitFor([&] { return done; }, 5000);
+    return out;
+}
+const char *kAllowList = R"({"entries": [
+  {"target": "Dev.Value", "kind": "read"},
+  {"target": "Dev.Fail", "kind": "read"},
+  {"target": "Dev.Setpoint", "kind": "write", "value": {"type": "number", "min": 0, "max": 10}, "min_interval_ms": 300},
+  {"target": "Dev.Go", "kind": "call", "args": [{"name": "speed", "type": "int", "min": 1, "max": 3}],
+   "when": [{"state": "dev.ready", "equals": true, "message": "not ready"}]}]})";
+
 CommandRegistry registry(bool *remoteAllowed)
 {
     CommandRegistry r;
@@ -163,6 +194,67 @@ private slots:
         QVERIFY(!c.load("x", {"prog", "--config", d.filePath("x.json")}, {"nucleo"}, &e));
         QVERIFY(e.contains("unknown section data_dir"));
         QVERIFY(!c.load("x", {"prog", "--config", d.filePath("none.json")}, {}, &e));
+    }
+
+    void safetyPolicyAndRouter()
+    {
+        SafetyPolicy policy;
+        QString e;
+        QVERIFY2(policy.load(QJsonDocument::fromJson(kAllowList).object(), &e), qPrintable(e));
+        SafetyPolicy bad;
+        QVERIFY(!bad.load(QJsonDocument::fromJson(R"({"entries": [{"target": "X", "kind": "write"}]})").object(), &e));
+        QVERIFY(!bad.load(QJsonDocument::fromJson(R"({"entries": [{"target": "X", "kind": "read", "typo": 1}]})").object(), &e));
+        StateStore state;
+        state.define("dev.ready", "bool", 0);
+        {
+            DeviceRouter router("dev", [] { return std::make_unique<FakeBackend>(); }, policy, &state);
+            bool opened = false;
+            router.open(2000, [&](bool ok, const QString &) { opened = ok; });
+            QTRY_VERIFY(opened);
+            QVERIFY(FakeBackend::createdOn != QThread::currentThread()); // created on the device's thread
+            QCOMPARE(router.source(), QString("fake"));
+            DeviceResponse r = ask(router, {"read", "Dev.Value", {}, {}});
+            QVERIFY(r.ok && r.value.toInt() == 7 && r.source == "fake");
+            QCOMPARE(ask(router, {"read", "Dev.Nope", {}, {}}).code, QString("unknown_target"));
+            QCOMPARE(ask(router, {"write", "Dev.Value", 3, {}}).code, QString("wrong_kind"));
+            QCOMPARE(ask(router, {"write", "Dev.Setpoint", 11, {}}).code, QString("bad_value"));
+            QVERIFY(ask(router, {"write", "Dev.Setpoint", 5, {}}).ok);
+            QCOMPARE(ask(router, {"write", "Dev.Setpoint", 6, {}}).code, QString("too_soon")); // min_interval_ms 300
+            QTest::qWait(350);
+            QVERIFY(ask(router, {"write", "Dev.Setpoint", 6, {}}).ok);
+            QCOMPARE(ask(router, {"call", "Dev.Go", {}, {{"speed", 2}}}).code, QString("not_allowed_now")); // dev.ready unknown
+            state.set("dev.ready", false);
+            r = ask(router, {"call", "Dev.Go", {}, {{"speed", 2}}});
+            QVERIFY(r.code == "not_allowed_now" && r.message.contains("not ready"));
+            state.set("dev.ready", true);
+            QCOMPARE(ask(router, {"call", "Dev.Go", {}, {{"speed", 9}}}).code, QString("bad_argument"));
+            QCOMPARE(ask(router, {"call", "Dev.Go", {}, {{"speed", 2}, {"x", 1}}}).code, QString("bad_argument"));
+            QVERIFY(ask(router, {"call", "Dev.Go", {}, {{"speed", 2}}}).ok);
+            r = ask(router, {"read", "Dev.Fail", {}, {}});
+            QVERIFY(!r.ok && r.code == "device_error" && r.message == "it broke");
+            // A call that hangs: timeout, then every request refused at once until it returns.
+            FakeBackend::blockMs = 800;
+            r = ask(router, {"read", "Dev.Value", {}, {}}, 200);
+            QCOMPARE(r.code, QString("timeout"));
+            QVERIFY(router.isStuck());
+            QCOMPARE(ask(router, {"read", "Dev.Value", {}, {}}).code, QString("stuck"));
+            QTRY_VERIFY_WITH_TIMEOUT(!router.isStuck(), 3000);
+            QVERIFY(ask(router, {"read", "Dev.Value", {}, {}}).ok);
+            // Poller: values into the state store; a failing read makes the value unknown.
+            state.define("dev.value", "number", 0);
+            state.define("dev.fail", "number", 0);
+            Poller poller(&state);
+            poller.add(&router, "Dev.Value", "dev.value", 100, 500);
+            poller.add(&router, "Dev.Fail", "dev.fail", 100, 500);
+            QSignalSpy failed(&poller, &Poller::readFailed);
+            poller.start();
+            QTRY_COMPARE(state.get("dev.value").value.toInt(), 7);
+            QTRY_VERIFY(failed.count() > 0);
+            QVERIFY(state.get("dev.fail").stale);
+            poller.stop();
+        }
+        // The backend is destroyed on its own thread too.
+        QVERIFY(FakeBackend::destroyedOn == FakeBackend::createdOn);
     }
 
     void workerTimesOutAndRecovers()

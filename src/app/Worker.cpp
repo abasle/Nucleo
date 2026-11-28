@@ -18,8 +18,11 @@ Worker::Worker(const QString &name, QObject *parent) : QObject(parent)
 
 Worker::~Worker()
 {
+    // The jobs already queued run first (e.g. a backend's close, which must happen on its own thread);
+    // their answers are no longer delivered.
     *m_alive = false;
-    m_thread.quit();
+    QThread *thread = &m_thread;
+    QMetaObject::invokeMethod(m_context, [thread] { thread->quit(); }, Qt::QueuedConnection);
     if (!m_thread.wait(m_stopWaitMs)) {
         // A blocked driver call: the thread cannot be stopped safely; it ends with the process.
         m_thread.setParent(nullptr);
@@ -50,8 +53,7 @@ void Worker::run(const QString &what, Job job, int timeoutMs, Done done)
         // Worker thread. The timeout starts when the job starts (a job queued behind a stuck one waits).
         {
             const auto a = alive.lock();
-            if (!a || !*a) return;
-            QMetaObject::invokeMethod(self, [guard, timeoutMs] { if (guard) guard->start(timeoutMs); }, Qt::QueuedConnection);
+            if (a && *a) QMetaObject::invokeMethod(self, [guard, timeoutMs] { if (guard) guard->start(timeoutMs); }, Qt::QueuedConnection);
         }
         QElapsedTimer t;
         t.start();

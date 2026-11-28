@@ -15,7 +15,7 @@ Wire protocols: `docs/instrument-agent.md` (agent ⇄ Nucleo) and `docs/instrume
 | Piece | Where | What |
 |---|---|---|
 | `nucleo-agent` (`Nucleo::Agent`) | `src/agent` | The instrument side of the Nucleo channel: hello, long poll, ack and reply, live events, state, log lines, local control (lease) and goodbye; HMAC signing with the clock offset taken from a 401; the ordered outbox and the handled command ids kept on disk. |
-| `nucleo-app` (`Nucleo::App`) | `src/app` | The program skeleton: local link (server and client), command registry with argument checks, typed state with read times, JSON log with sessions, runtime configuration, worker threads for drivers that block. |
+| `nucleo-app` (`Nucleo::App`) | `src/app` | The program skeleton: local link (server and client), command registry with argument checks, typed state with read times, JSON log with sessions, runtime configuration, and devices (Backend → Router → SafetyPolicy allow-list, worker thread per device, core-side polling). |
 | Template | `templates/instrument` | A minimal instrument, a simulated chiller, showing the layout of §2. |
 
 Both libraries are static (no export macros on Windows), depend only on Qt Core and Network, and include nothing from the rest of Nucleo.
@@ -26,11 +26,11 @@ One top-level CMake project, one build, one Qt Creator project:
 
 | Target | Kind | Role |
 |---|---|---|
-| `<app>_devices` | static library | Device drivers behind an interface. Every call may block, and a failure throws. The simulator is here. |
-| `<app>_core` | static library | Everything the program does, with no window and no network: the device on its worker thread, state, commands, local operator control. |
-| `<app>d` | program (no window) | **The server.** Started when the PC's account signs in; it keeps running when the window closes. Owns the devices, answers the local link, and is the instrument's agent in Nucleo when configured. |
-| `<app>ctl` | program | Command-line client of the server (`<app>ctl [--start] <command> name=value ...`, `watch`). |
-| `<app>` | program (window) | **A client only.** It holds no device and no Nucleo link, and starts `<app>d` from its own folder when nothing answers. |
+| `<app>_devices` (`src/devices`) | static library | One **Backend** per device (§9), and its reviewed allow-list (`allowlist.json`, built in as a resource). The simulator is here. |
+| `<app>_core` (`src/core`) | static library | Everything the program does, with no window and no network: the device on its worker thread, state, commands, local operator control. |
+| `<app>d` (`src/server`) | program (no window) | **The server.** Started when the PC's account signs in; it keeps running when the window closes. Owns the devices, answers the local link, and is the instrument's agent in Nucleo when configured. |
+| `<app>ctl` (`src/cli`) | program | Command-line client of the server (`<app>ctl [--start] <command> name=value ...`, `watch`). |
+| `<app>` (`src/gui`) | program (window) | **A client only.** It holds no device and no Nucleo link, and starts `<app>d` from its own folder when nothing answers. |
 | `tests/` | ctest | The core with the simulated device; the server and the CLI as programs. |
 
 All the programs build into one `bin/` folder, so "next to this program" holds in the build as when installed.
@@ -153,19 +153,45 @@ Behaviour (generalised from TemControl's nucleoagent, with its pitfalls avoided)
 - **Diagnostics** go to the `message(level, kind, data)` signal (kinds `nucleo_*`). The key is never logged, only its byte count.
 - **Test aid:** the environment variable `NUCLEO_AGENT_CLOCK_SKEW_S` makes the agent's clock that many seconds wrong, to test the 401 correction.
 
-## 9. Drivers that block (`Worker`)
+## 9. Devices: Backend → Router → SafetyPolicy (`Devices.h`, `Worker`)
 
-- **One thread per device;** jobs run one at a time, in order.
-- **Answers** come back on the owner's thread.
-- **A timeout** answers at once with an error. The late result is dropped, `stuck(what)` is emitted, the jobs queued behind wait, and `recovered(what, ms)` follows when the call returns.
-- A job's exception becomes an error answer.
-- **Stopping:** the destructor waits `stopWait` ms (3 s) for a blocked call, then leaves it behind.
-- **The template** reads the device every `poll_ms` (skipped while a read is pending). A failed read makes the values unknown at once; otherwise they go stale after 5 polls.
+Generalised from TemControl's pattern (28/11/2026). Every action on hardware is a request to a Backend, checked by an allow-list, and run on that device's own thread with a timeout. GUI, server and Nucleo commands all pass the same checks. Out-of-process bridges (such as TemControl's loading station) are Backends too.
+
+- **Request and response.**
+  - `DeviceRequest {op: read|write|call, target: "Chiller.Setpoint", value (write), args (call)}`.
+  - `DeviceResponse {ok, value, code, message, source}`. `source` ("simulated", "com", …) means a simulated value can never pass as a real one.
+  - Codes are stable: `unknown_target`, `wrong_kind`, `bad_value`, `bad_argument`, `not_allowed_now`, `too_soon`, `not_connected`, `stuck`, `timeout`, `device_error`, `not_implemented`.
+- **Backend.**
+  - `source()`, `open(&error)`, and `execute(request)`, which is synchronous and may block.
+  - It is created by a factory **on its worker thread**, used there, and destroyed there (a COM apartment, a serial port). The destructor closes the device.
+  - Errors are failure responses; an exception becomes `device_error`.
+- **SafetyPolicy** is the allow-list, one reviewed JSON file per backend, and everything not listed is refused. Each entry has:
+  - `target` and `kind` (read, write, call);
+  - for a write, a `value` spec (type, min, max, choices);
+  - for a call, `args` specs;
+  - `min_interval_ms`, a rate limit;
+  - `when`, the interlocks: a StateStore key that must equal a value or lie between min and max. An unknown or stale value never satisfies a condition.
+  A refusal never reaches the backend. Unknown fields in the file are refused.
+- **DeviceRouter**, one per backend:
+  - it owns the backend's `Worker` thread and the policy, and gives every request a timeout;
+  - while a call is stuck (it cannot be cancelled), every request is refused at once with `stuck`; when the call returns, the router recovers, so no restart is needed;
+  - `reopen()` closes and opens the backend again on the same thread;
+  - the backend is destroyed on its own thread, and the jobs already queued run before the thread stops.
+- **Poller:** reads targets regularly into the StateStore in the core, never in a window. A failed or timed-out read makes the value unknown at once, and a read is skipped while the previous one is pending.
+- **Worker:**
+  - one thread, with jobs run one at a time in order and answers coming back on the owner's thread;
+  - on a timeout it answers with an error at once, emits `stuck`, drops the late result, and emits `recovered` when the call returns;
+  - the destructor runs the queued jobs and waits 3 s in all; a driver that never returns is left behind.
+- **The template:**
+  - `SimulatedChiller` is the Backend, and `allowlist.json` lists 7 entries, with the interlock "Chiller.Start only when chiller.temperature_c ≤ 35";
+  - the core polls three reads every `poll_ms`, and a value not read for 5 polls goes stale;
+  - commands map to device requests, and a refusal answers `"<code>: <message>"`;
+  - the local command `allowlist` shows the list.
 
 ## 10. A new instrument from the template
 
 1. Copy `templates/instrument` to the new repository. Rename `chiller` (files, targets, `app` names, the config's `instrument`).
-2. Replace `SimulatedChiller` with the real driver behind the device interface. Keep the simulator only if tests need it.
+2. Write the real driver as a Backend (one per device, or per subsystem that can block on its own). List every target it may read, write or call in its `allowlist.json`, with ranges, rate limits and interlocks, and have the list reviewed. Keep the simulator only if tests need it.
 3. Put the program's state and commands in `<app>_core`. Mark read commands `control: false`, and set `remote: true` only on what may come from Nucleo.
 4. Register the instrument in Nucleo: `<name>.json` and `<name>.key` in `/etc/nucleo/instruments` (`docs/instruments.md` §1). Copy the key to the PC, readable only by the program's account.
 5. Start `<app>d` at sign-in:
@@ -187,8 +213,17 @@ Behaviour (generalised from TemControl's nucleoagent, with its pitfalls avoided)
 ## 12. Tests (28/11/2026, Linux, Qt 6.11.1)
 
 - `tst_agent` (8): the signature test vector, the key file, outbox order/coalescing/persistence/limits, handled ids across a restart, configuration.
-- `tst_app` (8): registry checks (local and remote, control while not allowed), stale state, the local link round trip and a refused second server, JSON log sessions and an unclean run, configuration lookup, worker timeout and recovery.
-- `tst_chiller` (5): the core with the simulator (lease, local control first, published list), a hanging device, and `chillerd` and `chillerctl` as programs (refusals, second server refused, clean and killed runs).
+- `tst_app` (9): registry checks (local and remote, control while not allowed), stale state, the local link round trip and a refused second server, JSON log sessions and an unclean run, configuration lookup, worker timeout and recovery. The devices test covers:
+  - every refusal code: unknown target, wrong kind, bad value, too soon, interlock unknown or false, bad and unknown argument;
+  - a device error;
+  - a hanging call: timeout, then `stuck`, then recovery;
+  - the poller, including a failed read becoming unknown;
+  - the backend created and destroyed on its own thread.
+- `tst_chiller` (6):
+  - the core with the simulator (lease, local control first, published list);
+  - the allow-list interlock (start refused at 38 °C, stop allowed);
+  - a hanging device;
+  - `chillerd` and `chillerctl` as programs (refusals, second server refused, clean and killed runs).
 - `tests/agent_e2e_test.py` (24, against the dev Nucleo): `chillerd` as the agent of dev instrument `chiller`. It covers:
   - the 401 clock correction from a clock 400 s wrong;
   - hello, state, read and control commands through the lease, and the agent's own argument checks;

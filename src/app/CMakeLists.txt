@@ -3,8 +3,8 @@
 # Qt >= 6.8 Core + Network, C++17; builds on Linux and Windows/MSVC. Static (no export macros needed).
 set(NUCLEO_APP_HEADERS include/nucleo/app/LocalLink.h include/nucleo/app/CommandRegistry.h
     include/nucleo/app/StateStore.h include/nucleo/app/JsonLog.h include/nucleo/app/AppConfig.h
-    include/nucleo/app/Worker.h)
-add_library(nucleo-app STATIC LocalLink.cpp CommandRegistry.cpp StateStore.cpp JsonLog.cpp AppConfig.cpp Worker.cpp
+    include/nucleo/app/Worker.h include/nucleo/app/Devices.h)
+add_library(nucleo-app STATIC LocalLink.cpp CommandRegistry.cpp StateStore.cpp JsonLog.cpp AppConfig.cpp Worker.cpp Devices.cpp
     ${NUCLEO_APP_HEADERS})
 add_library(Nucleo::App ALIAS nucleo-app)
 target_include_directories(nucleo-app PUBLIC
