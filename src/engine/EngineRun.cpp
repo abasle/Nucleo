@@ -162,7 +162,8 @@ void Engine::prepare(Active *a)
         p->deleteLater();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        Active *a = it->get();
+        const auto keep = *it; // keeps `a` alive if a commit drops it from m_active
+        Active *a = keep.get();
         a->process = nullptr;
         const QJsonObject res = parseJsonOutput(p->readAllStandardOutput().trimmed());
         if (status != QProcess::NormalExit || res.isEmpty()) {
@@ -184,8 +185,9 @@ void Engine::prepare(Active *a)
         p->deleteLater();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        (*it)->process = nullptr;
-        failStart(it->get(), QStringLiteral("validate_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
+        const auto keep = *it;
+        keep->process = nullptr;
+        failStart(keep.get(), QStringLiteral("validate_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
     });
     p->start();
     timer->start(30000);
@@ -224,7 +226,8 @@ void Engine::startLocal(Active *a)
         auto record = [this, k](qint64 pid) {
             auto it = m_active.find(k);
             if (it == m_active.end()) return;
-            Active *a = it->get();
+            const auto keep = *it; // keeps `a` alive if a commit drops it from m_active
+        Active *a = keep.get();
             a->preparing = false;
             a->job.local = {QSysInfo::machineHostName(), pid, processStartTime(pid)};
             commit(a->job, JobState::Running, QStringLiteral("process_started"), QStringLiteral("service"));
@@ -244,7 +247,8 @@ void Engine::startLocal(Active *a)
         const QString err = QString::fromUtf8(p->readAllStandardError()).trimmed();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        Active *a = it->get();
+        const auto keep = *it; // keeps `a` alive if a commit drops it from m_active
+        Active *a = keep.get();
         a->process = nullptr;
         if (code == 126 && !QFileInfo::exists(jf(dirOf(a->job), jobfile::kExitCode))) {
             failStart(a, QStringLiteral("start_failed"), QStringLiteral("nucleo-launch refused: %1").arg(err));
@@ -260,8 +264,9 @@ void Engine::startLocal(Active *a)
         p->deleteLater();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        (*it)->process = nullptr;
-        failStart(it->get(), QStringLiteral("start_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
+        const auto keep = *it;
+        keep->process = nullptr;
+        failStart(keep.get(), QStringLiteral("start_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
     });
     p->start();
 }
@@ -303,7 +308,8 @@ void Engine::startSlurm(Active *a)
         p->deleteLater();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        Active *a = it->get();
+        const auto keep = *it; // keeps `a` alive if a commit drops it from m_active
+        Active *a = keep.get();
         a->process = nullptr;
         a->preparing = false;
         const QString out = QString::fromUtf8(p->readAllStandardOutput()).trimmed();
@@ -326,8 +332,9 @@ void Engine::startSlurm(Active *a)
         p->deleteLater();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        (*it)->process = nullptr;
-        failStart(it->get(), QStringLiteral("submit_failed"), QStringLiteral("cannot start sbatch: %1").arg(p->errorString()));
+        const auto keep = *it;
+        keep->process = nullptr;
+        failStart(keep.get(), QStringLiteral("submit_failed"), QStringLiteral("cannot start sbatch: %1").arg(p->errorString()));
     });
     p->start();
 }
@@ -360,7 +367,8 @@ void Engine::pollSlurm()
         for (auto it = ids.cbegin(); it != ids.cend(); ++it) {
             auto ait = m_active.find(it.value());
             if (ait == m_active.end()) continue;
-            Active *a = ait->get();
+            const auto keep = *ait;
+            Active *a = keep.get();
             if (!seen.contains(it.key())) { missing << it.key(); continue; }
             a->lastSeenSlurm = nowS();
             const QString state = slurmState(seen.value(it.key()));
@@ -388,7 +396,8 @@ void Engine::pollSlurm()
             for (const QString &id : missing) {
                 auto ait = m_active.find(ids.value(id));
                 if (ait == m_active.end()) continue;
-                Active *a = ait->get();
+                const auto keep = *ait;
+            Active *a = keep.get();
                 const QString state = acct.contains(id) ? slurmState(acct.value(id)) : QString();
                 if (slurmGroup(state) == SlurmGroup::Ended) {
                     onSlurmEnded(a, state, acct.value(id));
@@ -503,7 +512,7 @@ void Engine::finish(Active *a)
             : QStringLiteral("job ended with %1; see task.log and stderr.log").arg(cause);
         commit(job, JobState::Failed, cause, QStringLiteral("service"));
     }
-    runFollowUps(Job(job)); // copy: `a` is gone after a terminal commit
+    runFollowUps(job); // callers hold a reference to `a`, so `job` is still valid here
 }
 
 // follow_up in the task JSON (design §7.2, §16 Q12): jobs the service creates when a job reaches a

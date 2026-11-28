@@ -288,6 +288,8 @@ bool Engine::commit(Job &job, std::optional<JobState> to, const QString &cause, 
         return false;
     }
     const QString k = key(job);
+    // `job` may be the job of an Active entry this commit removes: keep the entry alive until we return.
+    const std::shared_ptr<Active> keep = m_active.value(k);
     if (isActive(job.state)) {
         auto it = m_active.find(k);
         if (it == m_active.end())

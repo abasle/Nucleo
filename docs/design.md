@@ -646,6 +646,7 @@ Other points found while writing this design, decided the same way:
 Built and tested on nusbf (27–28/11/2026), Qt 6.11.1, SLURM 25.11.6. Tests: `ctest` in `build/`:
 - `tst_core`: states and transitions, job.json round trip, names, task JSON validation;
 - `tst_engine`: quick request; launcher refusals; another user refused; local job with every job file and SQLite = job.json; follow_up; `describe --check-software`; failing job and its child; pause/resume/cancel; rerun with `attempts/` and `stale`; one real SLURM job; check-and-repair;
+- the three suites also pass in an AddressSanitizer/UBSan build (`build-asan/`);
 - `tst_gui`: parameter form (types, range before default, visible_if, job_picker filters, preferences, no substitute for a value no longer offered, unknown type reported).
 
 The test app is `examples/demo`: `demo-tools` (tasks `count` and `summary`, quick request `hello`) and `demo-window` (nucleo-gui). Screenshots taken offscreen against the dev service: `docs/images/demo-window-terminal.png`, `docs/images/demo-window-events.png`.
@@ -659,7 +660,7 @@ Built:
 Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucleo builds the driver from Qt's sources against `libmariadb` (`cmake/MariaDbDriver.cmake`) into its own plugin folder (`[paths] plugins`); the shared Qt installation is not changed.
 
 Not done yet:
-- MariaDB record: not yet run. Production uses `'nucleo'@'localhost'` (secret readable by the `nucleo` account only); development and tests use `[mariadb] database_prefix=nucleodev_` with a `unix_socket` login for `namlb`, requested from `master` on 28/11/2026. Until a login works, writes to MariaDB are logged once per job and retried.
+- MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.
 - Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.
 - Other users through sudo: not testable before the sudoers rule exists.
 - App tables (§16 Q2), TLS, re-querying `options_from` when another parameter changes.

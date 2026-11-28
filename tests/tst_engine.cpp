@@ -40,6 +40,15 @@ class TstEngine : public QObject {
         if (!r.ok()) qWarning() << r.code << r.message << r.details;
         return j;
     }
+    QString mariaSha(const QString &name)
+    {
+        QString e;
+        QHash<QString, QString> shas;
+        RecordDb *db = m_engine->recorder().mariadb("demo", &e);
+        if (db) db->jobShas(m_user, m_project, &shas, &e);
+        else qWarning() << e;
+        return shas.value(name);
+    }
     QString sqliteSha(const QString &name)
     {
         QString e;
@@ -53,6 +62,10 @@ private slots:
     void initTestCase()
     {
         QVERIFY(m_dir.isValid());
+        // This test's own MariaDB database starts empty (earlier runs reuse the same project names).
+        QProcess drop;
+        drop.start(QStringLiteral("mariadb"), {"-e", "DROP DATABASE IF EXISTS nucleodev_test_demo"});
+        QVERIFY(drop.waitForFinished(10000) && drop.exitCode() == 0);
         // A real configuration file: nucleo-launch reads it.
         const QString conf = m_dir.path() + "/nucleo.conf";
         QFile f(conf);
@@ -133,6 +146,7 @@ private slots:
             QVERIFY2(QFileInfo::exists(dir + '/' + f), f);
         QCOMPARE(job(j.name).exitCode.value_or(-9), 0);
         QCOMPARE(sqliteSha(j.name), fileSha1(dir + "/job.json"));
+        QCOMPARE(mariaSha(j.name), fileSha1(dir + "/job.json")); // the three records agree
         // follow_up: a summary draft whose parent is this job.
         QList<Job> jobs;
         m_engine->listJobs("demo", m_user, m_project, &jobs);
@@ -235,6 +249,26 @@ private slots:
         QVERIFY(found);
         report = m_engine->check("demo", m_user, m_project, true);
         QCOMPARE(sqliteSha("J1"), fileSha1(jobDir("J1") + "/job.json"));
+        // MariaDB: a missing row and a row behind job.json are rebuilt from job.json.
+        RecordDb *maria = m_engine->recorder().mariadb("demo", &e);
+        QVERIFY2(maria, qPrintable(e));
+        QVERIFY(maria->deleteJobRow(m_user, m_project, "J2", &e));
+        Job j3 = job("J3");
+        j3.state = JobState::Running;
+        QVERIFY(maria->upsertJob(j3, {}, "stale", &e));
+        QVERIFY(mariaSha("J2").isEmpty());
+        report = m_engine->check("demo", m_user, m_project, true);
+        QCOMPARE(mariaSha("J2"), fileSha1(jobDir("J2") + "/job.json"));
+        QCOMPARE(mariaSha("J3"), fileSha1(jobDir("J3") + "/job.json"));
+        QCOMPARE(report.value("issues").toInt(), report.value("repaired").toInt());
+        // Every job of the project: the three records agree.
+        QList<Job> all;
+        m_engine->listJobs("demo", m_user, m_project, &all);
+        for (const Job &x : all) {
+            const QString sha = fileSha1(jobDir(x.name) + "/job.json");
+            QCOMPARE(sqliteSha(x.name), sha);
+            QCOMPARE(mariaSha(x.name), sha);
+        }
     }
 
     void cleanupTestCase() { m_engine->stop(); }
