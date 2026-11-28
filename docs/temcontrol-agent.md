@@ -16,7 +16,7 @@ Authorization: Nucleo-HMAC instrument=temcontrol, ts=<unix seconds>, nonce=<uuid
 sig = Base64( HMAC-SHA256( key, METHOD + "\n" + PATH + "\n" + ts + "\n" + nonce + "\n" + hex(SHA-256(body)) ) )
 ```
 
-- `key`: the bytes obtained by base64-decoding the content of the key file (one line of base64 text). Key file on the PC: **`C:\ProgramData\TemControl\nucleo\temcontrol.key`**, readable only by the account TemControl runs as (the facility arranges the copy; the key is never sent by message, never logged, never shown).
+- `key`: the bytes obtained by base64-decoding the content of the key file (one line of base64 text). Key file on the PC: **`C:\Users\supervisor\AppData\Roaming\TemControl\nucleo.key`**, readable only by the account TemControl runs as (the facility arranges the copy; the key is never sent by message, never logged, never shown).
 - `METHOD`: `POST`. `PATH`: the URL path exactly as sent, without host and query, e.g. `/api/v1/instruments/temcontrol/agent/poll`.
 - `hex(SHA-256(body))`: lower-case hex of the **exact bytes** sent as the body. Serialize the JSON once to a `QByteArray`, hash those bytes, send those same bytes.
 - `ts`: current Unix time in seconds, decimal. Must be within **±120 s** of nusbf's clock: keep the PC's clock synchronised (Windows Time).
