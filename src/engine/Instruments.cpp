@@ -374,6 +374,18 @@ void Instrument::readStream(qint64 after, int waitS, int limit, JsonDone done)
     done(streamAnswer(std::max<qint64>(after, 0), limit));
 }
 
+void Instrument::releaseWaiters()
+{
+    wakeReaders();
+    const auto waits = m_agentWaits;
+    m_agentWaits.clear();
+    for (const auto &w : waits) {
+        w->timer->stop();
+        w->timer->deleteLater();
+        w->done({{"commands", QJsonArray()}});
+    }
+}
+
 void Instrument::wakeReaders()
 {
     const auto readers = m_readers;
@@ -570,6 +582,12 @@ InstrumentHub::InstrumentHub(QObject *parent)
 }
 
 InstrumentHub::~InstrumentHub() = default;
+
+void InstrumentHub::shutdown()
+{
+    m_tick.stop();
+    for (auto *i : std::as_const(m_instruments)) i->releaseWaiters();
+}
 
 QStringList InstrumentHub::names() const
 {

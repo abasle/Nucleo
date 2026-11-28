@@ -89,6 +89,8 @@ public:
     InstrumentResult setSimulatorOnline(bool online, const QString &by);
 
     void tick();
+    // Answers every waiting long-poll now (before the HTTP server goes away).
+    void releaseWaiters();
     bool checkNonce(const QString &nonce); // false when seen in the last 10 minutes
 
 private:
@@ -145,6 +147,8 @@ public:
     Instrument *get(const QString &name) const { return m_instruments.value(name); }
     QStringList names() const;
     QString bootId() const { return m_bootId; }
+    // Call before the web API is destroyed: answers every waiting long-poll.
+    void shutdown();
 
 private:
     QHash<QString, Instrument *> m_instruments;

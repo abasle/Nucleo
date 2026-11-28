@@ -147,6 +147,7 @@ int main(int argc, char **argv)
     std::signal(SIGTERM, onSignal);
     std::signal(SIGINT, onSignal);
     const int rc = app.exec();
+    instruments.shutdown(); // waiting long-polls are answered while the HTTP server still exists
     engine.stop();
     qInfo().noquote() << "stopped";
     return rc;
