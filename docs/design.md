@@ -607,10 +607,12 @@ Source: the `cremp` session's reading of branch `frozen` (1885eb44), with `file:
 
 ## 16. Decisions on the open questions
 
-Approved by the user through `master` on 27/11/2026: each recommendation below is the decision. Still to be given: the facility users group and the service account for Q1 (asked of `master`); until then the service runs jobs only for its own user.
+Approved by the user through `master` on 27/11/2026: each recommendation below is the decision.
+
+Given by the user through `master` on 28/11/2026 for Q1: facility users group `DomainUsers` (gid 10000); service account `nucleo` (system account, uid 992, group `nucleo` gid 979, home `/var/lib/nucleo`, no login shell). MariaDB account `'nucleo'@'localhost'` with all privileges on `nucleo\_%`.* only; its password is in `/etc/nucleo/mariadb.secret` (folder 0750 root:nucleo, file 0600 nucleo:nucleo), readable by the `nucleo` account only. The sudoers rule for `nucleo-launch` is not installed yet.
 
 **Q1. How a service account starts tools and SLURM jobs as the asking user.**
-**Decided:** the service runs as a dedicated unprivileged account `nucleo`. It starts every tools process and every `sbatch`/`scancel` through one small launcher, `nucleo-launch`, allowed by a single sudoers rule (`nucleo ALL=(%<facility users group>) NOPASSWD: /usr/local/libexec/nucleo/nucleo-launch`; the group name is to be given). `nucleo-launch` accepts only fixed sub-commands (`run-local`, `sbatch`, `scancel`, `quick`, `validate`, `mkdir-job`), checks that the job folder is under `<storage root>/<that user>/`, that the program is a registered tools program, and then executes it as that user (sudo has already switched uid). The user identity it acts for comes only from a checked MUNGE credential (desktop) or the MFF token + user name (§11.1). SLURM then sees the real user, so GRES and fair-share checks work (requirement 8). The local Nucleo (§12.1) runs as the user and needs none of this.
+**Decided:** the service runs as a dedicated unprivileged account `nucleo`. It starts every tools process and every `sbatch`/`scancel` through one small launcher, `nucleo-launch`, allowed by a single sudoers rule (`nucleo ALL=(%DomainUsers) NOPASSWD: /usr/local/libexec/nucleo/nucleo-launch`). `nucleo-launch` accepts only fixed sub-commands (`run-local`, `sbatch`, `scancel`, `quick`, `validate`, `mkdir-job`), checks that the job folder is under `<storage root>/<that user>/`, that the program is a registered tools program, and then executes it as that user (sudo has already switched uid). The user identity it acts for comes only from a checked MUNGE credential (desktop) or the MFF token + user name (§11.1). SLURM then sees the real user, so GRES and fair-share checks work (requirement 8). The local Nucleo (§12.1) runs as the user and needs none of this.
 Alternatives considered: running the service as root (too much power in an HTTP server); one Nucleo per user started on demand (many processes, harder MariaDB/queue view); SLURM REST `slurmrestd` with per-user JWT (only covers SLURM, not local jobs).
 
 **Q2. Who fills app-specific tables (e.g. CREMP's file inventory) when tools never write a database.**
@@ -649,7 +651,7 @@ Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucl
 
 Not built yet:
 - `nucleo-gui` (step 3, with CrystalEye).
-- `nucleo-launch` (§16 Q1): until the facility group and service account are given, the service serves only its own Unix user and refuses others (`forbidden`).
-- The MariaDB record has not run: there is no MariaDB account for Nucleo yet. Every write to it is reported in `nucleo.log` and the job is listed as behind (retried every 30 s and by check-and-repair).
+- `nucleo-launch` (§16 Q1): the group and the service account exist (28/11/2026); the launcher and its sudoers rule are not installed, so the service serves only its own Unix user and refuses others (`forbidden`).
+- The MariaDB record has not run yet: the account exists since 28/11/2026, but its secret is readable only by the `nucleo` account and the service has not been installed to run as `nucleo`. Until it is, every write to MariaDB is reported in `nucleo.log` and the job is listed as behind (retried every 30 s and by check-and-repair).
 - `follow_up` (§16 Q12), app tables (§16 Q2), `software` checks (§7.1), deletion of old daily log files, TLS.
 - Not exercised by a test yet: `Bearer` service tokens, `nucleo --local`, `module load` lines in scripts.
