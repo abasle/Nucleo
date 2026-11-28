@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLoggingCategory>
 #include <QSettings>
 #include <QTextStream>
 #include <QThread>
@@ -105,6 +106,8 @@ int main(int argc, char **argv)
     // Plugins come only from Nucleo's own folder (its MariaDB and SQLite drivers): Qt's own QMYSQL driver
     // needs a library this system lacks, and the Qt installation's folders are writable by others.
     QCoreApplication::setLibraryPaths({QDir(config.pluginDir).absolutePath()});
+    // Nucleo uses no TLS and loads no TLS backend plugin: Qt Network's warnings about it are noise.
+    QLoggingCategory::setFilterRules(QStringLiteral("qt.network.ssl.warning=false"));
 
     const QString cmd = a.size() > 1 && !a.at(1).startsWith(QLatin1String("--")) ? a.at(1)
                       : a.contains(QStringLiteral("--local")) ? QStringLiteral("serve") : QString();

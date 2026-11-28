@@ -9,7 +9,11 @@ signs its requests with the HMAC key (from 127.0.0.1, allowed in the dev configu
 import base64, hashlib, hmac, json, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
 
 BASE = sys.argv[1].rstrip("/") + "/api/v1"
-KEY = base64.b64decode(open(sys.argv[2]).read().strip())
+try:  # the agent part needs the "temcontrol" key; it is skipped when the key is not readable (production)
+    KEY = base64.b64decode(open(sys.argv[2]).read().strip())
+except OSError as e:
+    KEY = None
+    print(f"note: {e}; the HTTP agent checks are skipped")
 results = []
 
 
@@ -145,6 +149,10 @@ call("POST", SIM + "/commands", {"request_id": rid(), "command": "abort"})
 
 # --- HTTP agent for "temcontrol" with HMAC signatures
 TC = "/instruments/temcontrol"
+if KEY is None:
+    failed = [n for n, ok in results if not ok]
+    print(f"\n{len(results) - len(failed)}/{len(results)} passed (agent part skipped)")
+    sys.exit(1 if failed else 0)
 s, e = call("POST", TC + "/agent/poll", {"agent": "x", "wait": 0}, auth="Nucleo-HMAC instrument=temcontrol, ts=1, nonce=a, sig=AAAA")
 check("agent: bad signature -> 401", s == 401, e)
 s, h = call("POST", TC + "/agent/hello", {"agent": "smoke-agent", "version": "0", "commands": [{"name": "ping", "description": "test", "args": []}]}, auth="agent")
