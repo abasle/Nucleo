@@ -45,6 +45,7 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.logsDir = s.value("logs/dir").toString();
     c.admins = list(s, "access/admins");
     c.clientsFile = s.value("access/clients_file").toString();
+    c.instrumentsConfig = s.value("instruments/config").toString();
     c.nucleoRun = s.value("paths/nucleo_run").toString();
     c.pluginDir = s.value("paths/plugins").toString();
     c.nucleoLaunch = s.value("paths/nucleo_launch").toString();

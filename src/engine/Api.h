@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine.h"
+#include "Instruments.h"
 
 #include <QHttpServer>
 #include <QHttpServerRequest>
@@ -24,7 +25,7 @@ struct Caller {
 class Api : public QObject {
     Q_OBJECT
 public:
-    Api(Engine *engine, QObject *parent = nullptr);
+    Api(Engine *engine, InstrumentHub *instruments, QObject *parent = nullptr);
     // Listens on the configured address and port (0: any free port). Returns the port, or 0.
     quint16 listen(QString *error);
 
@@ -32,9 +33,12 @@ private:
     void dispatch(const QHttpServerRequest &req, QHttpServerResponder &responder);
     bool allowedAddress(const QHostAddress &a) const;
     bool identify(const QHttpServerRequest &req, Caller *caller, QString *error);
+    // Agent request signature (docs/instruments.md §6).
+    bool verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error);
     void loadClients();
 
     Engine *m_engine;
+    InstrumentHub *m_instruments;
     QHttpServer m_server;
     QTcpServer *m_tcp = nullptr;
     QList<QPair<QHostAddress, int>> m_networks;

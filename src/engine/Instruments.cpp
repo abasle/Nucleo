@@ -1,0 +1,633 @@
+#include "Instruments.h"
+#include "SimulatedTem.h"
+
+#include "nucleo/core/JsonFile.h"
+#include "nucleo/core/Time.h"
+#include "nucleo/core/Version.h"
+
+#include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QUuid>
+#include <algorithm>
+
+namespace nucleo {
+
+namespace {
+constexpr int kRingSize = 10000;
+constexpr qint64 kOnlineMs = 30000;
+qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
+QString day() { return QDate::currentDate().toString(QStringLiteral("ddMMyyyy")); }
+bool isFinal(const QString &s) { return s == QLatin1String("succeeded") || s == QLatin1String("failed") || s == QLatin1String("timed_out") || s == QLatin1String("cancelled"); }
+}
+
+QJsonObject InstrumentCommand::toJson() const
+{
+    QJsonObject o{{"id", id}, {"request_id", requestId}, {"command", command}, {"args", args}, {"status", status},
+                  {"created", created}, {"deadline", deadline}, {"attempt", attempt}, {"by", by}, {"on_behalf_of", onBehalfOf}};
+    if (!reply.isEmpty()) o.insert("reply", reply);
+    if (!finished.isEmpty()) o.insert("finished", finished);
+    return o;
+}
+
+InstrumentCommand InstrumentCommand::fromJson(const QJsonObject &o)
+{
+    InstrumentCommand c;
+    c.id = o.value("id").toString();
+    c.requestId = o.value("request_id").toString();
+    c.command = o.value("command").toString();
+    c.args = o.value("args").toObject();
+    c.status = o.value("status").toString();
+    c.created = o.value("created").toString();
+    c.deadline = o.value("deadline").toString();
+    c.deadlineMs = fromIso(c.deadline).toMSecsSinceEpoch();
+    c.attempt = o.value("attempt").toInt();
+    c.by = o.value("by").toString();
+    c.onBehalfOf = o.value("on_behalf_of").toString();
+    c.reply = o.value("reply").toObject();
+    c.finished = o.value("finished").toString();
+    return c;
+}
+
+// ---------------------------------------------------------------- Instrument
+
+Instrument::Instrument(InstrumentConfig config, const QString &dataDir, const QString &bootId, QObject *parent)
+    : QObject(parent), m_config(std::move(config)), m_dir(dataDir + QLatin1Char('/') + m_config.name), m_bootId(bootId)
+{
+}
+
+Instrument::~Instrument()
+{
+    for (auto &w : m_readers) if (w->timer) w->timer->stop();
+    for (auto &w : m_agentWaits) if (w->timer) w->timer->stop();
+}
+
+bool Instrument::load(QString *error)
+{
+    if (!QDir().mkpath(m_dir)) {
+        if (error) *error = QStringLiteral("cannot create %1").arg(m_dir);
+        return false;
+    }
+    QJsonObject meta;
+    if (readJsonObject(m_dir + QStringLiteral("/meta.json"), &meta, nullptr)) {
+        m_epoch = meta.value("epoch").toString();
+        m_nextSeq = meta.value("next_seq").toInteger(1);
+        m_nextCommand = meta.value("next_command").toInt(1);
+    }
+    if (m_epoch.isEmpty()) {
+        m_epoch = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        saveMeta();
+    }
+    // Stream history: newest daily files first until the ring is full.
+    QStringList files = QDir(m_dir).entryList({QStringLiteral("stream-*.jsonl")}, QDir::Files);
+    std::sort(files.begin(), files.end(), [](const QString &a, const QString &b) {
+        const QDate da = QDate::fromString(a.mid(7, 8), QStringLiteral("ddMMyyyy")), db = QDate::fromString(b.mid(7, 8), QStringLiteral("ddMMyyyy"));
+        return da > db;
+    });
+    QList<QJsonObject> loaded;
+    for (const QString &f : std::as_const(files)) {
+        QFile in(m_dir + QLatin1Char('/') + f);
+        if (!in.open(QIODevice::ReadOnly)) continue;
+        QList<QJsonObject> part;
+        while (!in.atEnd()) {
+            const QJsonDocument d = QJsonDocument::fromJson(in.readLine().trimmed());
+            if (d.isObject()) part << d.object();
+        }
+        loaded = part + loaded;
+        if (loaded.size() >= kRingSize) break;
+    }
+    if (loaded.size() > kRingSize) loaded = loaded.mid(loaded.size() - kRingSize);
+    m_ring = loaded;
+    if (!m_ring.isEmpty())
+        m_nextSeq = std::max(m_nextSeq, m_ring.last().value("seq").toInteger() + 1);
+    QJsonObject st;
+    if (readJsonObject(m_dir + QStringLiteral("/state.json"), &st, nullptr)) {
+        m_state = st.value("state").toObject();
+        m_stateTime = st.value("time").toString();
+        m_stateSeq = st.value("seq").toInteger();
+    }
+    QJsonObject cmds;
+    if (readJsonObject(m_dir + QStringLiteral("/commands.json"), &cmds, nullptr)) {
+        for (const auto &v : cmds.value("commands").toArray()) {
+            const InstrumentCommand c = InstrumentCommand::fromJson(v.toObject());
+            m_commands.insert(c.id, c);
+            m_order << c.id;
+            m_requestIds.insert(c.by + QLatin1Char('\n') + c.requestId, c.id);
+        }
+    }
+    // Delivered but not acknowledged before the restart: deliver again.
+    for (auto &c : m_commands)
+        if (c.status == QLatin1String("delivered")) setStatus(c, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "nucleo restart"}});
+    if (m_config.simulated)
+        m_sim = std::make_unique<SimulatedTem>(this);
+    qInfo().noquote() << "instrument" << m_config.name << (m_config.simulated ? "(simulated)" : "") << "epoch" << m_epoch
+                      << "next seq" << m_nextSeq << "open commands" << openCommands().value("commands").toArray().size();
+    return true;
+}
+
+void Instrument::saveMeta()
+{
+    writeJsonAtomic(m_dir + QStringLiteral("/meta.json"),
+                    {{"epoch", m_epoch}, {"next_seq", m_nextSeq}, {"next_command", m_nextCommand}}, nullptr);
+}
+
+void Instrument::saveCommands()
+{
+    // Writes only: callers may be iterating m_order (pruning is done in pruneOld(), from tick()).
+    QJsonArray arr;
+    for (const QString &id : std::as_const(m_order))
+        arr.append(m_commands.value(id).toJson());
+    QString e;
+    if (!writeJsonAtomic(m_dir + QStringLiteral("/commands.json"), {{"commands", arr}}, &e))
+        qCritical().noquote() << "instrument" << m_config.name << ":" << e;
+}
+
+void Instrument::pruneOld()
+{
+    // Finished commands are kept 24 h (request_id idempotency), then dropped.
+    const qint64 cutoff = nowMs() - 24LL * 3600 * 1000;
+    QStringList keep;
+    bool changed = false;
+    for (const QString &id : QStringList(m_order)) {
+        const InstrumentCommand c = m_commands.value(id);
+        if (!c.isOpen() && fromIso(c.finished.isEmpty() ? c.created : c.finished).toMSecsSinceEpoch() < cutoff) {
+            m_requestIds.remove(c.by + QLatin1Char('\n') + c.requestId);
+            m_commands.remove(id);
+            changed = true;
+            continue;
+        }
+        keep << id;
+    }
+    if (changed) {
+        m_order = keep;
+        saveCommands();
+    }
+}
+
+qint64 Instrument::append(const QString &type, const QJsonObject &data, const QString &commandId, const QString &source)
+{
+    QJsonObject entry{{"seq", m_nextSeq}, {"time", isoNow()}, {"type", type}, {"data", data}};
+    if (!commandId.isEmpty()) entry.insert("command_id", commandId);
+    if (!source.isEmpty()) entry.insert("source", source);
+    const qint64 seq = m_nextSeq++;
+    m_ring << entry;
+    if (m_ring.size() > kRingSize) m_ring.removeFirst();
+    QString e;
+    if (!appendJsonLine(m_dir + QStringLiteral("/stream-") + day() + QStringLiteral(".jsonl"), entry, &e))
+        qCritical().noquote() << "instrument" << m_config.name << ":" << e;
+    saveMeta();
+    if (type == QLatin1String("state")) {
+        m_state = data;
+        m_stateTime = entry.value("time").toString();
+        m_stateSeq = seq;
+        writeJsonAtomic(m_dir + QStringLiteral("/state.json"), {{"state", m_state}, {"time", m_stateTime}, {"seq", seq}}, nullptr);
+    }
+    wakeReaders();
+    return seq;
+}
+
+void Instrument::logMessage(const QString &direction, const QString &who, const QString &address, const QString &kind,
+                            const QString &commandId, const QJsonObject &payload)
+{
+    QJsonObject m{{"time", isoNow()}, {"direction", direction}, {"who", who}, {"address", address}, {"kind", kind}, {"payload", payload}};
+    if (!commandId.isEmpty()) m.insert("command_id", commandId);
+    QString e;
+    if (!appendJsonLine(m_dir + QStringLiteral("/messages-") + day() + QStringLiteral(".jsonl"), m, &e))
+        qCritical().noquote() << "instrument" << m_config.name << ":" << e;
+}
+
+void Instrument::setStatus(InstrumentCommand &c, const QString &status, const QJsonObject &extra)
+{
+    c.status = status;
+    if (isFinal(status)) c.finished = isoNow();
+    QJsonObject data = extra;
+    data.insert("status", status);
+    append(QStringLiteral("command"), data, c.id, QStringLiteral("nucleo"));
+    saveCommands();
+}
+
+bool Instrument::online() const
+{
+    if (m_sim) return m_sim->isOnline();
+    return !m_agentWaits.isEmpty() || (m_lastSeenMs > 0 && nowMs() - m_lastSeenMs < kOnlineMs);
+}
+
+void Instrument::updateOnline()
+{
+    const bool on = online();
+    if (on == m_wasOnline) return;
+    m_wasOnline = on;
+    if (on) m_onlineSince = isoNow();
+    append(QStringLiteral("agent"), {{"online", on}, {"agent", m_agentId}, {"version", m_agentVersion}, {"address", m_agentAddress}},
+           {}, QStringLiteral("nucleo"));
+    qInfo().noquote() << "instrument" << m_config.name << "agent" << m_agentId << (on ? "online" : "offline");
+}
+
+QJsonObject Instrument::status() const
+{
+    int queued = 0, inProgress = 0;
+    for (const auto &c : m_commands) {
+        if (c.status == QLatin1String("queued")) queued++;
+        else if (c.isOpen()) inProgress++;
+    }
+    return {{"name", m_config.name}, {"title", m_config.title}, {"simulated", m_config.simulated}, {"online", online()},
+            {"online_since", online() ? QJsonValue(m_onlineSince) : QJsonValue()},
+            {"last_seen", m_lastSeen.isEmpty() ? QJsonValue() : QJsonValue(m_lastSeen)},
+            {"agent", QJsonObject{{"id", m_agentId}, {"version", m_agentVersion}, {"address", m_agentAddress}}},
+            {"commands", m_agentCommands}, {"queued", queued}, {"in_progress", inProgress},
+            {"epoch", m_epoch}, {"last_seq", m_nextSeq - 1},
+            {"nucleo", QJsonObject{{"version", QStringLiteral(NUCLEO_VERSION)}, {"boot_id", m_bootId}, {"time", isoNow()}}}};
+}
+
+QJsonObject Instrument::stateJson() const
+{
+    return {{"state", m_state}, {"time", m_stateTime.isEmpty() ? QJsonValue() : QJsonValue(m_stateTime)}, {"seq", m_stateSeq}};
+}
+
+InstrumentResult Instrument::submit(const QJsonObject &body, const QString &by, const QString &address)
+{
+    const QString requestId = body.value("request_id").toString();
+    const QString name = body.value("command").toString();
+    const QString onBehalf = body.value("on_behalf_of").toString();
+    logMessage(QStringLiteral("controller→nucleo"), by + (onBehalf.isEmpty() ? QString() : QStringLiteral(" for ") + onBehalf),
+               address, QStringLiteral("command"), {}, body);
+    auto refuse = [&](int http, const QString &code, const QString &msg) {
+        logMessage(QStringLiteral("nucleo→controller"), by, address, QStringLiteral("refused"), {}, {{"code", code}, {"message", msg}, {"request_id", requestId}});
+        return InstrumentResult{http, code, msg, {}};
+    };
+    if (requestId.isEmpty() || requestId.size() > 128 || name.isEmpty())
+        return refuse(400, QStringLiteral("bad_request"), QStringLiteral("request_id (1-128 characters) and command are required"));
+    static const QRegularExpression printable(QStringLiteral("^[\\x20-\\x7E]{0,128}$"));
+    if (!printable.match(onBehalf).hasMatch())
+        return refuse(400, QStringLiteral("bad_request"), QStringLiteral("on_behalf_of: at most 128 printable ASCII characters"));
+    if (body.contains("args") && !body.value("args").isObject())
+        return refuse(400, QStringLiteral("bad_request"), QStringLiteral("args must be a JSON object"));
+    const auto dup = m_requestIds.constFind(by + QLatin1Char('\n') + requestId);
+    if (dup != m_requestIds.constEnd() && m_commands.contains(*dup)) {
+        QJsonObject o = m_commands.value(*dup).toJson();
+        o.insert("duplicate", true);
+        logMessage(QStringLiteral("nucleo→controller"), by, address, QStringLiteral("duplicate"), *dup, {{"request_id", requestId}});
+        return InstrumentResult{200, {}, {}, o};
+    }
+    const int timeout = body.contains("timeout_s") ? body.value("timeout_s").toInt(-1) : m_config.defaultTimeoutS;
+    if (timeout < 1 || timeout > 3600)
+        return refuse(400, QStringLiteral("bad_request"), QStringLiteral("timeout_s must be 1-3600"));
+    if (!m_agentCommands.isEmpty()) {
+        bool known = false;
+        for (const auto &c : m_agentCommands) known = known || c.toObject().value("name").toString() == name;
+        if (!known) return refuse(422, QStringLiteral("unknown_command"), QStringLiteral("%1 does not offer the command %2").arg(m_config.name, name));
+    }
+    if (!online() && !body.value("queue_if_offline").toBool())
+        return refuse(409, QStringLiteral("instrument_offline"), QStringLiteral("%1 is not connected (last seen %2)")
+                                                                   .arg(m_config.name, m_lastSeen.isEmpty() ? QStringLiteral("never") : m_lastSeen));
+    InstrumentCommand c;
+    c.id = QStringLiteral("c-%1").arg(m_nextCommand++, 6, 10, QLatin1Char('0'));
+    c.requestId = requestId;
+    c.command = name;
+    c.args = body.value("args").toObject();
+    c.status = QStringLiteral("queued");
+    c.created = isoNow();
+    c.deadlineMs = nowMs() + qint64(timeout) * 1000;
+    c.deadline = toIso(QDateTime::fromMSecsSinceEpoch(c.deadlineMs, QTimeZone::UTC));
+    c.by = by;
+    c.onBehalfOf = onBehalf;
+    m_commands.insert(c.id, c);
+    m_order << c.id;
+    m_requestIds.insert(by + QLatin1Char('\n') + requestId, c.id);
+    const qint64 seq = append(QStringLiteral("command"), {{"status", "queued"}, {"command", name}, {"args", c.args}, {"by", by},
+                                                          {"on_behalf_of", onBehalf}, {"request_id", requestId}, {"deadline", c.deadline}},
+                              c.id, QStringLiteral("nucleo"));
+    saveCommands();
+    saveMeta();
+    QJsonObject o = c.toJson();
+    o.insert("seq", seq);
+    logMessage(QStringLiteral("nucleo→controller"), by, address, QStringLiteral("accepted"), c.id, {{"request_id", requestId}});
+    deliverToWaiting();
+    return InstrumentResult{202, {}, {}, o};
+}
+
+InstrumentResult Instrument::cancel(const QString &id, const QString &by, const QString &address)
+{
+    logMessage(QStringLiteral("controller→nucleo"), by, address, QStringLiteral("cancel"), id, {});
+    auto it = m_commands.find(id);
+    if (it == m_commands.end()) return {404, QStringLiteral("not_found"), QStringLiteral("no command %1").arg(id), {}};
+    if (it->status != QLatin1String("queued") && it->status != QLatin1String("delivered"))
+        return {409, QStringLiteral("invalid_transition"), QStringLiteral("%1 is %2; only queued or delivered commands can be cancelled").arg(id, it->status), {}};
+    setStatus(*it, QStringLiteral("cancelled"), {{"by", by}});
+    return {200, {}, {}, it->toJson()};
+}
+
+InstrumentResult Instrument::command(const QString &id) const
+{
+    const auto it = m_commands.constFind(id);
+    if (it == m_commands.constEnd()) return {404, QStringLiteral("not_found"), QStringLiteral("no command %1").arg(id), {}};
+    return {200, {}, {}, it->toJson()};
+}
+
+QJsonObject Instrument::openCommands() const
+{
+    QJsonArray arr;
+    for (const QString &id : m_order)
+        if (m_commands.value(id).isOpen()) arr.append(m_commands.value(id).toJson());
+    return {{"commands", arr}};
+}
+
+QJsonObject Instrument::streamAnswer(qint64 after, int limit) const
+{
+    const qint64 oldest = m_ring.isEmpty() ? m_nextSeq : m_ring.first().value("seq").toInteger();
+    const bool gap = after < oldest - 1;
+    QJsonArray entries;
+    for (const auto &e : m_ring) {
+        if (e.value("seq").toInteger() <= after) continue;
+        if (entries.size() >= limit) break;
+        entries.append(e);
+    }
+    return {{"epoch", m_epoch}, {"boot_id", m_bootId}, {"last_seq", m_nextSeq - 1}, {"oldest_seq", oldest}, {"gap", gap}, {"entries", entries}};
+}
+
+void Instrument::readStream(qint64 after, int waitS, int limit, JsonDone done)
+{
+    limit = std::clamp(limit, 1, 5000);
+    // Hold only when the client is exactly at the end; after > last_seq (a reset stream) answers at once.
+    if (after == m_nextSeq - 1 && waitS > 0) {
+        auto w = std::make_shared<Waiter>();
+        w->after = after;
+        w->limit = limit;
+        w->done = std::move(done);
+        w->timer = new QTimer(this);
+        w->timer->setSingleShot(true);
+        std::weak_ptr<Waiter> weak = w;
+        connect(w->timer, &QTimer::timeout, this, [this, weak] {
+            auto w = weak.lock();
+            if (!w) return;
+            m_readers.removeOne(w);
+            w->timer->deleteLater();
+            w->done(streamAnswer(w->after, w->limit));
+        });
+        w->timer->start(std::min(waitS, 30) * 1000);
+        m_readers << w;
+        return;
+    }
+    done(streamAnswer(std::max<qint64>(after, 0), limit));
+}
+
+void Instrument::wakeReaders()
+{
+    const auto readers = m_readers;
+    m_readers.clear();
+    for (const auto &w : readers) {
+        w->timer->stop();
+        w->timer->deleteLater();
+        w->done(streamAnswer(w->after, w->limit));
+    }
+}
+
+void Instrument::hello(const QJsonObject &body, const QString &address)
+{
+    logMessage(QStringLiteral("agent→nucleo"), body.value("agent").toString(), address, QStringLiteral("hello"), {}, body);
+    m_agentId = body.value("agent").toString();
+    m_agentVersion = body.value("version").toString();
+    m_agentAddress = address;
+    m_agentCommands = body.value("commands").toArray();
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    append(QStringLiteral("agent"), {{"hello", true}, {"agent", m_agentId}, {"version", m_agentVersion},
+                                     {"commands", int(m_agentCommands.size())}}, {}, QStringLiteral("agent"));
+    updateOnline();
+}
+
+void Instrument::poll(const QString &agentId, int waitS, const QString &address, JsonDone done)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    if (!agentId.isEmpty()) m_agentId = agentId;
+    m_agentAddress = address;
+    // One waiting poll per agent: a new poll answers the previous one empty.
+    for (const auto &w : std::as_const(m_agentWaits)) { w->timer->stop(); w->timer->deleteLater(); w->done({{"commands", QJsonArray()}}); }
+    m_agentWaits.clear();
+    auto w = std::make_shared<AgentWait>();
+    w->agentId = agentId;
+    w->address = address;
+    w->done = std::move(done);
+    w->timer = new QTimer(this);
+    w->timer->setSingleShot(true);
+    std::weak_ptr<AgentWait> weak = w;
+    connect(w->timer, &QTimer::timeout, this, [this, weak] {
+        auto w = weak.lock();
+        if (!w) return;
+        m_agentWaits.removeOne(w);
+        w->timer->deleteLater();
+        m_lastSeenMs = nowMs();
+        m_lastSeen = isoNow();
+        w->done({{"commands", QJsonArray()}});
+    });
+    w->timer->start(std::clamp(waitS, 0, 25) * 1000);
+    m_agentWaits << w;
+    updateOnline();
+    deliverToWaiting();
+}
+
+void Instrument::deliverToWaiting()
+{
+    if (m_agentWaits.isEmpty()) return;
+    QJsonArray out;
+    for (const QString &id : QStringList(m_order)) { // copy: setStatus() below writes files and may run callbacks
+        InstrumentCommand &c = m_commands[id];
+        if (c.status != QLatin1String("queued") || c.deadlineMs <= nowMs()) continue;
+        c.attempt++;
+        c.deliveredMs = nowMs();
+        out.append(QJsonObject{{"id", c.id}, {"command", c.command}, {"args", c.args}, {"deadline", c.deadline}, {"attempt", c.attempt},
+                               {"by", c.by}, {"on_behalf_of", c.onBehalfOf}});
+        setStatus(c, QStringLiteral("delivered"), {{"attempt", c.attempt}});
+    }
+    if (out.isEmpty()) return;
+    auto w = m_agentWaits.takeFirst();
+    w->timer->stop();
+    w->timer->deleteLater();
+    for (const auto &v : out)
+        logMessage(QStringLiteral("nucleo→agent"), w->agentId, w->address, QStringLiteral("command"), v.toObject().value("id").toString(), v.toObject());
+    w->done({{"commands", out}});
+}
+
+InstrumentResult Instrument::ack(const QStringList &ids, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    QJsonArray unknown;
+    for (const QString &id : ids) {
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ack"), id, {});
+        auto it = m_commands.find(id);
+        if (it == m_commands.end()) { unknown.append(id); continue; }
+        if (it->status == QLatin1String("delivered")) setStatus(*it, QStringLiteral("acknowledged"));
+    }
+    return {200, {}, {}, {{"unknown", unknown}}};
+}
+
+InstrumentResult Instrument::reply(const QJsonObject &body, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    const QString id = body.value("id").toString();
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("reply"), id, body);
+    auto it = m_commands.find(id);
+    if (it == m_commands.end()) return {404, QStringLiteral("not_found"), QStringLiteral("no command %1").arg(id), {}};
+    const bool ok = body.value("ok").toBool();
+    QJsonObject data{{"ok", ok}};
+    if (ok) data.insert("result", body.value("result").toObject());
+    else data.insert("error", body.value("error").toString(QStringLiteral("failed")));
+    if (it->status == QLatin1String("succeeded") || it->status == QLatin1String("failed"))
+        return {200, {}, {}, {{"duplicate", true}}}; // a resent reply: recorded once
+    if (it->status == QLatin1String("timed_out") || it->status == QLatin1String("cancelled")) {
+        data.insert("late", true);
+        append(QStringLiteral("reply"), data, id, QStringLiteral("agent"));
+        return {200, {}, {}, {{"late", true}}};
+    }
+    it->reply = data;
+    append(QStringLiteral("reply"), data, id, QStringLiteral("agent"));
+    setStatus(*it, ok ? QStringLiteral("succeeded") : QStringLiteral("failed"));
+    return {200, {}, {}, {}};
+}
+
+InstrumentResult Instrument::events(const QJsonArray &events, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    int added = 0, duplicates = 0;
+    for (const auto &v : events) {
+        const QJsonObject e = v.toObject();
+        const QString eid = e.value("id").toString();
+        if (!eid.isEmpty() && m_eventIds.contains(eid)) { duplicates++; continue; }
+        if (!eid.isEmpty()) m_eventIds.insert(eid, nowMs());
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("event"), e.value("command_id").toString(), e);
+        QJsonObject data = e.value("data").toObject();
+        data.insert("kind", e.value("kind").toString());
+        if (e.contains("time")) data.insert("agent_time", e.value("time"));
+        if (!eid.isEmpty()) data.insert("event_id", eid);
+        append(QStringLiteral("event"), data, e.value("command_id").toString(), QStringLiteral("agent"));
+        added++;
+    }
+    return {200, {}, {}, {{"added", added}, {"duplicates", duplicates}}};
+}
+
+InstrumentResult Instrument::postState(const QJsonObject &body, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("state"), {}, body);
+    if (!body.value("state").isObject()) return {400, QStringLiteral("bad_request"), QStringLiteral("state must be a JSON object"), {}};
+    append(QStringLiteral("state"), body.value("state").toObject(), {}, QStringLiteral("agent"));
+    return {200, {}, {}, {}};
+}
+
+InstrumentResult Instrument::setSimulatorOnline(bool on, const QString &by)
+{
+    if (!m_sim) return {409, QStringLiteral("bad_request"), QStringLiteral("%1 is not simulated").arg(m_config.name), {}};
+    logMessage(QStringLiteral("controller→nucleo"), by, QStringLiteral("api"), QStringLiteral("simulator"), {}, {{"online", on}});
+    m_sim->setOnline(on);
+    updateOnline();
+    return {200, {}, {}, status()};
+}
+
+bool Instrument::checkNonce(const QString &nonce)
+{
+    const qint64 now = nowMs();
+    for (auto it = m_nonces.begin(); it != m_nonces.end();)
+        it = now - it.value() > 600000 ? m_nonces.erase(it) : std::next(it);
+    if (nonce.isEmpty() || m_nonces.contains(nonce)) return false;
+    m_nonces.insert(nonce, now);
+    return true;
+}
+
+void Instrument::tick()
+{
+    const qint64 now = nowMs();
+    for (const QString &id : QStringList(m_order)) {
+        auto it = m_commands.find(id);
+        if (it == m_commands.end() || !it->isOpen()) continue;
+        if (it->deadlineMs <= now) {
+            setStatus(*it, QStringLiteral("timed_out"));
+            logMessage(QStringLiteral("nucleo→controller"), it->by, {}, QStringLiteral("timed_out"), id, {});
+        } else if (it->status == QLatin1String("delivered") && now - it->deliveredMs > qint64(m_config.ackTimeoutS) * 1000) {
+            setStatus(*it, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "no acknowledgement"}});
+        }
+    }
+    for (auto it = m_eventIds.begin(); it != m_eventIds.end();)
+        it = now - it.value() > 3600000 ? m_eventIds.erase(it) : std::next(it);
+    pruneOld();
+    updateOnline();
+    deliverToWaiting();
+}
+
+// ---------------------------------------------------------------- hub
+
+InstrumentHub::InstrumentHub(QObject *parent)
+    : QObject(parent), m_bootId(QUuid::createUuid().toString(QUuid::WithoutBraces))
+{
+    connect(&m_tick, &QTimer::timeout, this, [this] { for (auto *i : std::as_const(m_instruments)) i->tick(); });
+}
+
+InstrumentHub::~InstrumentHub() = default;
+
+QStringList InstrumentHub::names() const
+{
+    QStringList n = m_instruments.keys();
+    n.sort();
+    return n;
+}
+
+bool InstrumentHub::load(const QString &path, QString *error)
+{
+    if (path.isEmpty()) return true;
+    QJsonObject o;
+    if (!readJsonObject(path, &o, error)) return false;
+    const QString dataDir = o.value("data_dir").toString();
+    if (dataDir.isEmpty()) {
+        if (error) *error = QStringLiteral("%1: data_dir is required").arg(path);
+        return false;
+    }
+    for (const auto &v : o.value("instruments").toArray()) {
+        const QJsonObject i = v.toObject();
+        InstrumentConfig c;
+        c.name = i.value("name").toString();
+        c.title = i.value("title").toString(c.name);
+        c.simulated = i.value("simulated").toBool();
+        c.keyFile = i.value("key_file").toString();
+        c.defaultTimeoutS = i.value("default_timeout_s").toInt(60);
+        c.ackTimeoutS = i.value("ack_timeout_s").toInt(10);
+        for (const auto &x : i.value("controllers").toArray()) c.controllers << x.toString();
+        for (const auto &x : i.value("agent_networks").toArray()) {
+            const auto subnet = QHostAddress::parseSubnet(x.toString());
+            if (subnet.first.isNull()) {
+                if (error) *error = QStringLiteral("%1: invalid network %2").arg(c.name, x.toString());
+                return false;
+            }
+            c.agentNetworks << subnet;
+        }
+        if (c.name.isEmpty() || c.name.contains(QLatin1Char('/')) || m_instruments.contains(c.name)) {
+            if (error) *error = QStringLiteral("%1: instrument names must be unique and not empty").arg(path);
+            return false;
+        }
+        if (!c.simulated) {
+            QFile k(c.keyFile);
+            if (c.keyFile.isEmpty() || !k.open(QIODevice::ReadOnly)) {
+                if (error) *error = QStringLiteral("%1: cannot read key_file %2").arg(c.name, c.keyFile);
+                return false;
+            }
+            c.key = QByteArray::fromBase64(k.readAll().trimmed());
+            if (c.key.size() < 32) {
+                if (error) *error = QStringLiteral("%1: key_file must hold at least 32 bytes, base64").arg(c.name);
+                return false;
+            }
+        }
+        auto *inst = new Instrument(c, dataDir, m_bootId, this);
+        if (!inst->load(error)) return false;
+        m_instruments.insert(c.name, inst);
+    }
+    m_tick.start(1000);
+    return true;
+}
+
+}

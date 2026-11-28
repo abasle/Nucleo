@@ -7,7 +7,11 @@
 #include "nucleo/core/Version.h"
 
 #include <QDir>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QMessageAuthenticationCode>
+#include <cstdlib>
 #include <QFile>
 #include <QFileInfo>
 #include <QHttpHeaders>
@@ -45,7 +49,7 @@ QStringList splitPath(const QString &path)
 }
 } // namespace
 
-Api::Api(Engine *engine, QObject *parent) : QObject(parent), m_engine(engine)
+Api::Api(Engine *engine, InstrumentHub *instruments, QObject *parent) : QObject(parent), m_engine(engine), m_instruments(instruments)
 {
     for (const QString &n : engine->config().allowedNetworks) {
         const auto subnet = QHostAddress::parseSubnet(n);
@@ -115,7 +119,11 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
         p.write(auth.mid(6).trimmed().toLatin1());
         p.closeWriteChannel();
         if (!p.waitForFinished(5000) || p.exitCode() != 0) {
-            if (error) *error = QStringLiteral("MUNGE credential refused: %1").arg(QString::fromUtf8(p.readAllStandardError()).trimmed());
+            // unmunge gives the reason in its STATUS line on stdout (e.g. "Replayed credential (17)").
+            const QString out = QString::fromUtf8(p.readAllStandardOutput());
+            const auto st = QRegularExpression(QStringLiteral("^STATUS:\\s+(.+)$"), QRegularExpression::MultilineOption).match(out);
+            const QString reason = st.hasMatch() ? st.captured(1).trimmed() : QString::fromUtf8(p.readAllStandardError()).trimmed();
+            if (error) *error = QStringLiteral("MUNGE credential refused: %1").arg(reason.isEmpty() ? QStringLiteral("unmunge failed") : reason);
             return false;
         }
         const QString out = QString::fromUtf8(p.readAllStandardOutput());
@@ -153,6 +161,35 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
     return true;
 }
 
+bool Api::verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error)
+{
+    // Authorization: Nucleo-HMAC instrument=<name>, ts=<unix s>, nonce=<uuid>, sig=<base64>
+    const QString auth = QString::fromUtf8(req.value("authorization"));
+    if (!auth.startsWith(QLatin1String("Nucleo-HMAC "))) { *error = QStringLiteral("no Nucleo-HMAC signature"); return false; }
+    QHash<QString, QString> f;
+    for (const QString &part : auth.mid(12).split(QLatin1Char(','))) {
+        const qsizetype eq = part.indexOf(QLatin1Char('='));
+        if (eq > 0) f.insert(part.left(eq).trimmed(), part.mid(eq + 1).trimmed());
+    }
+    if (f.value("instrument") != inst->config().name) { *error = QStringLiteral("signature is for another instrument"); return false; }
+    bool ok = false;
+    const qint64 ts = f.value("ts").toLongLong(&ok);
+    if (!ok || std::llabs(QDateTime::currentSecsSinceEpoch() - ts) > 120) { *error = QStringLiteral("ts missing or more than 120 s from the server clock"); return false; }
+    const QByteArray message = req.url().path().toUtf8() + '\n';
+    const QByteArray methodName = req.method() == QHttpServerRequest::Method::Post ? "POST" : "GET";
+    const QByteArray canonical = methodName + '\n' + message + f.value("ts").toUtf8() + '\n' + f.value("nonce").toUtf8() + '\n'
+                                 + QCryptographicHash::hash(req.body(), QCryptographicHash::Sha256).toHex();
+    const QByteArray expected = QMessageAuthenticationCode::hash(canonical, inst->config().key, QCryptographicHash::Sha256);
+    const QByteArray given = QByteArray::fromBase64(f.value("sig").toLatin1());
+    // Constant-time comparison.
+    if (given.size() != expected.size()) { *error = QStringLiteral("bad signature"); return false; }
+    unsigned char diff = 0;
+    for (qsizetype i = 0; i < given.size(); ++i) diff |= uchar(given[i]) ^ uchar(expected[i]);
+    if (diff != 0) { *error = QStringLiteral("bad signature"); return false; }
+    if (!inst->checkNonce(f.value("nonce"))) { *error = QStringLiteral("nonce missing or already used"); return false; }
+    return true;
+}
+
 void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responderRef)
 {
     QElapsedTimer timer;
@@ -179,9 +216,52 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     auto replyResult = [reply](const Result &r) mutable { reply(r.http, r.toJson()); };
     auto fail = [replyResult](int http, const QString &code, const QString &msg) mutable { replyResult(Result::fail(http, code, msg)); };
 
-    if (!allowedAddress(req.remoteAddress())) { fail(403, "forbidden", QStringLiteral("address not allowed")); return; }
+    if (req.body().size() > 256 * 1024) { fail(413, "too_large", QStringLiteral("request body larger than 256 KiB")); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
     const QStringList r = p.mid(2);
+    auto parseBody = [&req](QJsonObject *out) {
+        if (req.body().isEmpty()) return true;
+        const QJsonDocument d = QJsonDocument::fromJson(req.body());
+        if (!d.isObject()) return false;
+        *out = d.object();
+        return true;
+    };
+
+    // ---- instrument agents (TemControl): own networks and HMAC signature, docs/instruments.md §6
+    if (r.size() == 4 && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
+        Instrument *inst = m_instruments ? m_instruments->get(r[1]) : nullptr;
+        if (!inst || inst->config().simulated) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
+        bool inNetwork = false;
+        for (const auto &n : inst->config().agentNetworks) inNetwork = inNetwork || req.remoteAddress().isInSubnet(n);
+        QString e;
+        if (!inNetwork) { fail(403, "forbidden", QStringLiteral("address not allowed for this instrument's agent")); return; }
+        if (!verifyAgent(req, inst, &e)) { log->insert("auth_error", e); fail(401, "forbidden", e); return; }
+        log->insert("agent", inst->config().name);
+        QJsonObject body;
+        if (method != QHttpServerRequest::Method::Post || !parseBody(&body)) { fail(400, "bad_request", QStringLiteral("POST with a JSON object body")); return; }
+        const QString addr = req.remoteAddress().toString();
+        auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
+            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message));
+        };
+        if (r[3] == QLatin1String("hello")) { inst->hello(body, addr); reply(200, inst->status()); return; }
+        if (r[3] == QLatin1String("poll")) {
+            inst->poll(body.value("agent").toString(), body.value("wait").toInt(25), addr,
+                       [reply](const QJsonObject &o) mutable { reply(200, o); });
+            return;
+        }
+        if (r[3] == QLatin1String("ack")) {
+            QStringList ids;
+            for (const auto &v : body.value("ids").toArray()) ids << v.toString();
+            answer(inst->ack(ids, addr));
+            return;
+        }
+        if (r[3] == QLatin1String("reply")) { answer(inst->reply(body, addr)); return; }
+        if (r[3] == QLatin1String("events")) { answer(inst->events(body.value("events").toArray(), addr)); return; }
+        if (r[3] == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
+        fail(404, "not_found", QStringLiteral("no such path"));
+        return;
+    }
+    if (!allowedAddress(req.remoteAddress())) { fail(403, "forbidden", QStringLiteral("address not allowed")); return; }
     if (r == QStringList{"health"} && method == QHttpServerRequest::Method::Get) {
         reply(200, {{"status", "ok"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"api", NUCLEO_API_VERSION}});
         return;
@@ -205,6 +285,52 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                DEL = method == QHttpServerRequest::Method::Delete;
     const bool admin = m_engine->isAdmin(caller.user);
     const SubmittedBy by{caller.user, caller.client, caller.host};
+
+    // ---- instruments, controller side (docs/instruments.md §3-5)
+    if (r.value(0) == QLatin1String("instruments")) {
+        if (!m_instruments) { fail(404, "not_found", QStringLiteral("no instruments")); return; }
+        const QString addr = req.remoteAddress().toString();
+        auto mayControl = [&](Instrument *inst) { return admin || inst->config().controllers.contains(caller.user); };
+        if (r.size() == 1 && GET) {
+            QJsonArray list;
+            for (const QString &n : m_instruments->names())
+                if (mayControl(m_instruments->get(n))) list.append(m_instruments->get(n)->status());
+            reply(200, {{"instruments", list}});
+            return;
+        }
+        Instrument *inst = m_instruments->get(r.value(1));
+        if (!inst) { fail(404, "not_found", QStringLiteral("no instrument %1").arg(r.value(1))); return; }
+        if (!mayControl(inst)) { fail(403, "forbidden", QStringLiteral("%1 is not a controller of %2").arg(caller.user, inst->config().name)); return; }
+        log->insert("instrument", inst->config().name);
+        auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
+            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message));
+        };
+        const QString sub = r.value(2);
+        if (r.size() == 2 && GET) { reply(200, inst->status()); return; }
+        if (r.size() == 3 && sub == QLatin1String("state") && GET) { reply(200, inst->stateJson()); return; }
+        if (r.size() == 3 && sub == QLatin1String("commands") && POST) {
+            log->insert("on_behalf_of", body.value("on_behalf_of").toString());
+            answer(inst->submit(body, caller.user, addr));
+            return;
+        }
+        if (r.size() == 3 && sub == QLatin1String("commands") && GET) { reply(200, inst->openCommands()); return; }
+        if (r.size() == 4 && sub == QLatin1String("commands") && GET) { answer(inst->command(r[3])); return; }
+        if (r.size() == 5 && sub == QLatin1String("commands") && r[4] == QLatin1String("cancel") && POST) {
+            answer(inst->cancel(r[3], caller.user + (body.value("on_behalf_of").toString().isEmpty() ? QString() : QStringLiteral(" for ") + body.value("on_behalf_of").toString()), addr));
+            return;
+        }
+        if (r.size() == 3 && sub == QLatin1String("stream") && GET) {
+            bool ok = true;
+            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after").toLongLong(&ok) : 0;
+            if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
+            inst->readStream(after, query.queryItemValue("wait").toInt(), query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500,
+                             [reply](const QJsonObject &o) mutable { reply(200, o); });
+            return;
+        }
+        if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->setSimulatorOnline(body.value("online").toBool(), caller.user)); return; }
+        fail(404, "not_found", QStringLiteral("no such path"));
+        return;
+    }
 
     // ---- admin
     if (r.value(0) == QLatin1String("admin")) {

@@ -1,0 +1,155 @@
+#pragma once
+#include <QHash>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QList>
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+#include <QTimer>
+#include <functional>
+#include <memory>
+
+namespace nucleo {
+
+class SimulatedTem;
+
+// Instrument channel (docs/instruments.md): controllers send commands; an agent (TemControl, or the
+// built-in simulator) takes them; replies, events, state and command changes form one ordered
+// stream per instrument. Everything is logged and kept on disk.
+struct InstrumentConfig {
+    QString name;
+    QString title;
+    bool simulated = false;
+    QList<QPair<QHostAddress, int>> agentNetworks;
+    QString keyFile;
+    QByteArray key; // HMAC key (base64-decoded content of key_file)
+    QStringList controllers;
+    int defaultTimeoutS = 60;
+    int ackTimeoutS = 10;
+};
+
+struct InstrumentCommand {
+    QString id;
+    QString requestId;
+    QString command;
+    QJsonObject args;
+    QString status; // queued delivered acknowledged succeeded failed timed_out cancelled
+    QString created;
+    QString deadline;
+    qint64 deadlineMs = 0;
+    qint64 deliveredMs = 0;
+    int attempt = 0;
+    QString by;
+    QString onBehalfOf;
+    QJsonObject reply;
+    QString finished;
+    bool isOpen() const { return status == QLatin1String("queued") || status == QLatin1String("delivered") || status == QLatin1String("acknowledged"); }
+    QJsonObject toJson() const;
+    static InstrumentCommand fromJson(const QJsonObject &o);
+};
+
+// Result of an instrument operation: http status; error code empty on success.
+struct InstrumentResult {
+    int http = 200;
+    QString code;
+    QString message;
+    QJsonObject body;
+    bool ok() const { return code.isEmpty(); }
+};
+
+class Instrument : public QObject {
+    Q_OBJECT
+public:
+    using JsonDone = std::function<void(const QJsonObject &)>;
+    Instrument(InstrumentConfig config, const QString &dataDir, const QString &bootId, QObject *parent);
+    ~Instrument() override;
+    bool load(QString *error);
+    const InstrumentConfig &config() const { return m_config; }
+
+    // Controllers
+    QJsonObject status() const;
+    QJsonObject stateJson() const;
+    InstrumentResult submit(const QJsonObject &body, const QString &by, const QString &address);
+    InstrumentResult cancel(const QString &id, const QString &by, const QString &address);
+    InstrumentResult command(const QString &id) const;
+    QJsonObject openCommands() const;
+    void readStream(qint64 after, int waitS, int limit, JsonDone done);
+
+    // Agent (HTTP agent or the simulator)
+    void hello(const QJsonObject &body, const QString &address);
+    void poll(const QString &agentId, int waitS, const QString &address, JsonDone done);
+    InstrumentResult ack(const QStringList &ids, const QString &address);
+    InstrumentResult reply(const QJsonObject &body, const QString &address);
+    InstrumentResult events(const QJsonArray &events, const QString &address);
+    InstrumentResult postState(const QJsonObject &body, const QString &address);
+
+    // Simulator only
+    InstrumentResult setSimulatorOnline(bool online, const QString &by);
+
+    void tick();
+    bool checkNonce(const QString &nonce); // false when seen in the last 10 minutes
+
+private:
+    qint64 append(const QString &type, const QJsonObject &data, const QString &commandId = {}, const QString &source = {});
+    void logMessage(const QString &direction, const QString &who, const QString &address, const QString &kind,
+                    const QString &commandId, const QJsonObject &payload);
+    void saveCommands();
+    void pruneOld();
+    void saveMeta();
+    void setStatus(InstrumentCommand &c, const QString &status, const QJsonObject &extra = {});
+    bool online() const;
+    void updateOnline();
+    void deliverToWaiting();
+    void wakeReaders();
+    QJsonObject streamAnswer(qint64 after, int limit) const;
+    QString dir() const { return m_dir; }
+
+    InstrumentConfig m_config;
+    QString m_dir;
+    QString m_bootId;
+    QString m_epoch;
+    qint64 m_nextSeq = 1;
+    int m_nextCommand = 1;
+    QList<QJsonObject> m_ring;
+    QJsonObject m_state;
+    QString m_stateTime;
+    qint64 m_stateSeq = 0;
+    QHash<QString, InstrumentCommand> m_commands;
+    QStringList m_order; // command ids in acceptance order
+    QHash<QString, QString> m_requestIds; // by + '\n' + request_id -> command id
+    QHash<QString, qint64> m_eventIds;    // agent event id -> ms seen
+    QHash<QString, qint64> m_nonces;      // HMAC nonce -> ms seen
+    QString m_agentId, m_agentVersion, m_agentAddress, m_onlineSince, m_lastSeen;
+    QJsonArray m_agentCommands;
+    qint64 m_lastSeenMs = 0;
+    bool m_wasOnline = false;
+
+    struct Waiter { qint64 after = 0; int limit = 500; JsonDone done; QTimer *timer = nullptr; };
+    QList<std::shared_ptr<Waiter>> m_readers;
+    struct AgentWait { QString agentId; QString address; JsonDone done; QTimer *timer = nullptr; };
+    QList<std::shared_ptr<AgentWait>> m_agentWaits;
+
+    std::unique_ptr<SimulatedTem> m_sim;
+    friend class SimulatedTem;
+};
+
+class InstrumentHub : public QObject {
+    Q_OBJECT
+public:
+    explicit InstrumentHub(QObject *parent = nullptr);
+    ~InstrumentHub() override;
+    // instruments.json (docs/instruments.md §1). An empty path: no instruments.
+    bool load(const QString &configPath, QString *error);
+    Instrument *get(const QString &name) const { return m_instruments.value(name); }
+    QStringList names() const;
+    QString bootId() const { return m_bootId; }
+
+private:
+    QHash<QString, Instrument *> m_instruments;
+    QString m_bootId;
+    QTimer m_tick;
+};
+
+}

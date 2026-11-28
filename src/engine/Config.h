@@ -23,6 +23,7 @@ struct Config {
     int slurmLostS = 600;
     QString logsDir;
     QStringList admins;
+    QString instrumentsConfig; // instruments.json (docs/instruments.md)
     QString clientsFile;   // service tokens (MFF), design §11.1
     bool localMode = false; // nucleo --local: 127.0.0.1, own user only
     QString nucleoRun;   // path of nucleo-run

@@ -6,6 +6,7 @@
 //   nucleo --version
 #include "Api.h"
 #include "Engine.h"
+#include "Instruments.h"
 #include "ServiceLog.h"
 
 #include "nucleo/core/Version.h"
@@ -130,7 +131,12 @@ int main(int argc, char **argv)
         qCritical().noquote() << "cannot start:" << error;
         return 1;
     }
-    Api api(&engine);
+    InstrumentHub instruments;
+    if (!instruments.load(config.instrumentsConfig, &error)) {
+        qCritical().noquote() << "instruments:" << error;
+        return 1;
+    }
+    Api api(&engine, &instruments);
     const quint16 port = api.listen(&error);
     if (port == 0) {
         qCritical().noquote() << error;
