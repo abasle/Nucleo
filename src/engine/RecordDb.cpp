@@ -34,9 +34,9 @@ RecordDb::~RecordDb()
 
 QSqlDatabase RecordDb::db() const { return QSqlDatabase::database(m_connection, false); }
 
-QString RecordDb::mariaDbName(const QString &app)
+QString RecordDb::mariaDbName(const QString &prefix, const QString &app)
 {
-    QString n = QStringLiteral("nucleo_") + app;
+    QString n = prefix + app;
     n.replace(QLatin1Char('-'), QLatin1Char('_'));
     return n;
 }
@@ -64,7 +64,7 @@ std::unique_ptr<RecordDb> RecordDb::openSqlite(const QString &file, QString *err
 
 std::unique_ptr<RecordDb> RecordDb::openMariaDb(const Config &c, const QString &app, QString *error)
 {
-    const QString dbName = mariaDbName(app);
+    const QString dbName = mariaDbName(c.dbPrefix, app);
     const QString conn = QStringLiteral("mariadb:") + dbName + QLatin1Char(':') + QUuid::createUuid().toString(QUuid::WithoutBraces);
     {
         QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QMYSQL"), conn);

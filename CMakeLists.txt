@@ -20,6 +20,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/tools)
 add_subdirectory(src/run)
 add_subdirectory(src/engine)
+add_subdirectory(src/launch)
 add_subdirectory(src/service)
 add_subdirectory(examples/demo)
 

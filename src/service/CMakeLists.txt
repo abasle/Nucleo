@@ -1,6 +1,6 @@
 add_executable(nucleo main.cpp)
 target_link_libraries(nucleo PRIVATE nucleo-engine)
-add_dependencies(nucleo nucleo-sqldriver-mariadb)
+add_dependencies(nucleo nucleo-sqldriver-mariadb nucleo-launch nucleo-run)
 install(TARGETS nucleo)
 
 # Development configuration: build/nucleo-dev.conf (storage, logs and apps inside the build folder).
@@ -15,8 +15,10 @@ allowed_networks=127.0.0.1/32
 [mariadb]
 host=localhost
 port=3306
-user=nucleo
-password_file=/etc/nucleo/mariadb.secret
+user=namlb
+password_file=
+socket=/run/mysqld/mysqld.sock
+database_prefix=nucleodev_
 [apps]
 registration_dirs=${CMAKE_BINARY_DIR}/apps
 [local]
@@ -30,7 +32,9 @@ lost_after_s=600
 dir=${CMAKE_BINARY_DIR}/dev-logs
 [access]
 admins=namlb
+users_group=DomainUsers
 [paths]
 nucleo_run=$<TARGET_FILE:nucleo-run>
 plugins=${NUCLEO_PLUGIN_DIR}
+nucleo_launch=$<TARGET_FILE:nucleo-launch>
 ")

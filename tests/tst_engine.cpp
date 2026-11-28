@@ -7,6 +7,7 @@
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Paths.h"
 
+#include <QProcess>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -50,14 +51,21 @@ private slots:
     void initTestCase()
     {
         QVERIFY(m_dir.isValid());
+        // A real configuration file: nucleo-launch reads it.
+        const QString conf = m_dir.path() + "/nucleo.conf";
+        QFile f(conf);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QStringLiteral("[storage]\nroot=%1/storage\n[apps]\nregistration_dirs=%2\n[local]\nmax_cpus=4\nmax_jobs=4\n"
+                               "[slurm]\npoll_interval_s=2\n[logs]\ndir=%1/logs\n[access]\nusers_group=DomainUsers\n"
+                               "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
+                               "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n")
+                    .arg(m_dir.path(), QStringLiteral(DEMO_APPS_DIR), QStringLiteral(NUCLEO_RUN), QStringLiteral(NUCLEO_LAUNCH),
+                         qEnvironmentVariable("USER"), QStringLiteral(PLUGIN_DIR)).toUtf8());
+        f.close();
         Config c;
-        c.storageRoot = m_dir.path() + "/storage";
-        c.logsDir = m_dir.path() + "/logs";
-        c.nucleoRun = QStringLiteral(NUCLEO_RUN);
-        c.registrationDirs = {QStringLiteral(DEMO_APPS_DIR)};
-        c.maxCpus = 4;
-        c.maxJobs = 4;
-        c.slurmPollS = 2;
+        QString err;
+        QVERIFY2(Config::load(conf, &c, &err), qPrintable(err));
+        QCoreApplication::addLibraryPath(c.pluginDir);
         QDir().mkpath(c.storageRoot);
         m_engine = std::make_unique<Engine>(c);
         QString e;
@@ -84,6 +92,25 @@ private slots:
         Result missing;
         m_engine->quick("demo", m_user, "nope", {}, [&](const Result &r, const QJsonObject &) { missing = r; });
         QCOMPARE(missing.code, QStringLiteral("not_found"));
+    }
+
+    void launchRefuses()
+    {
+        // nucleo-launch refuses folders outside <root>/<user>/ and unknown subcommands.
+        auto launch = [&](const QStringList &args) {
+            QProcess p;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("NUCLEO_LAUNCH_CONFIG", m_engine->config().sourceFile);
+            p.setProcessEnvironment(env);
+            p.start(QStringLiteral(NUCLEO_LAUNCH), args);
+            p.waitForFinished(10000);
+            return p.exitCode();
+        };
+        QCOMPARE(launch({"run-local", "--job-dir", QDir::tempPath()}), 126);
+        QCOMPARE(launch({"mkdir", "--path", m_engine->config().storageRoot + "/someone_else/x"}), 126);
+        QCOMPARE(launch({"mkdir", "--path", m_engine->config().storageRoot + "/" + m_user + "/../escape"}), 126);
+        QCOMPARE(launch({"quick", "--app", "demo", "--name", "not_registered"}), 126);
+        QCOMPARE(launch({"rm", "-rf", "/"}), 126);
     }
 
     void otherUserRefused()

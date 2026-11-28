@@ -4,9 +4,11 @@ add_test(NAME core COMMAND tst_core)
 
 add_executable(tst_engine tst_engine.cpp)
 target_link_libraries(tst_engine PRIVATE nucleo-engine Qt6::Test)
-add_dependencies(tst_engine nucleo-run demo-tools)
+add_dependencies(tst_engine nucleo-run nucleo-launch demo-tools nucleo-sqldriver-mariadb)
 target_compile_definitions(tst_engine PRIVATE
     NUCLEO_RUN="$<TARGET_FILE:nucleo-run>"
+    NUCLEO_LAUNCH="$<TARGET_FILE:nucleo-launch>"
+    PLUGIN_DIR="${NUCLEO_PLUGIN_DIR}"
     DEMO_APPS_DIR="${CMAKE_BINARY_DIR}/apps"
     TEST_STORAGE_PARENT="${CMAKE_BINARY_DIR}")
 add_test(NAME engine COMMAND tst_engine)

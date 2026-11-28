@@ -1,6 +1,7 @@
 // Engine: scheduler, local and SLURM execution, finishing, recovery (design §4, §8, §9).
 #include "Engine.h"
 
+#include "nucleo/core/Commands.h"
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Time.h"
 
@@ -19,23 +20,6 @@ namespace nucleo {
 namespace {
 QString jf(const QString &dir, const char *name) { return dir + QLatin1Char('/') + QLatin1String(name); }
 qint64 nowS() { return QDateTime::currentSecsSinceEpoch(); }
-
-QString shellQuote(const QString &s)
-{
-    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_@%+=:,./-]+$"));
-    if (!s.isEmpty() && plain.match(s).hasMatch())
-        return s;
-    QString q = s;
-    q.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
-    return QLatin1Char('\'') + q + QLatin1Char('\'');
-}
-
-QString commandLine(const QStringList &cmd)
-{
-    QStringList parts;
-    for (const QString &c : cmd) parts << shellQuote(c);
-    return parts.join(QLatin1Char(' '));
-}
 
 enum class SlurmGroup { Queued, Running, Ended, Unknown };
 SlurmGroup slurmGroup(const QString &s)
@@ -169,7 +153,7 @@ void Engine::prepare(Active *a)
     const QString dir = dirOf(job);
     auto *p = new QProcess(this);
     a->process = p;
-    m_launcher.prepare(*p, job.user, m_launcher.environment(job.user, reg, job.execution), dir);
+    m_launcher.setup(*p, job.user, {QStringLiteral("validate"), QStringLiteral("--job-dir"), dir}, dir);
     auto timer = new QTimer(p);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
@@ -203,8 +187,7 @@ void Engine::prepare(Active *a)
         (*it)->process = nullptr;
         failStart(it->get(), QStringLiteral("validate_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
     });
-    p->start(reg.toolsProgram, {QStringLiteral("validate"), QStringLiteral("--task"), job.task, QStringLiteral("--params"),
-                                jf(dir, jobfile::kParams), QStringLiteral("--inputs"), jf(dir, jobfile::kInputs)});
+    p->start();
     timer->start(30000);
 }
 
@@ -215,16 +198,9 @@ void Engine::writeRunFiles(Active *a, const QStringList &command)
     const Registration &reg = m_apps.value(job.app);
     QFile::remove(jf(dir, jobfile::kCommand));
     appendText(jf(dir, jobfile::kCommand), commandLine(command) + QLatin1Char('\n'), nullptr);
-    // rerun.sh: the same command and environment, by hand, without touching the records.
-    const QProcessEnvironment env = m_launcher.environment(job.user, reg, job.execution);
-    QString sh = QStringLiteral("#!/bin/bash\n# Re-runs %1 %2 %3 by hand (debugging). Does not change Nucleo's records.\n"
-                                "cd %4 || exit 1\n").arg(job.app, job.project, job.name, shellQuote(dir));
-    for (const QString &m : reg.modules) sh += QStringLiteral("module load %1\n").arg(shellQuote(m));
-    QStringList envArgs;
-    for (const QString &k : env.keys()) envArgs << shellQuote(k + QLatin1Char('=') + env.value(k));
-    sh += QStringLiteral("exec env -i %1 %2\n").arg(envArgs.join(QLatin1Char(' ')), commandLine(command));
+    const QProcessEnvironment env = toolsEnvironment(job.user, Launcher::homeOf(job.user), reg, job.execution);
     QFile::remove(jf(dir, jobfile::kRerun));
-    appendText(jf(dir, jobfile::kRerun), sh, nullptr);
+    appendText(jf(dir, jobfile::kRerun), rerunScript(job, reg, dir, env), nullptr);
     QFile::setPermissions(jf(dir, jobfile::kRerun), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup);
 }
 
@@ -233,31 +209,51 @@ void Engine::startLocal(Active *a)
     Job &job = a->job;
     const Registration &reg = m_apps.value(job.app);
     const QString dir = dirOf(job);
-    const QStringList tools{reg.toolsProgram, QStringLiteral("run"), QStringLiteral("--job-dir"), dir};
-    const QStringList command = QStringList{m_config.nucleoRun, QStringLiteral("--job-dir"), dir, QStringLiteral("--")} + tools;
-    writeRunFiles(a, tools);
+    writeRunFiles(a, toolsRunCommand(reg, dir));
 
     auto *p = new QProcess(this);
     a->process = p;
-    m_launcher.prepare(*p, job.user, m_launcher.environment(job.user, reg, job.execution), dir);
+    m_launcher.setup(*p, job.user, {QStringLiteral("run-local"), QStringLiteral("--job-dir"), dir}, dir);
     p->setStandardOutputFile(QProcess::nullDevice());
-    p->setStandardErrorFile(QProcess::nullDevice());
-    p->setChildProcessModifier([] { ::setpgid(0, 0); }); // own process group: cancel/pause reach every child
+    p->setChildProcessModifier([] { ::setpgid(0, 0); });
     const QString k = key(job);
-    connect(p, &QProcess::started, this, [this, p, k] {
-        auto it = m_active.find(k);
-        if (it == m_active.end()) return;
-        Active *a = it->get();
-        a->preparing = false;
-        a->job.local = {QSysInfo::machineHostName(), p->processId(), processStartTime(p->processId())};
-        commit(a->job, JobState::Running, QStringLiteral("process_started"), QStringLiteral("service"));
+    const bool sudo = m_launcher.viaSudo(job.user);
+    connect(p, &QProcess::started, this, [this, p, k, sudo] {
+        // Direct: nucleo-launch execs nucleo-run in this pid (its own process group).
+        // Through sudo: the job's process group leader is sudo's child.
+        auto record = [this, k](qint64 pid) {
+            auto it = m_active.find(k);
+            if (it == m_active.end()) return;
+            Active *a = it->get();
+            a->preparing = false;
+            a->job.local = {QSysInfo::machineHostName(), pid, processStartTime(pid)};
+            commit(a->job, JobState::Running, QStringLiteral("process_started"), QStringLiteral("service"));
+        };
+        if (!sudo) { record(p->processId()); return; }
+        const qint64 sudoPid = p->processId();
+        auto tries = std::make_shared<int>(0);
+        auto *t = new QTimer(p);
+        connect(t, &QTimer::timeout, this, [=] {
+            const qint64 child = childOf(sudoPid);
+            if (child > 0 || ++*tries > 50) { t->stop(); t->deleteLater(); if (child > 0) record(child); }
+        });
+        t->start(100);
     });
     connect(p, &QProcess::finished, this, [this, p, k](int code, QProcess::ExitStatus status) {
         p->deleteLater();
+        const QString err = QString::fromUtf8(p->readAllStandardError()).trimmed();
         auto it = m_active.find(k);
         if (it == m_active.end()) return;
-        (*it)->process = nullptr;
-        onLocalEnded(it->get(), status == QProcess::NormalExit ? code : -1);
+        Active *a = it->get();
+        a->process = nullptr;
+        if (code == 126 && !QFileInfo::exists(jf(dirOf(a->job), jobfile::kExitCode))) {
+            failStart(a, QStringLiteral("start_failed"), QStringLiteral("nucleo-launch refused: %1").arg(err));
+            return;
+        }
+        if (!err.isEmpty()) qWarning().noquote() << k << "launcher:" << err;
+        if (a->job.state == JobState::Queued) // ended before its pid was recorded
+            commit(a->job, JobState::Running, QStringLiteral("process_started"), QStringLiteral("service"));
+        onLocalEnded(a, status == QProcess::NormalExit ? code : -1);
     });
     connect(p, &QProcess::errorOccurred, this, [this, p, k](QProcess::ProcessError pe) {
         if (pe != QProcess::FailedToStart) return;
@@ -267,7 +263,7 @@ void Engine::startLocal(Active *a)
         (*it)->process = nullptr;
         failStart(it->get(), QStringLiteral("start_failed"), QStringLiteral("cannot start %1: %2").arg(p->program(), p->errorString()));
     });
-    p->start(command.first(), command.mid(1));
+    p->start();
 }
 
 void Engine::onLocalEnded(Active *a, int processExit)
@@ -296,30 +292,12 @@ void Engine::startSlurm(Active *a)
     Job &job = a->job;
     const Registration &reg = m_apps.value(job.app);
     const QString dir = dirOf(job);
-    const Execution &ex = job.execution;
-    const QStringList tools{reg.toolsProgram, QStringLiteral("run"), QStringLiteral("--job-dir"), dir};
-    writeRunFiles(a, tools);
-
-    QString s = QStringLiteral("#!/bin/bash\n");
-    s += QStringLiteral("#SBATCH --job-name=%1\n").arg(shellQuote(QStringLiteral("%1_%2_%3").arg(job.app, job.project.section(QLatin1Char('_'), 0, 0), job.name)));
-    if (!ex.partition.isEmpty()) s += QStringLiteral("#SBATCH --partition=%1\n").arg(ex.partition);
-    if (!ex.account.isEmpty()) s += QStringLiteral("#SBATCH --account=%1\n").arg(ex.account);
-    if (!ex.qos.isEmpty()) s += QStringLiteral("#SBATCH --qos=%1\n").arg(ex.qos);
-    s += QStringLiteral("#SBATCH --ntasks=1\n#SBATCH --cpus-per-task=%1\n").arg(ex.cpus);
-    if (ex.memMb > 0) s += QStringLiteral("#SBATCH --mem=%1M\n").arg(ex.memMb);
-    if (ex.gpus > 0) s += QStringLiteral("#SBATCH --gres=gpu:%1%2\n").arg(ex.gpuType.isEmpty() ? QString() : ex.gpuType + QLatin1Char(':')).arg(ex.gpus);
-    if (!ex.timeLimit.isEmpty()) s += QStringLiteral("#SBATCH --time=%1\n").arg(ex.timeLimit);
-    s += QStringLiteral("#SBATCH --chdir=%1\n#SBATCH --output=%2\n#SBATCH --error=%3\n")
-             .arg(dir, jf(dir, jobfile::kSlurmOut), jf(dir, jobfile::kSlurmErr));
-    for (const QString &m : reg.modules) s += QStringLiteral("module load %1\n").arg(shellQuote(m));
-    s += QStringLiteral("exec %1\n").arg(commandLine(QStringList{m_config.nucleoRun, QStringLiteral("--job-dir"), dir, QStringLiteral("--")} + tools));
-    const QString script = jf(dir, jobfile::kSlurmScript);
-    QFile::remove(script);
-    if (!appendText(script, s, nullptr)) { failStart(a, QStringLiteral("submit_failed"), QStringLiteral("cannot write %1").arg(script)); return; }
+    // nucleo-launch writes slurm_script.sh as the user (same generator, nucleo::slurmScript) and runs sbatch.
+    writeRunFiles(a, toolsRunCommand(reg, dir));
 
     auto *p = new QProcess(this);
     a->process = p;
-    m_launcher.prepare(*p, job.user, m_launcher.environment(job.user, reg, job.execution), dir);
+    m_launcher.setup(*p, job.user, {QStringLiteral("sbatch"), QStringLiteral("--job-dir"), dir}, dir);
     const QString k = key(job);
     connect(p, &QProcess::finished, this, [this, p, k](int code, QProcess::ExitStatus status) {
         p->deleteLater();
@@ -351,7 +329,7 @@ void Engine::startSlurm(Active *a)
         (*it)->process = nullptr;
         failStart(it->get(), QStringLiteral("submit_failed"), QStringLiteral("cannot start sbatch: %1").arg(p->errorString()));
     });
-    p->start(QStringLiteral("sbatch"), {QStringLiteral("--parsable"), script});
+    p->start();
 }
 
 void Engine::pollSlurm()

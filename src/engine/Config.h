@@ -27,6 +27,9 @@ struct Config {
     bool localMode = false; // nucleo --local: 127.0.0.1, own user only
     QString nucleoRun;   // path of nucleo-run
     QString pluginDir;   // Nucleo's own Qt plugins (MariaDB SQL driver)
+    QString nucleoLaunch; // path of nucleo-launch (run through sudo for other users)
+    QString usersGroup;  // Unix group of the users Nucleo may run jobs as
+    QString dbPrefix = QStringLiteral("nucleo_"); // MariaDB database name prefix
     QString sourceFile;
 
     static bool load(const QString &path, Config *out, QString *error);

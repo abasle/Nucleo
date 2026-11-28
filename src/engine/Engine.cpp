@@ -27,7 +27,7 @@ int jobNumber(const QString &name) { return name.mid(1).toInt(); }
 
 Engine::Engine(Config config, QObject *parent)
     : QObject(parent), m_config(std::move(config)), m_layout(m_config.storageRoot),
-      m_recorder(m_config, m_layout), m_instance(QUuid::createUuid().toString(QUuid::WithoutBraces))
+      m_recorder(m_config, m_layout), m_launcher(m_config), m_instance(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     connect(&m_tick, &QTimer::timeout, this, &Engine::tick);
     connect(&m_slurmTimer, &QTimer::timeout, this, &Engine::pollSlurm);
@@ -66,10 +66,11 @@ bool Engine::start(QString *error)
         if (error) *error = QStringLiteral("storage root %1 does not exist").arg(m_config.storageRoot);
         return false;
     }
-    if (!QFileInfo(m_config.nucleoRun).isExecutable()) {
-        if (error) *error = QStringLiteral("nucleo-run %1 is not executable").arg(m_config.nucleoRun);
-        return false;
-    }
+    for (const QString &exe : {m_config.nucleoRun, m_config.nucleoLaunch})
+        if (!QFileInfo(exe).isExecutable()) {
+            if (error) *error = QStringLiteral("%1 is not executable").arg(exe);
+            return false;
+        }
     if (!loadApps(error))
         return false;
     qInfo().noquote() << "Nucleo" << NUCLEO_VERSION << "instance" << m_instance << "as" << serviceUser()
@@ -178,8 +179,8 @@ Result Engine::createProject(const QString &app, const QString &user, const QStr
     const QString dir = m_layout.projectDir(user, app, p.folder);
     if (QFileInfo::exists(dir))
         return Result::fail(409, "bad_request", QStringLiteral("%1 already exists").arg(p.folder));
-    if (!QDir().mkpath(dir))
-        return Result::fail(500, "internal", QStringLiteral("cannot create %1").arg(dir));
+    if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), dir}, &e))
+        return Result::fail(500, "internal", e);
     if (Result r = lock(dir); !r.ok()) return r;
     idx.insert("next_project", next + 1);
     if (!writeJsonAtomic(index, idx, &e) || !m_recorder.writeProject(p, &e))
@@ -381,8 +382,9 @@ Result Engine::createJob(const QString &app, const QString &user, const QString 
     if (!m_recorder.writeProject(project, &e))
         return Result::fail(500, "internal", e);
     const QString dir = dirOf(job);
-    if (!QDir().mkpath(dir) || !writeJsonAtomic(jf(dir, jobfile::kParams), params, &e))
-        return Result::fail(500, "internal", e.isEmpty() ? QStringLiteral("cannot create %1").arg(dir) : e);
+    if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), dir}, &e)
+        || !writeJsonAtomic(jf(dir, jobfile::kParams), params, &e))
+        return Result::fail(500, "internal", e);
     if (!m_recorder.create(job, by.user, &e))
         return Result::fail(500, "internal", e);
     emit jobChanged(job);
@@ -483,15 +485,24 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
         } else if (job.state == JobState::Queued || job.state == JobState::Running || job.state == JobState::Paused) {
             if (!a) return Result::fail(500, "internal", QStringLiteral("%1 is not tracked").arg(name));
             a->cancelRequested = true;
+            const QString dir = dirOf(job);
             if (job.execution.mode == QLatin1String("slurm")) {
-                QProcess::startDetached(QStringLiteral("scancel"), {job.execution.slurmJobId});
+                if (!m_launcher.run(user, {QStringLiteral("scancel"), QStringLiteral("--job-dir"), dir}, &e))
+                    return Result::fail(500, "internal", e);
                 qInfo().noquote() << key(job) << "scancel" << job.execution.slurmJobId;
             } else {
-                const pid_t pgid = pid_t(job.local.pid);
-                ::kill(-pgid, SIGTERM);
-                if (job.state == JobState::Paused) ::kill(-pgid, SIGCONT);
-                QTimer::singleShot(10000, this, [pgid] { ::kill(-pgid, SIGKILL); });
-                qInfo().noquote() << key(job) << "SIGTERM to process group" << pgid;
+                if (!m_launcher.run(user, {QStringLiteral("signal"), QStringLiteral("--job-dir"), dir, QStringLiteral("--sig"), QStringLiteral("TERM")}, &e))
+                    return Result::fail(500, "internal", e);
+                if (job.state == JobState::Paused)
+                    m_launcher.run(user, {QStringLiteral("signal"), QStringLiteral("--job-dir"), dir, QStringLiteral("--sig"), QStringLiteral("CONT")}, &e);
+                const QString k = key(job);
+                QTimer::singleShot(10000, this, [this, k, user, dir] {
+                    if (m_active.contains(k)) {
+                        QString e2;
+                        m_launcher.run(user, {QStringLiteral("signal"), QStringLiteral("--job-dir"), dir, QStringLiteral("--sig"), QStringLiteral("KILL")}, &e2);
+                    }
+                });
+                qInfo().noquote() << key(job) << "SIGTERM to process group" << job.local.pid;
             }
         } else {
             return bad(QStringLiteral("it is %1").arg(toString(job.state)));
@@ -500,7 +511,9 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
         const bool pause = action == QLatin1String("pause");
         if (job.execution.mode != QLatin1String("local")) return bad(QStringLiteral("only local jobs can be paused"));
         if (job.state != (pause ? JobState::Running : JobState::Paused)) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
-        ::kill(-pid_t(job.local.pid), pause ? SIGSTOP : SIGCONT);
+        if (!m_launcher.run(user, {QStringLiteral("signal"), QStringLiteral("--job-dir"), dirOf(job), QStringLiteral("--sig"),
+                                   pause ? QStringLiteral("STOP") : QStringLiteral("CONT")}, &e))
+            return Result::fail(500, "internal", e);
         if (!commit(job, pause ? JobState::Paused : JobState::Running, action, by.user, &r)) return r;
     } else if (action == QLatin1String("rerun")) {
         if (!isTerminal(job.state)) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
@@ -581,9 +594,9 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     QString e;
     if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
     auto *p = new QProcess(this);
-    Execution ex;
-    m_launcher.prepare(*p, user, m_launcher.environment(user, *reg, ex), QDir::tempPath());
     const QString argsJson = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+    m_launcher.setup(*p, user, {QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name,
+                                QStringLiteral("--args"), argsJson}, QDir::tempPath());
     auto timer = new QTimer(p);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
@@ -609,7 +622,7 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
         p->deleteLater();
         done(Result::fail(502, "tools_failed", QStringLiteral("cannot start %1: %2").arg(reg->toolsProgram, p->errorString())), {});
     });
-    p->start(reg->toolsProgram, {QStringLiteral("quick"), name, QStringLiteral("--args"), argsJson});
+    p->start();
     timer->start(30000);
 }
 

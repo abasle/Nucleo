@@ -77,6 +77,7 @@ int main(int argc, char **argv)
         config.logsDir = config.storageRoot + QStringLiteral("/.nucleo-logs");
         config.nucleoRun = QCoreApplication::applicationDirPath() + QStringLiteral("/nucleo-run");
         config.pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/../lib/nucleo/plugins");
+        config.nucleoLaunch = QCoreApplication::applicationDirPath() + QStringLiteral("/../libexec/nucleo/nucleo-launch");
         config.maxCpus = QThread::idealThreadCount();
         if (config.storageRoot.isEmpty() || config.registrationDirs.first().isEmpty()) {
             err << "usage: nucleo --local --storage DIR --apps DIR [--port N]\n";
@@ -87,6 +88,19 @@ int main(int argc, char **argv)
         return 2;
     }
     ServiceLog::install(config.logsDir);
+    if (config.localMode) {
+        // nucleo-launch (run directly, same user) reads the configuration from a file.
+        QDir().mkpath(config.logsDir);
+        config.sourceFile = config.logsDir + QStringLiteral("/local.conf");
+        QSettings s(config.sourceFile, QSettings::IniFormat);
+        s.setValue("storage/root", config.storageRoot);
+        s.setValue("apps/registration_dirs", config.registrationDirs);
+        s.setValue("logs/dir", config.logsDir);
+        s.setValue("paths/nucleo_run", config.nucleoRun);
+        s.setValue("paths/nucleo_launch", config.nucleoLaunch);
+        s.setValue("paths/plugins", config.pluginDir);
+        s.sync();
+    }
     // Nucleo's own MariaDB driver first; Qt's own QMYSQL driver needs a library this system lacks.
     QCoreApplication::addLibraryPath(QDir(config.pluginDir).absolutePath());
 

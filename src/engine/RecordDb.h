@@ -25,7 +25,7 @@ public:
     ~RecordDb();
     static std::unique_ptr<RecordDb> openSqlite(const QString &file, QString *error);
     static std::unique_ptr<RecordDb> openMariaDb(const Config &config, const QString &app, QString *error);
-    static QString mariaDbName(const QString &app);
+    static QString mariaDbName(const QString &prefix, const QString &app);
 
     Dialect dialect() const { return m_dialect; }
     QString name() const { return m_label; }

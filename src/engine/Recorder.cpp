@@ -167,8 +167,9 @@ void Recorder::writeSql(const Job &job, int seq, const QJsonObject &event)
     if (!m || !m->upsertJob(job, params, sha, &e) || (seq > 0 && !m->upsertEvent(job, seq, event, &e)))
         errors << e;
     if (!errors.isEmpty()) {
+        if (!m_behind.contains(key(job))) // once per job until it is caught up
+            qWarning().noquote() << "record behind for" << key(job) << ":" << errors.join(QStringLiteral("; "));
         m_behind.insert(key(job), job);
-        qWarning().noquote() << "record behind for" << key(job) << ":" << errors.join(QStringLiteral("; "));
     }
 }
 

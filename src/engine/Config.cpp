@@ -47,6 +47,9 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.clientsFile = s.value("access/clients_file").toString();
     c.nucleoRun = s.value("paths/nucleo_run").toString();
     c.pluginDir = s.value("paths/plugins").toString();
+    c.nucleoLaunch = s.value("paths/nucleo_launch").toString();
+    c.usersGroup = s.value("access/users_group").toString();
+    c.dbPrefix = s.value("mariadb/database_prefix", c.dbPrefix).toString();
     if (s.status() != QSettings::NoError) {
         if (error) *error = QStringLiteral("cannot read %1").arg(path);
         return false;
@@ -55,8 +58,8 @@ bool Config::load(const QString &path, Config *out, QString *error)
         if (error) *error = QStringLiteral("%1: [storage] root is not set (run nucleo --init)").arg(path);
         return false;
     }
-    if (c.logsDir.isEmpty() || c.nucleoRun.isEmpty() || c.pluginDir.isEmpty() || c.registrationDirs.isEmpty()) {
-        if (error) *error = QStringLiteral("%1: [logs] dir, [paths] nucleo_run, [paths] plugins and [apps] registration_dirs are required").arg(path);
+    if (c.logsDir.isEmpty() || c.nucleoRun.isEmpty() || c.pluginDir.isEmpty() || c.nucleoLaunch.isEmpty() || c.registrationDirs.isEmpty()) {
+        if (error) *error = QStringLiteral("%1: [logs] dir, [paths] nucleo_run, [paths] nucleo_launch, [paths] plugins and [apps] registration_dirs are required").arg(path);
         return false;
     }
     *out = c;
