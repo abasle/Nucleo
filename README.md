@@ -5,9 +5,12 @@ One C++ engine core shared by the NUSBF Qt applications **guida-MX**, **CrystalE
 - `nucleo` — the service: web API (`/api/v1`), projects, job queue and states, local and SLURM execution, the three records (job.json, SQLite per project, MariaDB per app), check-and-repair.
 - `nucleo-tools` — the library every app's tools program is built on (task base class, logging, job folder format).
 - `nucleo-run` — wrapper that time-stamps a job's terminal output and writes its exit code.
-- `nucleo-gui` — the Qt library every app's window is built on (not written yet).
+- `nucleo-launch` — run by the service through sudo to start every job process as the asking user.
+- `nucleo-gui` — the Qt library every app's window is built on (project list, job cards, expanded job, parameter form, theme).
 
-Design: [`docs/design.md`](docs/design.md) (approved 27/11/2026). Status: version 0.1.0, step 2 (§17 of the design).
+Design: [`docs/design.md`](docs/design.md) (approved 27/11/2026). Status: version 0.1.0 (§17 of the design). Demo window: `build/examples/demo/demo-window --server http://localhost:8741`.
+
+![Demo window](docs/images/demo-window-terminal.png)
 
 ## Build
 

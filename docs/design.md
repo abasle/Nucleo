@@ -641,17 +641,26 @@ Other points found while writing this design, decided the same way:
 - **Q12.** `follow_up` in the task JSON, so a job such as CREMP's report after a copy is created by the service even with no window open — **decided: yes**, created as `draft` unless the task JSON says `submit: true`.
 - **Q13.** App facility settings (microscopes, facility name) as one `config` file per app on the server, read by the tools program, instead of parameters injected by the window — **decided: yes**.
 
-## 17. Implementation status (version 0.1.0, step 2)
+## 17. Implementation status (version 0.1.0)
 
-Built and tested on nusbf (27/11/2026), Qt 6.11.1, SLURM 25.11.6. Tests: `ctest` in `build/` (`tst_core`, `tst_engine`: quick request, refused other user, local job with every job file, failing job and its child, pause/resume/cancel, rerun with `attempts/` and `stale`, one real SLURM job, check-and-repair). The test app is `examples/demo` (`demo-tools`: task `count`, quick request `hello`).
+Built and tested on nusbf (27–28/11/2026), Qt 6.11.1, SLURM 25.11.6. Tests: `ctest` in `build/`:
+- `tst_core`: states and transitions, job.json round trip, names, task JSON validation;
+- `tst_engine`: quick request; launcher refusals; another user refused; local job with every job file and SQLite = job.json; follow_up; `describe --check-software`; failing job and its child; pause/resume/cancel; rerun with `attempts/` and `stale`; one real SLURM job; check-and-repair;
+- `tst_gui`: parameter form (types, range before default, visible_if, job_picker filters, preferences, no substitute for a value no longer offered, unknown type reported).
 
-Built: `nucleo-core`, `nucleo-tools`, `nucleo-run`, the service `nucleo` (web API §11, scheduler, local and SLURM runners, recovery by re-attaching to running local processes, Recorder, check-and-repair as `nucleo check` and `POST /admin/check`, project lock), `nucleo --local`.
+The test app is `examples/demo`: `demo-tools` (tasks `count` and `summary`, quick request `hello`) and `demo-window` (nucleo-gui). Screenshots taken offscreen against the dev service: `docs/images/demo-window-terminal.png`, `docs/images/demo-window-events.png`.
+
+Built:
+- `nucleo-core`, `nucleo-tools`, `nucleo-run`;
+- `nucleo-launch` (§16 Q1): every job process, validation, quick request, sbatch, scancel, signal and job folder is started through it; directly for the service's own user, through `sudo -n -u <user>` for members of `[access] users_group`. It builds commands, environment and the sbatch script itself from root-owned configuration and registration files, and checks every path against `<storage root>/<user>/`;
+- the service `nucleo`: web API (§11), scheduler, local and SLURM runners, recovery (re-attaches to running local processes), Recorder, check-and-repair (`nucleo check`, `POST /admin/check`), project lock, `follow_up`, service logs kept 90 days (requests 365 days), `nucleo --local`;
+- `nucleo-gui`: `NucleoClient` (MUNGE credential per request), `Theme`, `ParameterForm`, `JobCard`, `JobView` (actions by state, parameters, log tails, events, outputs), `ProjectList`, `JobBoard`, `NewJobDialog`.
 
 Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucleo builds the driver from Qt's sources against `libmariadb` (`cmake/MariaDbDriver.cmake`) into its own plugin folder (`[paths] plugins`); the shared Qt installation is not changed.
 
-Not built yet:
-- `nucleo-gui` (step 3, with CrystalEye).
-- `nucleo-launch` (§16 Q1): the group and the service account exist (28/11/2026); the launcher and its sudoers rule are not installed, so the service serves only its own Unix user and refuses others (`forbidden`).
-- The MariaDB record has not run yet: the account exists since 28/11/2026, but its secret is readable only by the `nucleo` account and the service has not been installed to run as `nucleo`. Until it is, every write to MariaDB is reported in `nucleo.log` and the job is listed as behind (retried every 30 s and by check-and-repair).
-- `follow_up` (§16 Q12), app tables (§16 Q2), `software` checks (§7.1), deletion of old daily log files, TLS.
-- Not exercised by a test yet: `Bearer` service tokens, `nucleo --local`, `module load` lines in scripts.
+Not done yet:
+- MariaDB record: not yet run. Production uses `'nucleo'@'localhost'` (secret readable by the `nucleo` account only); development and tests use `[mariadb] database_prefix=nucleodev_` with a `unix_socket` login for `namlb`, requested from `master` on 28/11/2026. Until a login works, writes to MariaDB are logged once per job and retried.
+- Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.
+- Other users through sudo: not testable before the sudoers rule exists.
+- App tables (§16 Q2), TLS, re-querying `options_from` when another parameter changes.
+- Not exercised by a test: `Bearer` service tokens, `nucleo --local`, `module load` lines, `options_from` against a live quick request.

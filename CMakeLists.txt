@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Network Sql HttpServer Test)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Network Sql HttpServer Widgets Test)
 
 # Paths baked into the build for development; overridden by nucleo.conf when installed.
 set(NUCLEO_API_VERSION 1)
@@ -20,6 +20,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/tools)
 add_subdirectory(src/run)
 add_subdirectory(src/engine)
+add_subdirectory(src/gui)
 add_subdirectory(src/launch)
 add_subdirectory(src/service)
 add_subdirectory(examples/demo)

@@ -17,3 +17,7 @@ file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/apps/demo.json CONTENT "{
   \"environment\": {\"modules\": [], \"vars\": {\"OMP_NUM_THREADS\": \"\${cpus}\"}}
 }
 ")
+
+# Demo window on nucleo-gui. --screenshot <png> grabs the window (used to check the GUI offscreen).
+add_executable(demo-window demo-window.cpp)
+target_link_libraries(demo-window PRIVATE nucleo-gui)

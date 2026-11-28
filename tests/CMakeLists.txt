@@ -13,3 +13,8 @@ target_compile_definitions(tst_engine PRIVATE
     DEMO_APPS_DIR="${CMAKE_BINARY_DIR}/apps"
     TEST_STORAGE_PARENT="${CMAKE_BINARY_DIR}")
 add_test(NAME engine COMMAND tst_engine)
+
+add_executable(tst_gui tst_gui.cpp)
+target_link_libraries(tst_gui PRIVATE nucleo-gui Qt6::Test)
+add_test(NAME gui COMMAND tst_gui)
+set_tests_properties(gui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
