@@ -81,15 +81,22 @@ manager.post(req, body);
 | Path | Body | Answer |
 |---|---|---|
 | `/hello` | `{"agent": "<agent id>", "version": "<program version>", "commands": [{"name", "description", "args": [{"name", "type", "range"}]}]}` | 200, the instrument status |
-| `/poll` | `{"agent": "<agent id>", "wait": 25}` | 200 `{"commands": [{"id", "command", "args", "deadline", "attempt", "by", "on_behalf_of"}]}`, held up to `wait` s (max 25) when nothing is queued; then `{"commands": []}` |
+| `/poll` | `{"agent": "<agent id>", "wait": 25}` | 200 `{"commands": [{"id", "command", "args", "deadline", "attempt", "by", "on_behalf_of", "lease_id"}], "lease": {"remote", "local"}}`, held up to `wait` s (max 25) when nothing is queued and answered at once when the lease changes; then `{"commands": [], "lease": ...}` |
 | `/ack` | `{"ids": ["c-000042"]}` | 200 `{"unknown": [...]}` |
 | `/reply` | `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": "c-000042", "ok": false, "error": "text"}` | 200 `{}`; `{"duplicate": true}` (already recorded); `{"late": true}` (the command had timed out or been cancelled: recorded, status unchanged) |
 | `/events` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "command_id": "<id or empty>", "data": {...}}]}` | 200 `{"added": n, "duplicates": m, "rejected": [{"id", "reason"}]}` |
 | `/state` | `{"time": "<ISO 8601 UTC>", "state": {...full snapshot...}}` | 200 `{}`; `{"unchanged": true}` when identical to the previous snapshot (not stored again) |
 | `/log` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "data": {"session": "<run uuid>", ...}}]}` | 200 `{"added": n, "duplicates": m, "rejected": [{"id", "reason"}]}` |
 | `/goodbye` | `{"session": "<run uuid>"}` (optional field) | 200 `{}` |
+| `/lease` | `{"local": true, "by": "<local operator>"}` or `{"local": false}` | 200 `{"lease": {"remote", "local"}}` |
 
-- `hello`: at start and whenever the command list changes. The list is shown to the GUI and **enforced**: once one is published, Nucleo refuses (422) any command not in it. Publish only the commands that may be sent remotely; an empty list means "no list". Read-only use is a list with only read commands (e.g. `get_state`).
+- `hello`: at start and whenever the command list changes. The list is shown to the GUI and **enforced**: once one is published, Nucleo refuses (422) any command not in it. Publish only the commands that may be sent remotely; an empty list means "no list".
+  - Each command has `"control": false` when it only reads (e.g. `get_state`). Every other command is a **control command**: Nucleo accepts it only from the holder of the remote control lease (`docs/instruments.md` §4.1).
+  - For read-only use, publish read commands only.
+- `lease`: report whether the local operator has taken control. While taken:
+  - Nucleo revokes the remote lease and refuses new leases and control commands;
+  - the agent must also refuse any remote control command that still reaches it (`ok: false, "local operator has control"`).
+  Send it again after every `hello`: a new agent run starts without local control.
 - `poll` is the heartbeat. The agent is **online** while a poll is held or its last request is less than 30 s old. Poll again **at once** after each answer, with one poll in flight at a time. Set the HTTP client's transfer timeout above 30 s.
 - `goodbye`: send it on close, best effort, with a short timeout, after the last `/log` batch (`session_end`). Nucleo shows the agent offline at once instead of after 30 s, and answers a held poll empty. The next request from the agent brings it online again.
 - `args`, `result`, `data` and `state` are free JSON objects; Nucleo relays them as they are.
@@ -132,11 +139,13 @@ Duplicates and rejections, for `/events` and `/log`:
 5. **Offline queue**: when Nucleo is unreachable, keep replies, events, state and log lines in order and send them when it is back, with their original ids.
 6. **Busy or refused** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`, `"value out of range"`, `"unknown argument"`).
 7. **Who asked**: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user). The agent may show and log them.
-8. **Validate everything yourself.** Refuse unknown commands, missing or extra arguments, wrong types, and out-of-range or unsafe values with `ok: false`, and never execute them. Nobody upstream does this: the GUI shows `args[].range` only as help text, and Nucleo checks only that the command name is in the published list. Any user with access to the GUI page can send commands, and there is no control lock.
+8. **Local operator first.** The local operator always may command, with no lease. Remote control commands run only while a remote lease is held and the local operator has not taken control.
+9. **Validate everything yourself.** Refuse unknown commands, missing or extra arguments, wrong types, and out-of-range or unsafe values with `ok: false`, and never execute them. Nobody upstream does this: the GUI shows `args[].range` only as help text, and Nucleo checks only that the command name is in the published list. Read commands can come from any user with access to the GUI page; control commands from the holder of the lease.
 
 ## 8. Testing
 
 - Status as Nucleo sees it (from nusbf, MUNGE): `GET /api/v1/instruments/<name>`, with fields `online`, `agent`, `last_seen` and `log`.
 - A first test: `hello`, then `poll` with `wait: 0` → `{"commands": []}`; then a harmless read-only command sent from the GUI.
 - Nucleo logs every message to and from the agent in `<storage root>/.nucleo/instruments/<name>/messages-ddMMyyyy.jsonl` on nusbf, so both sides can be compared when something does not match.
+- The C++ library `nucleo-agent` implements all of this (`docs/instrument-apps.md`). The template instrument in `templates/instrument` shows how to use it.
 - Reference signer and checks against a running Nucleo: `tests/instruments_smoke.py <url> <name>.key` and `tests/instrument_log_test.py <url> <name>.key store` (the instrument name is taken from the key file's name).

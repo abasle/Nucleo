@@ -675,6 +675,8 @@ Instrument log and sessions (28/11/2026): `POST /agent/log` stores the agent's l
 
 Generic instruments (28/11/2026): an instrument is a registration file and a key in `[instruments] dir`, with no code (`docs/instruments.md` §1). The agent API for any instrument program is `docs/instrument-agent.md` (written for Scouteum and TemControl). Added at TemControl's request: `/agent/goodbye`, the server clock in every agent `401`, and agent batches up to 4 MiB with a per-line limit (oversized lines `rejected`). `[logs] dir` and `instruments.json`'s `data_dir` were removed: both follow the storage root. Tested with two real agent slots (`temcontrol`, `scouteum`): `instruments_smoke.py` 40/40 each, `instrument_log_test.py` 22/22 + 3/3 after a restart each.
 
+Instrument programs, step 1 of the five-program plan (28/11/2026): the libraries `nucleo-agent` and `nucleo-app` (Qt ≥ 6.8, C++17, Linux and Windows/MSVC, no dependency on the rest of Nucleo), the template instrument `templates/instrument` (`<app>_devices`, `<app>_core`, `<app>d`, `<app>ctl`, `<app>`), and the remote control lease with the local operator first (`docs/instruments.md` §4.1). Design and tests: `docs/instrument-apps.md`.
+
 Instrument records (28/11/2026, user's decision): runs and commands of every instrument in the three records: files (`commands/<id>.json`, session folders), the instrument's SQLite file, and MariaDB `<prefix>instruments`. Log lines are in the files and SQLite only. Check-and-repair covers them (`docs/instruments.md` §7.1); `tests/instrument_records_test.py` 18/18.
 
 Not done yet:

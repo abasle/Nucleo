@@ -1,0 +1,5 @@
+add_executable(tst_chiller tst_chiller.cpp)
+target_link_libraries(tst_chiller PRIVATE chiller_core Nucleo::App Qt6::Test)
+add_dependencies(tst_chiller chillerd chillerctl)
+target_compile_definitions(tst_chiller PRIVATE CHILLERD="$<TARGET_FILE:chillerd>" CHILLERCTL="$<TARGET_FILE:chillerctl>")
+add_test(NAME chiller COMMAND tst_chiller)

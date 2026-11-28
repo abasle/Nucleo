@@ -1,0 +1,13 @@
+{
+  "data_dir": "C:/ProgramData/Chiller",
+  "device": {"type": "simulated", "poll_ms": 1000, "timeout_ms": 2000, "ambient_c": 21, "rate_c_per_s": 0.5},
+  "nucleo": {
+    "nucleo_url": "http://192.168.1.1:8740",
+    "instrument": "chiller",
+    "agent_id": "chiller-pc",
+    "key_file": "nucleo.key",
+    "link_at_start": false,
+    "log_exclude": ["local_request"]
+  },
+  "log": {"dir": "logs"}
+}

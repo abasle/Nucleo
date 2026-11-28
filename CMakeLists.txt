@@ -21,26 +21,51 @@ else()
     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 endif()
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Network Sql HttpServer Widgets Test)
+# The instrument libraries (nucleo-agent, nucleo-app) and the instrument template need only Qt >= 6.8
+# and C++17, and build on Linux and on Windows/MSVC (the instrument PCs use Qt 6.8.3). The service, the
+# job libraries and their tests need Linux and Qt 6.11 (Qt HTTP Server, the MariaDB driver).
+if(WIN32)
+    set(_nucleo_service_default OFF)
+else()
+    set(_nucleo_service_default ON)
+endif()
+option(NUCLEO_BUILD_SERVICE "Build the Nucleo service and the job libraries (Linux, Qt 6.11)" ${_nucleo_service_default})
+option(NUCLEO_BUILD_TEMPLATE "Build the instrument template (templates/instrument)" ON)
+
+if(NUCLEO_BUILD_SERVICE)
+    set(NUCLEO_QT_MIN 6.11)
+    find_package(Qt6 6.11 REQUIRED COMPONENTS Core Network Sql HttpServer Widgets Test)
+else()
+    set(NUCLEO_QT_MIN 6.8)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Widgets Test)
+endif()
 
 # Paths baked into the build for development; overridden by nucleo.conf when installed.
 set(NUCLEO_API_VERSION 1)
 
-include(cmake/MariaDbDriver.cmake)
-
-add_subdirectory(src/core)
-add_subdirectory(src/tools)
-add_subdirectory(src/run)
-add_subdirectory(src/engine)
-add_subdirectory(src/gui)
-add_subdirectory(src/launch)
-add_subdirectory(src/service)
-add_subdirectory(examples/demo)
-
 enable_testing()
-add_subdirectory(tests)
+add_subdirectory(src/agent)
+add_subdirectory(src/app)
+add_subdirectory(tests/instrument-libs)
 
-if(NUCLEO_BUNDLE_QT)
+if(NUCLEO_BUILD_SERVICE)
+    include(cmake/MariaDbDriver.cmake)
+    add_subdirectory(src/core)
+    add_subdirectory(src/tools)
+    add_subdirectory(src/run)
+    add_subdirectory(src/engine)
+    add_subdirectory(src/gui)
+    add_subdirectory(src/launch)
+    add_subdirectory(src/service)
+    add_subdirectory(examples/demo)
+    add_subdirectory(tests)
+endif()
+
+if(NUCLEO_BUILD_TEMPLATE)
+    add_subdirectory(templates/instrument)
+endif()
+
+if(NUCLEO_BUILD_SERVICE AND NUCLEO_BUNDLE_QT)
     get_target_property(_qt_core_lib Qt6::Core IMPORTED_LOCATION_RELEASE)
     if(NOT _qt_core_lib)
         get_target_property(_qt_core_lib Qt6::Core IMPORTED_LOCATION_RELWITHDEBINFO)
