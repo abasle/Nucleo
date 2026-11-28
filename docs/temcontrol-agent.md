@@ -1,0 +1,103 @@
+# TemControl agent — what TemControl implements to talk to Nucleo (28/11/2026)
+
+For the TemControl session (Qt 6.8.3 C++, Tundra PC 192.168.1.211). Source of truth: `docs/instruments.md` (API version 1). The cryoEM web GUI sends commands to Nucleo; Nucleo queues them; TemControl, as the **agent** of instrument `temcontrol`, fetches them, runs them on the microscope and sends back acknowledgements, replies, events and state. TemControl only makes **outbound** HTTP requests to Nucleo; nothing connects to the PC.
+
+## 1. Connection
+
+- Base URL: `http://192.168.1.1:8740` (nusbf). Instrument name: `temcontrol`.
+- All agent requests: `POST`, JSON body (UTF-8), header `Content-Type: application/json`, plus the signature header (§2).
+- Nucleo accepts agent requests only from 192.168.1.0/24.
+- Body at most 256 KiB (`413 too_large` above). Images and large data do not go through this channel.
+
+## 2. Signature (decided by the user, 28/11/2026)
+
+```
+Authorization: Nucleo-HMAC instrument=temcontrol, ts=<unix seconds>, nonce=<uuid>, sig=<base64>
+sig = Base64( HMAC-SHA256( key, METHOD + "\n" + PATH + "\n" + ts + "\n" + nonce + "\n" + hex(SHA-256(body)) ) )
+```
+
+- `key`: the bytes obtained by base64-decoding the content of the key file (one line of base64 text). Key file on the PC: **`C:\ProgramData\TemControl\nucleo\temcontrol.key`**, readable only by the account TemControl runs as (the facility arranges the copy; the key is never sent by message, never logged, never shown).
+- `METHOD`: `POST`. `PATH`: the URL path exactly as sent, without host and query, e.g. `/api/v1/instruments/temcontrol/agent/poll`.
+- `hex(SHA-256(body))`: lower-case hex of the **exact bytes** sent as the body. Serialize the JSON once to a `QByteArray`, hash those bytes, send those same bytes.
+- `ts`: current Unix time in seconds, decimal. Must be within **±120 s** of nusbf's clock: keep the PC's clock synchronised (Windows Time).
+- `nonce`: a new value for **every** request (a UUID); Nucleo refuses a nonce seen in the last 10 minutes.
+- `sig`: standard base64 with padding.
+- Refused requests: `401 {"error":{"code":"forbidden","message":"bad signature" | "ts missing or more than 120 s from the server clock" | "nonce missing or already used" | ...}}`; `403` for an address outside 192.168.1.0/24.
+
+Test vector (the Nucleo service accepts signatures made this way):
+
+```
+key (base64)  AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=   (bytes 0x00..0x1f)
+method        POST
+path          /api/v1/instruments/temcontrol/agent/poll
+ts            1795870000
+nonce         00000000-0000-4000-8000-000000000000
+body          {"agent":"temcontrol-pc","wait":25}
+SHA-256(body) db6205faf9d2332a5356f36aed1b193751e795f2661f51c77156336379952381
+sig           LLyh1x54HfbZdboGWlFvzg9p960s+rKDbus6he5oYjY=
+```
+
+Qt sketch:
+
+```cpp
+QByteArray body = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+QByteArray ts = QByteArray::number(QDateTime::currentSecsSinceEpoch());
+QByteArray nonce = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+QByteArray canonical = "POST\n" + path + "\n" + ts + "\n" + nonce + "\n"
+                     + QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex();
+QByteArray sig = QMessageAuthenticationCode::hash(canonical, key, QCryptographicHash::Sha256).toBase64();
+req.setRawHeader("Authorization", "Nucleo-HMAC instrument=temcontrol, ts=" + ts + ", nonce=" + nonce + ", sig=" + sig);
+req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+manager.post(req, body);
+```
+
+## 3. Endpoints (all `POST`, base `/api/v1/instruments/temcontrol/agent`)
+
+| Path | Body | Answer |
+|---|---|---|
+| `/hello` | `{"agent": "tundra-temcontrol", "version": "<TemControl version>", "commands": [{"name", "description", "args": [{"name", "type", "range"}]}]}` | 200, the instrument status |
+| `/poll` | `{"agent": "tundra-temcontrol", "wait": 25}` | 200 `{"commands": [{"id", "command", "args", "deadline", "attempt", "by", "on_behalf_of"}]}` — held up to `wait` s (max 25) when nothing is queued; then `{"commands": []}` |
+| `/ack` | `{"ids": ["c-000042"]}` | 200 `{"unknown": [...]}` |
+| `/reply` | `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": "c-000042", "ok": false, "error": "text"}` | 200 `{}`; `{"duplicate": true}` (already recorded); `{"late": true}` (the command had timed out or been cancelled: recorded, status unchanged) |
+| `/events` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "command_id": "<id or empty>", "data": {...}}]}` | 200 `{"added": n, "duplicates": m}` |
+| `/state` | `{"time": "<ISO 8601 UTC>", "state": {...full snapshot...}}` | 200 `{}` |
+
+- `hello`: at start and whenever the command list changes. The list is shown to the GUI and **enforced**: once published, Nucleo refuses (422) any command not in it.
+- `poll` is the heartbeat: the agent is "online" while a poll is held or the last request is less than 30 s old. Poll again **at once** after each answer (one poll in flight at a time). Set the HTTP client's transfer timeout above 30 s.
+- `args` / `result` / `data` / `state` are free JSON objects (Nucleo relays them as they are).
+
+## 4. Rules the agent must follow
+
+1. **Acknowledge at once**: `ack` a command as soon as it is accepted for execution. A delivered command not acknowledged within 10 s is put back in the queue and **delivered again with the same id** (`attempt` + 1).
+2. **Never run a command id twice**: keep the ids already received (at least until their `deadline`, also across a TemControl restart) and ignore a command whose id was seen; still `ack` it.
+3. **Respect `deadline`** (ISO 8601 UTC): if it has passed before starting, reply `ok: false, error: "deadline passed"` and do not execute.
+4. **One reply per command**, with its `id`. Long actions send `events` with `command_id` meanwhile (e.g. `kind: "progress"` with `fraction`).
+5. **Offline queue**: when Nucleo is unreachable, keep replies, events and state in order and send them when it is back, with their original ids (duplicates are dropped by Nucleo, so resending is safe).
+6. **Event ids**: every event has a unique `id` (UUID); a resent event keeps its id.
+7. **State**: send a full snapshot at start, after every change, and every ~10 s while idle.
+8. **Busy / refusal** is a reply: `ok: false` with a clear `error` (e.g. `"busy: stage move in progress"`).
+9. Who asked: each command carries `by` (the Unix user of the web backend) and `on_behalf_of` (the signed-in MFF user); TemControl may show and log them.
+
+## 5. Commands the cryoEM GUI sends today
+
+The cryoEM module was built and tested against Nucleo's simulated TemControl with this list (provisional; the names and arguments TemControl publishes in `hello` are what Nucleo enforces, so any difference must be agreed with the cryoEM session before TemControl goes live):
+
+| command | args | reply `result` |
+|---|---|---|
+| `get_state` | — | the full state |
+| `set_magnification` | `value` (integer) | `{"magnification": n}` |
+| `set_defocus` | `um` (real) | `{"defocus_um": x}` |
+| `set_spot_size` | `value` (integer) | `{"spot_size": n}` |
+| `move_stage` | any of `x_um`, `y_um`, `z_um`, `alpha_deg` (real) | `{"stage": {"x_um", "y_um", "z_um", "alpha_deg"}}`; `progress` events with `fraction` and `stage` meanwhile |
+| `column_valves` | `open` (bool) | `{"column_valves_open": b}` |
+| `beam_blank` | `blanked` (bool) | `{"beam_blanked": b}` |
+| `acquire_image` | `exposure_s` (real) | `{"image_id": "...", "exposure_s": x}`; `exposure` events meanwhile |
+| `abort` | — | `{"aborted": "<command id or null>"}`; the aborted command replies `ok: false, error: "aborted"` |
+
+State fields the GUI reads: `magnification`, `defocus_um`, `spot_size`, `stage {x_um, y_um, z_um, alpha_deg}`, `column_valves_open`, `beam_blanked`, `vacuum_pa`, `busy`.
+
+## 6. Testing
+
+- Status as Nucleo sees it (from nusbf, for the facility): `GET /api/v1/instruments/temcontrol` (MUNGE), field `online`, `agent`, `last_seen`.
+- A first test: `hello`, then `poll` with `wait: 0` → `{"commands": []}`; then the cryoEM GUI sends `get_state`.
+- Nucleo logs every message to and from the agent (`messages-ddMMyyyy.jsonl` on nusbf), so both sides can be compared when something does not match.
