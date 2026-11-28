@@ -14,6 +14,7 @@
 namespace nucleo {
 
 class SimulatedTem;
+class InstrumentLog;
 
 // Instrument channel (docs/instruments.md): controllers send commands; an agent (TemControl, or the
 // built-in simulator) takes them; replies, events, state and command changes form one ordered
@@ -84,6 +85,14 @@ public:
     InstrumentResult reply(const QJsonObject &body, const QString &address);
     InstrumentResult events(const QJsonArray &events, const QString &address);
     InstrumentResult postState(const QJsonObject &body, const QString &address);
+    // Log lines and run sessions (docs/instruments.md §6.1): stored per session, not in the live stream.
+    InstrumentResult log(const QJsonArray &events, const QString &address);
+
+    // Controllers: stored log and sessions
+    QJsonObject logSessions(int limit, const QString &before) const;
+    InstrumentResult logSession(const QString &session) const;
+    InstrumentResult logSessionFile(const QString &session) const;
+    QJsonObject logEntries(const QString &session, const QString &kind, qint64 after, int limit) const;
 
     // Simulator only
     InstrumentResult setSimulatorOnline(bool online, const QString &by);
@@ -136,6 +145,7 @@ private:
     struct AgentWait { QString agentId; QString address; JsonDone done; QTimer *timer = nullptr; };
     QList<std::shared_ptr<AgentWait>> m_agentWaits;
 
+    std::unique_ptr<InstrumentLog> m_log;
     std::unique_ptr<SimulatedTem> m_sim;
     friend class SimulatedTem;
 };

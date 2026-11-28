@@ -121,8 +121,15 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 ```
 
 - `type`: `command` (a status change of a command, with `data.status`), `reply` (the agent's answer: `data.ok`, `data.result` or `data.error`, maybe `data.late`), `event` (anything the agent reports: `data.kind` and fields; `command_id` when it belongs to a command), `state` (full state snapshot), `agent` (connection changes: `data.online`, `data.agent`).
-- History: the last 10 000 entries per instrument, and at most 64 MiB of them, are served (older ones stay in the daily log files on the server). With large state snapshots the 64 MiB limit comes first (e.g. about 330 snapshots of 200 KiB). If `after` is older than `oldest_seq - 1`, the answer has `"gap": true` and starts at `oldest_seq`: the client should re-read `/state` and the open commands.
+- History (live stream only; the agent's log lines are stored separately, §5.1): the last 10 000 entries per instrument, and at most 64 MiB of them, are served (older ones stay in the daily log files on the server). With large state snapshots the 64 MiB limit comes first (e.g. about 330 snapshots of 200 KiB). If `after` is older than `oldest_seq - 1`, the answer has `"gap": true` and starts at `oldest_seq`: the client should re-read `/state` and the open commands.
 - Restart detection: compare `epoch`. A different `epoch` means the stream was reset: start again from `after=0`. `boot_id` only tells that Nucleo restarted (the stream continues).
+
+### 5.1 Stored log and run sessions (controllers)
+
+- `GET /instruments/{name}/sessions?limit=<≤1000, default 100>&before=<ISO time>` → `{"sessions": [<session>], "total": n}`, newest first. `<session>`: `{session, first_time, last_time, started, ended, unclean, events, has_session_file, session_file_bytes?, start_data?}` (`started`/`ended` null when no `session_start`/`session_end` line was received).
+- `GET /instruments/{name}/sessions/{session}` → one `<session>`.
+- `GET /instruments/{name}/sessions/{session}/file` → the session file sent with `session_end` (404 if none).
+- `GET /instruments/{name}/log?session=<id>&kind=<kind>&after=<seq>&limit=<≤5000, default 500>` → `{"entries": [{seq, id, session, time, received, kind, data}], "last_seq": n}`, oldest first. `seq` rises with each stored line (per instrument); page or follow with `after` = the last `seq` received.
 
 ## 6. Agent side (TemControl)
 
@@ -153,6 +160,22 @@ Endpoints (all `POST`, JSON body):
 - `/instruments/{name}/agent/reply` `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": ..., "ok": false, "error": "..."}`. Idempotent by `id`.
 - `/instruments/{name}/agent/events` `{"events": [{"id": "<uuid>", "time": "...", "kind": "...", "command_id": "...", "data": {...}}]}` — batched; duplicates (same `id`) are dropped, so an agent can resend its offline queue safely.
 - `/instruments/{name}/agent/state` `{"time": "...", "state": {...}}` — full snapshot. A snapshot identical to the previous one is answered `{"unchanged": true}`, logged as unchanged, and adds no stream entry.
+- `/instruments/{name}/agent/log` — the agent's log lines and run sessions (§6.1).
+
+### 6.1 Log lines and run sessions (28/11/2026)
+
+`POST /instruments/{name}/agent/log` `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "data": {"session": "<run uuid>", ...}}]}` → `{"added": n, "duplicates": m, "rejected": [{"id", "reason"}]}`.
+
+- Every line is **stored**, not put in the live stream: one folder per run, `<data_dir>/<name>/log/sessions/<session>/events.jsonl` (each line as received, with Nucleo's `seq` and `received` time), indexed in `<data_dir>/<name>/log/log.sqlite` (rebuilt from the folders if missing). No count, size or age limit.
+- `data.session` (letters, digits, `-`, `_`, at most 64) names the run; lines without a valid one go to `no-session`.
+- `id` (1–128 characters) is stored once: a resent id is counted in `duplicates` and not stored again, **also after a restart of Nucleo or of the agent** (the index keeps every id). `kind` 1–64 characters. Lines without an id or kind are `rejected`; the rest of the batch is stored.
+- Run sessions, by `kind`:
+  - `session_start`: the run started (its `data` is kept as `start_data`);
+  - `session_end`: the run closed; `data` is the whole session file, stored as `session_end.json` in the run's folder (the line itself points to it);
+  - `previous_session_unclean`: `data.previous_session` names an earlier run that ended without closing; that run is marked `unclean`.
+  These three also put a small notice in the live stream (`type: event`, `data: {kind, session, log_seq}`), so a GUI sees runs start and end.
+- Body ≤ 256 KiB (§9); batches of a few hundred lines. Tested: 30 000 lines in batches of 300 stored in 5.2 s on nusbf.
+- `/agent/events` stays for live events that a GUI follows (e.g. a command's progress); they go to the stream.
 
 Nothing is lost while either side is offline: Nucleo keeps queued commands (to their deadline) on disk; the agent keeps its replies and events and resends them with their ids when Nucleo is reachable again.
 
@@ -178,6 +201,8 @@ Runs inside Nucleo, through the same command path as a real agent (queue, delive
 | `fail` | `message` | always fails (to test errors) |
 
 State: `magnification`, `defocus_um`, `spot_size`, `stage {x_um, y_um, z_um, alpha_deg}`, `column_valves_open`, `beam_blanked`, `vacuum_pa`, `busy`. A `state` entry is added on every change and every 10 s (vacuum drifts).
+
+Log and sessions (§5.1, §6.1): the simulator logs a `session_start` when it starts and one `sim_command` line per command it runs (`data: {session, command, args, command_id}`); going offline sends a `session_end` with a small session file (`started`, `ended`, `state`, `window`) and coming back online starts a new run.
 
 Offline test: `POST /instruments/temcontrol-sim/simulator` `{"online": false}` (controllers only) makes the simulator stop polling; `{"online": true}` brings it back. Queued commands (`queue_if_offline: true`) are then delivered.
 

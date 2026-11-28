@@ -258,6 +258,11 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (r[3] == QLatin1String("reply")) { answer(inst->reply(body, addr)); return; }
         if (r[3] == QLatin1String("events")) { answer(inst->events(body.value("events").toArray(), addr)); return; }
         if (r[3] == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
+        if (r[3] == QLatin1String("log")) {
+            if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
+            answer(inst->log(body.value("events").toArray(), addr));
+            return;
+        }
         fail(404, "not_found", QStringLiteral("no such path"));
         return;
     }
@@ -325,6 +330,21 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
             inst->readStream(after, query.queryItemValue("wait").toInt(), query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500,
                              [reply](const QJsonObject &o) mutable { reply(200, o); });
+            return;
+        }
+        // Stored log and run sessions (docs/instruments.md §5.1)
+        if (r.size() == 3 && sub == QLatin1String("sessions") && GET) {
+            reply(200, inst->logSessions(query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 100, query.queryItemValue("before")));
+            return;
+        }
+        if (r.size() == 4 && sub == QLatin1String("sessions") && GET) { answer(inst->logSession(r[3])); return; }
+        if (r.size() == 5 && sub == QLatin1String("sessions") && r[4] == QLatin1String("file") && GET) { answer(inst->logSessionFile(r[3])); return; }
+        if (r.size() == 3 && sub == QLatin1String("log") && GET) {
+            bool ok = true;
+            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after").toLongLong(&ok) : 0;
+            if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
+            reply(200, inst->logEntries(query.queryItemValue("session"), query.queryItemValue("kind"), after,
+                                        query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500));
             return;
         }
         if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->setSimulatorOnline(body.value("online").toBool(), caller.user)); return; }

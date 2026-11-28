@@ -669,6 +669,8 @@ Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucl
 
 Instrument channel (28/11/2026): `docs/instruments.md` (API agreed with `mff-cryoem`), `InstrumentHub` and the simulated TemControl in the service; `tests/instruments_smoke.py` (31 checks, run against the dev service, also its AddressSanitizer build).
 
+Instrument log and sessions (28/11/2026): `POST /agent/log` stores the agent's log lines per run (files + SQLite index, ids stored once also across restarts), read back with `/sessions` and `/log` (`docs/instruments.md` §5.1, §6.1); `tests/instrument_log_test.py`.
+
 Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.
 - Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.

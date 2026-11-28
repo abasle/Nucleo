@@ -37,6 +37,7 @@ SimulatedTem::SimulatedTem(Instrument *instrument) : QObject(nullptr), m_inst(in
     };
     m_inst->hello({{"agent", "simulator"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"commands", commands}}, QStringLiteral("internal"));
     m_inst->postState({{"state", m_state}}, QStringLiteral("internal"));
+    startSession();
     connect(&m_poll, &QTimer::timeout, this, &SimulatedTem::pollOnce);
     m_poll.start(200);
     connect(&m_periodic, &QTimer::timeout, this, [this] {
@@ -64,6 +65,8 @@ SimulatedTem::SimulatedTem(Instrument *instrument) : QObject(nullptr), m_inst(in
 
 void SimulatedTem::setOnline(bool online)
 {
+    // Offline ends the simulated run (its session_end waits in the outbox); online starts a new one.
+    if (!online && m_online) endSession();
     m_online = online;
     if (online) {
         // Like a real agent: what was produced while disconnected is sent now, in order.
@@ -71,7 +74,30 @@ void SimulatedTem::setOnline(bool online)
         m_outbox.clear();
         for (const auto &f : pending) f();
         m_inst->postState({{"state", m_state}}, QStringLiteral("internal"));
+        startSession();
     }
+}
+
+void SimulatedTem::logLine(const QString &kind, QJsonObject data)
+{
+    data.insert("session", m_session);
+    const QJsonObject e{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"time", isoNow()}, {"kind", kind},
+                        {"command_id", QString()}, {"data", data}};
+    send([this, e] { m_inst->log(QJsonArray{e}, QStringLiteral("internal")); });
+}
+
+void SimulatedTem::startSession()
+{
+    m_session = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_sessionStarted = isoNow();
+    logLine(QStringLiteral("session_start"), {{"agent", "simulator"}, {"version", QStringLiteral(NUCLEO_VERSION)}});
+}
+
+void SimulatedTem::endSession()
+{
+    // The session file: what a run looked like when it closed (here the state and the times).
+    logLine(QStringLiteral("session_end"), {{"started", m_sessionStarted}, {"ended", isoNow()}, {"state", m_state},
+                                            {"window", QJsonObject{{"title", "TemControl (simulated)"}}}});
 }
 
 void SimulatedTem::pollOnce()
@@ -157,6 +183,7 @@ void SimulatedTem::execute(const QJsonObject &cmd)
         return *out >= lo && *out <= hi;
     };
     const bool busy = !m_actionId.isEmpty();
+    logLine(QStringLiteral("sim_command"), {{"command", name}, {"args", a}, {"command_id", id}});
     double v = 0;
     if (name == QLatin1String("get_state")) {
         replyOk(id, m_state);

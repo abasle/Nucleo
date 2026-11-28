@@ -26,6 +26,10 @@ private:
     void publishState();
     void finishAction(bool aborted);
     void send(std::function<void()> f); // now, or kept while offline and sent on reconnect
+    // Log line through the agent log path (docs/instruments.md §6.1), with this run's session id.
+    void logLine(const QString &kind, QJsonObject data);
+    void startSession();
+    void endSession();
 
     Instrument *m_inst;
     bool m_online = true;
@@ -38,6 +42,8 @@ private:
     qint64 m_actionStart = 0, m_actionMs = 0;
     int m_images = 0;
     QList<std::function<void()>> m_outbox;
+    QString m_session;
+    QString m_sessionStarted;
 };
 
 }

@@ -61,10 +61,16 @@ manager.post(req, body);
 | `/reply` | `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": "c-000042", "ok": false, "error": "text"}` | 200 `{}`; `{"duplicate": true}` (already recorded); `{"late": true}` (the command had timed out or been cancelled: recorded, status unchanged) |
 | `/events` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "command_id": "<id or empty>", "data": {...}}]}` | 200 `{"added": n, "duplicates": m}` |
 | `/state` | `{"time": "<ISO 8601 UTC>", "state": {...full snapshot...}}` | 200 `{}`; `{"unchanged": true}` when identical to the previous snapshot (not stored again) |
+| `/log` | `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "data": {"session": "<run uuid>", ...}}]}` | 200 `{"added": n, "duplicates": m, "rejected": [{"id", "reason"}]}` |
 
 - `hello`: at start and whenever the command list changes. The list is shown to the GUI and **enforced**: once published, Nucleo refuses (422) any command not in it.
 - `poll` is the heartbeat: the agent is "online" while a poll is held or the last request is less than 30 s old. Poll again **at once** after each answer (one poll in flight at a time). Set the HTTP client's transfer timeout above 30 s.
 - `args` / `result` / `data` / `state` are free JSON objects (Nucleo relays them as they are).
+- `/log` (added 28/11/2026): **log lines and run sessions go here, not to `/events`.** Nucleo stores them per run (one folder per `data.session`, no size or count limit) and they can be read back per instrument and per session; they do not enter the live stream. `/events` is only for live events a GUI follows, such as a command's progress.
+  - `data.session`: the run's uuid on every line (letters, digits, `-`, `_`, at most 64 characters).
+  - `kind: "session_start"` at start; `kind: "session_end"` with the whole session file as `data` (plus `session`); `kind: "previous_session_unclean"` with `data.previous_session` = the uuid of the run that did not close (Nucleo marks that run unclean).
+  - An `id` is stored once, even when it is resent after a restart of TemControl or of Nucleo (counted in `duplicates`). Lines without `id` or `kind` are returned in `rejected` and the rest of the batch is stored: drop the rejected ones, do not resend them.
+  - Batches up to 256 KiB per body (your 300 lines / 150 KiB is fine).
 
 ## 4. Rules the agent must follow
 

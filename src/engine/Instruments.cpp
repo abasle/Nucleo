@@ -1,5 +1,6 @@
 #include "Instruments.h"
 #include "SimulatedTem.h"
+#include "InstrumentLog.h"
 
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Time.h"
@@ -122,6 +123,14 @@ bool Instrument::load(QString *error)
             m_requestIds.insert(c.by + QLatin1Char('\n') + c.requestId, c.id);
         }
     }
+    // Event ids already in the stream count as seen (a resent event after a Nucleo restart is a duplicate).
+    for (const auto &e : std::as_const(m_ring)) {
+        const QString eid = e.value("data").toObject().value("event_id").toString();
+        if (!eid.isEmpty()) m_eventIds.insert(eid, nowMs());
+    }
+    m_log = std::make_unique<InstrumentLog>(m_dir + QStringLiteral("/log"));
+    if (!m_log->open(error))
+        return false;
     // Delivered but not acknowledged before the restart: deliver again.
     for (auto &c : m_commands)
         if (c.status == QLatin1String("delivered")) setStatus(c, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "nucleo restart"}});
@@ -252,6 +261,7 @@ QJsonObject Instrument::status() const
             {"last_seen", m_lastSeen.isEmpty() ? QJsonValue() : QJsonValue(m_lastSeen)},
             {"agent", QJsonObject{{"id", m_agentId}, {"version", m_agentVersion}, {"address", m_agentAddress}}},
             {"commands", m_agentCommands}, {"queued", queued}, {"in_progress", inProgress},
+            {"log", m_log ? m_log->stats() : QJsonObject()},
             {"epoch", m_epoch}, {"last_seq", m_nextSeq - 1},
             {"nucleo", QJsonObject{{"version", QStringLiteral(NUCLEO_VERSION)}, {"boot_id", m_bootId}, {"time", isoNow()}}}};
 }
@@ -536,6 +546,48 @@ InstrumentResult Instrument::events(const QJsonArray &events, const QString &add
         added++;
     }
     return {200, {}, {}, {{"added", added}, {"duplicates", duplicates}}};
+}
+
+InstrumentResult Instrument::log(const QJsonArray &events, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    QString e;
+    const InstrumentLog::Added r = m_log->add(events, &e);
+    // The lines are stored in the log; the message log records the batch (who, when, how many).
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("log"), {},
+               {{"events", int(events.size())}, {"added", r.added}, {"duplicates", r.duplicates}, {"rejected", r.rejected},
+                {"first_id", events.isEmpty() ? QJsonValue() : events.first().toObject().value("id")},
+                {"last_id", events.isEmpty() ? QJsonValue() : events.last().toObject().value("id")}, {"error", e}});
+    // Session starts and ends also appear in the live stream (small notices, not the session file).
+    for (const QJsonObject &n : r.sessionNotices)
+        append(QStringLiteral("event"), n, {}, QStringLiteral("agent"));
+    if (!e.isEmpty()) {
+        qCritical().noquote() << "instrument" << m_config.name << "log:" << e;
+        return {500, QStringLiteral("internal"), QStringLiteral("log not stored: %1").arg(e), {}};
+    }
+    return {200, {}, {}, {{"added", r.added}, {"duplicates", r.duplicates}, {"rejected", r.rejected}}};
+}
+
+QJsonObject Instrument::logSessions(int limit, const QString &before) const { return m_log->sessions(limit, before); }
+
+InstrumentResult Instrument::logSession(const QString &session) const
+{
+    QJsonObject o;
+    if (!m_log->session(session, &o)) return {404, QStringLiteral("not_found"), QStringLiteral("no session %1").arg(session), {}};
+    return {200, {}, {}, o};
+}
+
+InstrumentResult Instrument::logSessionFile(const QString &session) const
+{
+    QJsonObject o;
+    if (!m_log->sessionFile(session, &o)) return {404, QStringLiteral("not_found"), QStringLiteral("no session file for %1").arg(session), {}};
+    return {200, {}, {}, o};
+}
+
+QJsonObject Instrument::logEntries(const QString &session, const QString &kind, qint64 after, int limit) const
+{
+    return m_log->entries(session, kind, after, limit);
 }
 
 InstrumentResult Instrument::postState(const QJsonObject &body, const QString &address)
