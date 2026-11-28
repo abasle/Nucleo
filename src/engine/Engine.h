@@ -59,7 +59,9 @@ public:
     Result getProject(const QString &app, const QString &user, const QString &folder, Project *out);
     // patch: {name, archived}
     Result updateProject(const QString &app, const QString &user, const QString &folder, const QJsonObject &patch, Project *out);
-    QString storagePath(const QString &user, const QString &app) const { return m_layout.appDir(user, app); }
+    QString preferencesFile(const QString &user, const QString &app) const { return m_layout.preferencesFile(user, app); }
+    // <root>/<user>/.nucleo, created as the user (through nucleo-launch) when missing.
+    bool ensureUserDataDir(const QString &user, QString *error);
     QString jobPath(const Job &j) const { return dirOf(j); }
     bool reloadApps(QString *error);
     Result listJobs(const QString &app, const QString &user, const QString &folder, QList<Job> *out);
@@ -103,6 +105,8 @@ private:
         int processExit = -1;
     };
 
+    // Every project of a user (all apps), from the project.json files.
+    QList<Project> allProjects(const QString &user) const;
     Result loadProject(const QString &app, const QString &user, const QString &folder, Project *out);
     bool readJob(const QString &dir, Job *out, QString *error) const;
     Result findJob(const QString &app, const QString &user, const QString &folder, const QString &job, Job *out);

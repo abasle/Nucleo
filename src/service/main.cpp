@@ -102,8 +102,9 @@ int main(int argc, char **argv)
         s.setValue("paths/plugins", config.pluginDir);
         s.sync();
     }
-    // Nucleo's own MariaDB driver first; Qt's own QMYSQL driver needs a library this system lacks.
-    QCoreApplication::addLibraryPath(QDir(config.pluginDir).absolutePath());
+    // Plugins come only from Nucleo's own folder (its MariaDB and SQLite drivers): Qt's own QMYSQL driver
+    // needs a library this system lacks, and the Qt installation's folders are writable by others.
+    QCoreApplication::setLibraryPaths({QDir(config.pluginDir).absolutePath()});
 
     const QString cmd = a.size() > 1 && !a.at(1).startsWith(QLatin1String("--")) ? a.at(1)
                       : a.contains(QStringLiteral("--local")) ? QStringLiteral("serve") : QString();

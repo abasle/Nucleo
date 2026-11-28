@@ -15,7 +15,8 @@ ExternalProject_Add(nucleo-sqldriver-mariadb
     SOURCE_DIR ${_qt_src}
     BINARY_DIR ${CMAKE_BINARY_DIR}/sqldriver-build
     CMAKE_COMMAND ${_qt_prefix}/bin/qt-cmake
-    CMAKE_ARGS -G Ninja -DCMAKE_BUILD_TYPE=Release
+    # No RPATH: the plugin is loaded into a Nucleo program that has already loaded Qt.
+    CMAKE_ARGS -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON
         -DFEATURE_sql_mysql=ON -DFEATURE_sql_psql=OFF -DFEATURE_sql_odbc=OFF -DFEATURE_sql_oci=OFF
         -DFEATURE_sql_ibase=OFF -DFEATURE_sql_mimer=OFF -DFEATURE_sql_db2=OFF -DFEATURE_sql_sqlite=OFF
         -DMySQL_INCLUDE_DIR=${MARIADB_INCLUDE_DIR} -DMySQL_LIBRARY=${MARIADB_LIBRARY}

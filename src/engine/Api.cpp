@@ -392,10 +392,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         return;
     }
     if (section == QLatin1String("preferences") && r.size() == 3 && (GET || PUT)) {
-        const QString f = m_engine->storagePath(user, app) + QStringLiteral("/preferences.json");
+        const QString f = m_engine->preferencesFile(user, app);
         if (GET) { QJsonObject prefs; readJsonObject(f, &prefs, nullptr); reply(200, prefs); return; }
-        QDir().mkpath(m_engine->storagePath(user, app));
-        if (!writeJsonAtomic(f, body, &e)) { fail(500, "internal", e); return; }
+        if (!m_engine->ensureUserDataDir(user, &e) || !writeJsonAtomic(f, body, &e)) { fail(500, "internal", e); return; }
         reply(200, body);
         return;
     }

@@ -4,16 +4,20 @@
 
 namespace nucleo {
 
-// <storage root>/<user>/<app>/<project folder>/<job>/ (design §6.1)
+// <storage root>/<user>/<project folder>/<job>/ (design §6.1, the user's layout of 28/11/2026).
+// Nucleo's own data: <root>/.nucleo/ and <root>/<user>/.nucleo/ (a Unix user name cannot start
+// with a dot, so these never clash with a user's folder). The app of a project is in project.json.
 class StorageLayout {
 public:
     explicit StorageLayout(QString root = {});
     QString root() const { return m_root; }
-    QString userDir(const QString &user) const;
-    QString appDir(const QString &user, const QString &app) const;
-    QString projectsIndex(const QString &user, const QString &app) const; // projects.json
-    QString projectDir(const QString &user, const QString &app, const QString &folder) const;
-    QString jobDir(const QString &user, const QString &app, const QString &folder, const QString &job) const;
+    QString dataDir() const;                                    // <root>/.nucleo
+    QString userDir(const QString &user) const;                 // <root>/<user>
+    QString userDataDir(const QString &user) const;             // <root>/<user>/.nucleo
+    QString projectsIndex(const QString &user) const;           // <root>/<user>/.nucleo/projects.json
+    QString preferencesFile(const QString &user, const QString &app) const; // .../.nucleo/preferences-<app>.json
+    QString projectDir(const QString &user, const QString &folder) const;
+    QString jobDir(const QString &user, const QString &folder, const QString &job) const;
     // Path relative to the storage root (what the records store).
     QString relative(const QString &absolutePath) const;
 

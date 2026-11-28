@@ -35,7 +35,7 @@ Recorder::~Recorder() = default;
 
 RecordDb *Recorder::sqlite(const QString &user, const QString &app, const QString &folder, QString *error)
 {
-    const QString path = m_layout.projectDir(user, app, folder) + QStringLiteral("/project.sqlite");
+    const QString path = m_layout.projectDir(user, folder) + QStringLiteral("/project.sqlite");
     auto it = m_sqlite.find(path);
     if (it != m_sqlite.end())
         return it->get();
@@ -65,7 +65,7 @@ RecordDb *Recorder::mariadb(const QString &app, QString *error)
 
 bool Recorder::writeProject(const Project &p, QString *error)
 {
-    const QString dir = m_layout.projectDir(p.user, p.app, p.folder);
+    const QString dir = m_layout.projectDir(p.user, p.folder);
     const QString path = dir + QStringLiteral("/project.json");
     if (!QDir().mkpath(dir)) {
         if (error) *error = QStringLiteral("cannot create %1").arg(dir);
@@ -81,7 +81,7 @@ bool Recorder::writeProject(const Project &p, QString *error)
 
 bool Recorder::rebuildProject(const Project &p, QString *error)
 {
-    const QString sha = fileSha1(m_layout.projectDir(p.user, p.app, p.folder) + QStringLiteral("/project.json"));
+    const QString sha = fileSha1(m_layout.projectDir(p.user, p.folder) + QStringLiteral("/project.json"));
     QStringList errors;
     QString e;
     RecordDb *s = sqlite(p.user, p.app, p.folder, &e);

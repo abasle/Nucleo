@@ -26,7 +26,7 @@ bool Config::load(const QString &path, Config *out, QString *error)
     }
     QSettings s(path, QSettings::IniFormat);
     Config c;
-    c.sourceFile = path;
+    c.sourceFile = QFileInfo(path).absoluteFilePath(); // nucleo-launch runs from another folder
     c.storageRoot = s.value("storage/root").toString();
     c.httpListen = s.value("http/listen", c.httpListen).toString();
     c.httpPort = s.value("http/port", c.httpPort).toInt();

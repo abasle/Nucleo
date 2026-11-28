@@ -1,6 +1,9 @@
 add_executable(nucleo main.cpp)
 target_link_libraries(nucleo PRIVATE nucleo-engine)
 add_dependencies(nucleo nucleo-sqldriver-mariadb nucleo-launch nucleo-run)
+# The service loads plugins only from Nucleo's own plugin folder: the SQLite driver goes there too.
+add_custom_command(TARGET nucleo POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    $<TARGET_FILE:Qt6::QSQLiteDriverPlugin> ${NUCLEO_PLUGIN_DIR}/sqldrivers/$<TARGET_FILE_NAME:Qt6::QSQLiteDriverPlugin>)
 install(TARGETS nucleo)
 
 # Development configuration: build/nucleo-dev.conf (storage, logs and apps inside the build folder).

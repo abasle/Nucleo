@@ -39,16 +39,16 @@ QJsonObject Engine::check(const QString &appFilter, const QString &userFilter, c
         RecordDb *maria = m_recorder.mariadb(reg.app, &maErr);
         for (const QString &user : QDir(m_config.storageRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             if (!userFilter.isEmpty() && user != userFilter) continue;
-            const QString appDir = m_layout.appDir(user, reg.app);
-            if (!QDir(appDir).exists()) continue;
             QHash<QString, QString> mariaProjects;
             if (maria) maria->projectShas(user, &mariaProjects, &maErr);
-            QStringList folders = QDir(appDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            QStringList folders;
+            for (const Project &p : allProjects(user))
+                if (p.app == reg.app) folders << p.folder;
             for (auto it = mariaProjects.cbegin(); it != mariaProjects.cend(); ++it)
                 if (!folders.contains(it.key())) folders << it.key();
             for (const QString &folder : std::as_const(folders)) {
                 if (!folderFilter.isEmpty() && folder != folderFilter) continue;
-                const QString pdir = appDir + QLatin1Char('/') + folder;
+                const QString pdir = m_layout.projectDir(user, folder);
                 QJsonArray found;
                 auto issue = [&](const QString &job, const QString &record, const QString &what, bool fixed, const QString &detail = {}) {
                     found.append(QJsonObject{{"job", job}, {"record", record}, {"issue", what}, {"repaired", fixed}, {"detail", detail}});

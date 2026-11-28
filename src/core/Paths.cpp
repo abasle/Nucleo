@@ -7,11 +7,13 @@ namespace nucleo {
 
 StorageLayout::StorageLayout(QString root) : m_root(QDir::cleanPath(root)) {}
 
+QString StorageLayout::dataDir() const { return m_root + QStringLiteral("/.nucleo"); }
 QString StorageLayout::userDir(const QString &user) const { return m_root + QLatin1Char('/') + user; }
-QString StorageLayout::appDir(const QString &user, const QString &app) const { return userDir(user) + QLatin1Char('/') + app; }
-QString StorageLayout::projectsIndex(const QString &user, const QString &app) const { return appDir(user, app) + QStringLiteral("/projects.json"); }
-QString StorageLayout::projectDir(const QString &user, const QString &app, const QString &folder) const { return appDir(user, app) + QLatin1Char('/') + folder; }
-QString StorageLayout::jobDir(const QString &user, const QString &app, const QString &folder, const QString &job) const { return projectDir(user, app, folder) + QLatin1Char('/') + job; }
+QString StorageLayout::userDataDir(const QString &user) const { return userDir(user) + QStringLiteral("/.nucleo"); }
+QString StorageLayout::projectsIndex(const QString &user) const { return userDataDir(user) + QStringLiteral("/projects.json"); }
+QString StorageLayout::preferencesFile(const QString &user, const QString &app) const { return userDataDir(user) + QStringLiteral("/preferences-") + app + QStringLiteral(".json"); }
+QString StorageLayout::projectDir(const QString &user, const QString &folder) const { return userDir(user) + QLatin1Char('/') + folder; }
+QString StorageLayout::jobDir(const QString &user, const QString &folder, const QString &job) const { return projectDir(user, folder) + QLatin1Char('/') + job; }
 
 QString StorageLayout::relative(const QString &absolutePath) const
 {

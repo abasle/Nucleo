@@ -129,7 +129,7 @@ Result Engine::lock(const QString &dir)
     return {};
 }
 
-Result Engine::lock(const Project &p) { return lock(m_layout.projectDir(p.user, p.app, p.folder)); }
+Result Engine::lock(const Project &p) { return lock(m_layout.projectDir(p.user, p.folder)); }
 
 void Engine::heartbeat()
 {
@@ -143,19 +143,33 @@ void Engine::heartbeat()
     m_recorder.retryBehind();
 }
 
-Result Engine::listProjects(const QString &app, const QString &user, QList<Project> *out)
+QList<Project> Engine::allProjects(const QString &user) const
 {
-    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
-    const QString dir = m_layout.appDir(user, app);
-    const QStringList folders = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-    for (const QString &f : folders) {
+    QList<Project> out;
+    const QString dir = m_layout.userDir(user);
+    // Hidden folders (.nucleo) are not listed.
+    for (const QString &f : QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
         Project p;
         QJsonObject o;
         if (readJsonObject(dir + QLatin1Char('/') + f + QStringLiteral("/project.json"), &o, nullptr)
-            && Project::fromJson(o, &p, nullptr))
-            out->append(p);
+            && Project::fromJson(o, &p, nullptr) && p.folder == f && p.user == user)
+            out.append(p);
     }
-    std::sort(out->begin(), out->end(), [](const Project &a, const Project &b) { return a.number < b.number; });
+    std::sort(out.begin(), out.end(), [](const Project &a, const Project &b) { return a.number < b.number; });
+    return out;
+}
+
+bool Engine::ensureUserDataDir(const QString &user, QString *error)
+{
+    if (QFileInfo(m_layout.userDataDir(user)).isDir()) return true;
+    return m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), m_layout.userDataDir(user)}, error);
+}
+
+Result Engine::listProjects(const QString &app, const QString &user, QList<Project> *out)
+{
+    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+    for (const Project &p : allProjects(user))
+        if (p.app == app) out->append(p);
     return {};
 }
 
@@ -165,12 +179,13 @@ Result Engine::createProject(const QString &app, const QString &user, const QStr
     QString e;
     if (!m_launcher.canActFor(user, &e))
         return Result::fail(403, "forbidden", e);
-    // Project numbers are never reused: projects.json keeps the next one.
-    const QString index = m_layout.projectsIndex(user, app);
+    // Project numbers are counted per user over all apps and never reused: projects.json keeps the next one.
+    if (!ensureUserDataDir(user, &e))
+        return Result::fail(500, "internal", e);
+    const QString index = m_layout.projectsIndex(user);
     QJsonObject idx;
     readJsonObject(index, &idx, nullptr);
-    QList<Project> existing;
-    listProjects(app, user, &existing);
+    const QList<Project> existing = allProjects(user);
     int next = std::max(idx.value("next_project").toInt(1), existing.isEmpty() ? 1 : existing.last().number + 1);
     Project p;
     p.app = app;
@@ -179,7 +194,7 @@ Result Engine::createProject(const QString &app, const QString &user, const QStr
     p.name = name.trimmed();
     p.folder = projectFolderName(next, p.name, QDate::currentDate());
     p.created = p.updated = isoNow();
-    const QString dir = m_layout.projectDir(user, app, p.folder);
+    const QString dir = m_layout.projectDir(user, p.folder);
     if (QFileInfo::exists(dir))
         return Result::fail(409, "bad_request", QStringLiteral("%1 already exists").arg(p.folder));
     if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), dir}, &e))
@@ -200,10 +215,12 @@ Result Engine::loadProject(const QString &app, const QString &user, const QStrin
         return Result::fail(400, "bad_request", QStringLiteral("invalid project"));
     QJsonObject o;
     QString e;
-    if (!readJsonObject(m_layout.projectDir(user, app, folder) + QStringLiteral("/project.json"), &o, &e))
+    if (!readJsonObject(m_layout.projectDir(user, folder) + QStringLiteral("/project.json"), &o, &e))
         return Result::fail(404, "not_found", QStringLiteral("no project %1").arg(folder));
     if (!Project::fromJson(o, out, &e))
         return Result::fail(500, "internal", e);
+    if (out->app != app) // another app's project in the same user folder
+        return Result::fail(404, "not_found", QStringLiteral("no %1 project %2").arg(app, folder));
     return {};
 }
 
@@ -253,7 +270,7 @@ Result Engine::findJob(const QString &app, const QString &user, const QString &f
     j.app = app; j.user = user; j.project = folder; j.name = job;
     if (Active *a = active(j)) { *out = a->job; return {}; }
     QString e;
-    if (!readJob(m_layout.jobDir(user, app, folder, job), out, &e))
+    if (!readJob(m_layout.jobDir(user, folder, job), out, &e))
         return Result::fail(404, "not_found", QStringLiteral("no job %1 in %2").arg(job, folder));
     return {};
 }
@@ -267,7 +284,7 @@ Result Engine::listJobs(const QString &app, const QString &user, const QString &
 {
     Project p;
     if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
-    const QString dir = m_layout.projectDir(user, app, folder);
+    const QString dir = m_layout.projectDir(user, folder);
     QStringList names = QDir(dir).entryList({QStringLiteral("J*")}, QDir::Dirs | QDir::NoDotAndDotDot);
     std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) { return jobNumber(a) < jobNumber(b); });
     for (const QString &n : names) {

@@ -153,17 +153,25 @@ Transitions (the only ones allowed; `JobState::canMove(from, to)` in `nucleo-cor
 
 ### 6.1 Storage tree
 
+Decided by the user on 28/11/2026: Nucleo saves inside MFF's storage, root `/home/local/nusbf/MFF-core/nucleo` (local ext4 on nusbf, NFS-mounted at the same path on the SLURM nodes GPU2 and GPU5). One folder per user, one folder per project inside it, the jobs inside that:
+
 ```
-<storage root>/<username>/<app id>/<project folder>/
-    project.json             project record (truth for the project)
-    project.sqlite           the project's SQLite record (§10)
-    .nucleo.lock             project lock (§12.2)
-    J1/  J2/  ...            job folders
+<storage root>/
+    .nucleo/                     Nucleo's general data: logs/, instruments/ (the configuration stays in /etc/nucleo, root-owned, §16 Q1)
+    <username>/
+        .nucleo/                 projects.json (next project number), preferences-<app>.json
+        <project folder>/
+            project.json         project record (truth for the project; holds its app)
+            project.sqlite       the project's SQLite record (§10)
+            .nucleo.lock         project lock (§12.2)
+            J1/  J2/  ...        job folders
 ```
+
+A project's app is a field of `project.json`, not a folder level: the projects of all apps of a user are side by side, numbered `P<n>` per user over all apps. A Unix user name cannot start with a dot, so the `.nucleo` folders never clash with a user's folder.
 
 Project folder and job names (§16 Q6): `P<n>_<name>_<ddMMyy>` and `J<n>`, as in CREMP.
 
-Permissions: folders are created by the launch step running **as the asking user** (§16 Q1), mode `2770` with the user's primary group; `namlb` has full permission on all folders (an ACL `u:namlb:rwx` with a default ACL on `<storage root>`, set once at installation).
+Permissions: every user folder, project folder and job folder is created by `nucleo-launch` **as the asking user** (§16 Q1), mode 0770, with an ACL giving the service account `nucleo` rwx and default ACLs (`nucleo` and the user rwx) so that files written by either side stay readable and writable by both. `namlb` has full permission on all folders (ACL on the root, §18).
 
 ### 6.2 Files in every job folder
 
@@ -667,3 +675,7 @@ Not done yet:
 - Other users through sudo: not testable before the sudoers rule exists.
 - App tables (§16 Q2), TLS, re-querying `options_from` when another parameter changes.
 - Not exercised by a test: `Bearer` service tokens, `nucleo --local`, `module load` lines, `options_from` against a live quick request.
+
+## 18. Production install
+
+The procedure (for review, nothing installed yet): `docs/install.md`. Recommended: programs in `/opt/nucleo/<version>` (root-owned parents, Qt bundled), exported read-only to the SLURM nodes; storage root `/home/local/nusbf/MFF-core/nucleo` (1730 nucleo:DomainUsers with default ACLs for `namlb` and `nucleo`); `/etc/nucleo/sudoers.d` rule for `nucleo-launch` only; systemd unit with `KillMode=process`; port 8740 opened to 192.168.1.0/24.

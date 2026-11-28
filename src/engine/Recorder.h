@@ -46,7 +46,7 @@ public:
     RecordDb *sqlite(const QString &user, const QString &app, const QString &folder, QString *error);
     RecordDb *mariadb(const QString &app, QString *error);
 
-    QString jobDir(const Job &j) const { return m_layout.jobDir(j.user, j.app, j.project, j.name); }
+    QString jobDir(const Job &j) const { return m_layout.jobDir(j.user, j.project, j.name); }
 
 private:
     void writeSql(const Job &job, int eventSeq, const QJsonObject &event);

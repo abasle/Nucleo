@@ -126,7 +126,7 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 
 ## 6. Agent side (TemControl)
 
-Authentication, proposed (to be agreed with the user and the TemControl session): **HMAC-SHA256 request signing with a per-instrument key**, plus the source address check (`agent_networks`). The key (32 random bytes, base64) is in `key_file` on nusbf (root:nucleo 0640) and in a file on the Windows PC readable only by TemControl's account. The key never travels; a signature is valid once.
+Authentication, **decided by the user on 28/11/2026**: HMAC-SHA256 signature on every agent request with a per-instrument key, a timestamp window of ±120 s, a single-use nonce, and the source address limited to `agent_networks` (192.168.1.0/24 for `temcontrol`). The key (32 random bytes, base64) is in `key_file` on nusbf (root:nucleo 0640) and in a file on the Windows PC readable only by TemControl's account. The key never travels; a signature is valid once.
 
 ```
 Authorization: Nucleo-HMAC instrument=<name>, ts=<unix seconds>, nonce=<uuid>, sig=<base64>
@@ -134,6 +134,17 @@ sig = HMAC-SHA256(key, METHOD + "\n" + PATH + "\n" + ts + "\n" + nonce + "\n" + 
 ```
 
 Refused (401) when `ts` is more than 120 s from Nucleo's clock, or the nonce was seen in the last 10 minutes. (.NET: `System.Security.Cryptography.HMACSHA256`.) TLS can be added later without changing this.
+
+Details for the agent's implementation:
+- `PATH` is the URL path exactly as sent, without the query string (agent requests have none), e.g. `/api/v1/instruments/temcontrol/agent/poll`.
+- `hex(SHA-256(body))` is lower-case hex of the exact bytes sent as the body (an empty body hashes the empty string).
+- `ts` is decimal Unix seconds (UTC); `nonce` any unique string, a new UUID per request is fine; `sig` standard base64 with padding. The PC's clock must be within 120 s of nusbf's (Windows Time service).
+- The key file holds the key in base64; the key bytes are the decoded value.
+- Test vector (made with the reference signer in `tests/instruments_smoke.py`, which the service accepts):
+  key (base64) `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=` (bytes 0..31), method `POST`, path `/api/v1/instruments/temcontrol/agent/poll`, ts `1795870000`, nonce `00000000-0000-4000-8000-000000000000`, body `{"agent":"temcontrol-pc","wait":25}` →
+  SHA-256(body) `db6205faf9d2332a5356f36aed1b193751e795f2661f51c77156336379952381`,
+  sig `LLyh1x54HfbZdboGWlFvzg9p960s+rKDbus6he5oYjY=`.
+- Agent duties: keep replies and events (with their ids) while Nucleo is unreachable and resend them in order; ignore a command id already received (a command delivered but not acknowledged is delivered again with the same id); acknowledge a command as soon as it is accepted; poll again at once after each answer.
 
 Endpoints (all `POST`, JSON body):
 - `/instruments/{name}/agent/hello` `{"agent": "<id>", "version": "...", "commands": [{"name", "description", "args"}]}` — at start and when the command list changes.

@@ -117,7 +117,9 @@ int mkdirs(const Config &c, const Me &m, const QString &path)
         refuse(QStringLiteral("%1 is not inside %2").arg(path, userRoot));
     if (target.split(QLatin1Char('/')).contains(QStringLiteral("..")))
         refuse(QStringLiteral("%1 contains ..").arg(path));
-    // The service account (the sudo caller) gets rwx and a default ACL on every folder created here.
+    // The service account (the sudo caller) gets rwx and a default ACL on every folder created here;
+    // the owning group and others get nothing (user folders are private; namlb's access comes from
+    // the default ACL on the storage root).
     const QByteArray sudoUid = qgetenv("SUDO_UID");
     QStringList todo;
     for (QString d = target; d.size() >= userRoot.size(); d = QFileInfo(d).path()) {
@@ -129,7 +131,8 @@ int mkdirs(const Config &c, const Me &m, const QString &path)
         if (::mkdir(QFile::encodeName(d).constData(), 0770) != 0 && errno != EEXIST)
             refuse(QStringLiteral("cannot create %1: %2").arg(d, QString::fromLocal8Bit(strerror(errno))));
         if (!sudoUid.isEmpty()) {
-            const QString acl = QStringLiteral("u:%1:rwx,d:u:%1:rwx,d:u:%2:rwx").arg(QString::fromLatin1(sudoUid)).arg(m.uid);
+            const QString acl = QStringLiteral("u:%1:rwx,d:u:%1:rwx,d:u:%2:rwx,g::---,d:g::---,o::---,d:o::---")
+                                    .arg(QString::fromLatin1(sudoUid)).arg(m.uid);
             QProcess p;
             p.start(QStringLiteral("setfacl"), {QStringLiteral("-m"), acl, d});
             if (!p.waitForFinished(10000) || p.exitCode() != 0)

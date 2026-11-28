@@ -554,12 +554,12 @@ void Engine::recover()
 {
     // The job folders are the truth: scan them for jobs that were active when the service stopped.
     int found = 0;
-    for (const auto &reg : std::as_const(m_apps)) {
-        const QStringList users = QDir(m_config.storageRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QString &user : users) {
-            const QString appDir = m_layout.appDir(user, reg.app);
-            for (const QString &folder : QDir(appDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                const QString pdir = appDir + QLatin1Char('/') + folder;
+    const QStringList users = QDir(m_config.storageRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &user : users) {
+        for (const Project &project : allProjects(user)) {
+            if (!m_apps.contains(project.app)) continue;
+            {
+                const QString pdir = m_layout.projectDir(user, project.folder);
                 for (const QString &jn : QDir(pdir).entryList({QStringLiteral("J*")}, QDir::Dirs | QDir::NoDotAndDotDot)) {
                     Job job;
                     if (!readJob(pdir + QLatin1Char('/') + jn, &job, nullptr) || !isActive(job.state))

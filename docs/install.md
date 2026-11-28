@@ -1,0 +1,209 @@
+# Installing Nucleo on nusbf (production) — procedure for review
+
+Status: **for review, nothing installed** (28/11/2026). Version 0.1.0. Every command marked `#` runs as root.
+
+## 0. Facts checked on nusbf (28/11/2026)
+
+| Item | Value |
+|---|---|
+| Storage root (user's decision) | `/home/local/nusbf/MFF-core/nucleo` (does not exist yet); parent `MFF-core` is `namlb:DomainUsers` 0755, local ext4 (ACLs work), NFS-mounted at the same path on GPU2 and GPU5 |
+| Service account | `nucleo` uid 992, gid 979, home `/var/lib/nucleo`, no login shell; only in group `nucleo` |
+| Facility group | `DomainUsers` gid 10000 |
+| MariaDB | `'nucleo'@'localhost'`, all on `nucleo\_%`.*; password in `/etc/nucleo/mariadb.secret` (0600 nucleo); `/etc/nucleo` is 0750 root:nucleo |
+| SLURM | 25.11.6, `PrivateData = none` (the service, as `nucleo`, sees every job in `squeue`/`sacct`), MUNGE active |
+| sudo | 1.9.16p2 |
+| Firewall | `ufw` active |
+| Qt 6.11.1 | `/home/linuxhomes/software/qt-dynamic-6.8/6.11.1` is **world-writable** (`drwxrwxrwx`) |
+| Ownership of shared trees | `/home/linuxhomes` and `/home/local` are owned by `namlb` (not root) |
+
+## 1. Where the programs go, and why
+
+Through sudo, `nucleo-launch` runs as any facility user. Whoever can change it, the libraries it loads, or the programs it starts (`nucleo-run`, the apps' tools programs, on nusbf and on the nodes) can run code as any facility user. Two consequences:
+
+1. **Qt is bundled** (`-DNUCLEO_BUNDLE_QT=ON`): Qt's runtime libraries and the SQLite driver are copied into Nucleo's prefix, the RPATH points only there, and the service loads plugins only from Nucleo's own plugin folder. Checked on a test install: every program resolves `libQt6Core.so.6` from the prefix.
+2. **The prefix must have only root-owned parents.** Under `/home/linuxhomes` (owned by `namlb`), root-owned files can still be renamed or replaced by `namlb`, so anything running as `namlb` (all MFF backends) could act as any user.
+
+**Recommended:** install to `/opt/nucleo/<version>` on nusbf (parents `/`, `/opt` are root's) and export `/opt/nucleo` **read-only** by NFS to the SLURM nodes at the same path. The jobs on the nodes then run `nucleo-run` and the tools from root-owned files too.
+
+Alternative (simpler, weaker): install under `/home/linuxhomes/software/nucleo/<version>`, which the nodes already see; then `namlb` (and every process running as `namlb`) is in effect an administrator of Nucleo and of every facility user's jobs. The storage root is under `namlb`'s folder in either case; that only exposes the data tree, which `namlb` may access anyway (user's rule).
+
+The rest of this document uses the recommended layout.
+
+## 2. Build (as namlb) and install (as root)
+
+```
+cmake -S /home/linuxhomes/namlb/Documents/QT/Nucleo -B /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64 \
+      -DCMAKE_INSTALL_PREFIX=/opt/nucleo/0.1.0 -DNUCLEO_BUNDLE_QT=ON -DNUCLEO_INSTALL_DEMO=ON
+cmake --build /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release
+(cd /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release && ctest)
+
+# cmake --install /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release
+# chown -R root:root /opt/nucleo && chmod -R u=rwX,go=rX /opt/nucleo
+```
+
+Read-only NFS export to the SLURM nodes (`/etc/exports` on nusbf, then `exportfs -ra`; on GPU2 and GPU5 an fstab line mounting it at `/opt/nucleo`, `ro`):
+
+```
+/opt/nucleo  NUSBF-GPU2(ro,root_squash,no_subtree_check) NUSBF-GPU5(ro,root_squash,no_subtree_check)
+```
+
+(Use the node names or addresses your other exports use; the export of `/home/local/nusbf` is the model.)
+
+## 3. Storage root
+
+```
+# install -d -o nucleo -g DomainUsers -m 1730 /home/local/nusbf/MFF-core/nucleo
+# setfacl -m u:namlb:rwx,d:u::rwx,d:g::---,d:o::---,d:u:namlb:rwx,d:u:nucleo:rwx /home/local/nusbf/MFF-core/nucleo
+# install -d -o nucleo -g nucleo -m 0770 /home/local/nusbf/MFF-core/nucleo/.nucleo \
+      /home/local/nusbf/MFF-core/nucleo/.nucleo/logs /home/local/nusbf/MFF-core/nucleo/.nucleo/instruments
+```
+
+- `1730` (sticky, owner `nucleo`, group `DomainUsers` write+search): a facility user can create their own folder (through `nucleo-launch`, as themselves) but cannot list or remove anyone else's.
+- The default ACL gives `namlb` and `nucleo` rwx on everything created below, and the owning group and others nothing. `nucleo-launch` also sets `nucleo` rwx and the group/other entries to none on every folder it creates (user, project and job folders), so user folders stay private.
+- `<root>/.nucleo/` holds Nucleo's general data (logs, instrument data). A Unix user name cannot start with a dot, so it never clashes with a user's folder.
+
+## 4. Configuration (`/etc/nucleo`)
+
+`nucleo-launch` reads `nucleo.conf` and the registration files **as the asking user**, so they must be readable by everyone and writable by root only; they hold no secrets. The folder `/etc/nucleo` must then be searchable by all. `instruments.json` and the instrument keys are read only by the service (`nucleo`).
+
+```
+# chmod 0755 /etc/nucleo
+# install -d -o root -g root -m 0755 /etc/nucleo/apps
+# install -d -o root -g nucleo -m 0750 /etc/nucleo/instruments
+# openssl rand -base64 32 > /etc/nucleo/instruments/temcontrol.key
+# chown root:nucleo /etc/nucleo/instruments/temcontrol.key && chmod 0640 /etc/nucleo/instruments/temcontrol.key
+```
+
+(`mariadb.secret` stays 0600 nucleo:nucleo. The TemControl key is copied to the Windows PC by the user, into a file readable only by TemControl's account.)
+
+`/etc/nucleo/nucleo.conf` (root:root 0644):
+
+```ini
+[storage]
+root=/home/local/nusbf/MFF-core/nucleo
+[http]
+listen=0.0.0.0
+port=8740
+allowed_networks=127.0.0.1/32, 192.168.1.0/24
+[mariadb]
+host=localhost
+port=3306
+user=nucleo
+password_file=/etc/nucleo/mariadb.secret
+database_prefix=nucleo_
+[apps]
+registration_dirs=/etc/nucleo/apps
+[local]
+max_cpus=32
+max_jobs=8
+max_gpus=0
+[slurm]
+poll_interval_s=15
+lost_after_s=600
+[logs]
+dir=/home/local/nusbf/MFF-core/nucleo/.nucleo/logs
+[instruments]
+config=/etc/nucleo/instruments.json
+[access]
+admins=namlb
+users_group=DomainUsers
+[paths]
+nucleo_run=/opt/nucleo/0.1.0/bin/nucleo-run
+nucleo_launch=/opt/nucleo/0.1.0/libexec/nucleo/nucleo-launch
+plugins=/opt/nucleo/0.1.0/lib/nucleo/plugins
+```
+
+`/etc/nucleo/instruments.json` (root:nucleo 0640):
+
+```json
+{
+  "data_dir": "/home/local/nusbf/MFF-core/nucleo/.nucleo/instruments",
+  "instruments": [
+    {"name": "temcontrol", "title": "TemControl", "simulated": false,
+     "agent_networks": ["192.168.1.0/24"], "key_file": "/etc/nucleo/instruments/temcontrol.key",
+     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10},
+    {"name": "temcontrol-sim", "title": "TemControl (simulated)", "simulated": true,
+     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10}
+  ]
+}
+```
+
+No app is registered yet (`/etc/nucleo/apps` empty) until CrystalEye's tools exist; the demo app is used only for the acceptance test (§7).
+
+## 5. sudoers
+
+`/etc/sudoers.d/nucleo` (root:root 0440; check with `visudo -cf /etc/sudoers.d/nucleo` before it is live):
+
+```
+# Nucleo: the service account starts job processes as the asking facility user, only through
+# nucleo-launch, which checks every path and takes programs only from root-owned files.
+Defaults:nucleo !requiretty, !use_pty, !lecture, env_reset
+nucleo ALL=(%DomainUsers) NOPASSWD: /opt/nucleo/0.1.0/libexec/nucleo/nucleo-launch
+```
+
+- `(%DomainUsers)`: only as members of `DomainUsers` (never root). sudo logs every use to the journal.
+- `!use_pty`: keeps `nucleo-launch`'s own process group (cancel and pause signal the job's group) and plain output for `sbatch --parsable`.
+- At each upgrade the versioned path changes here and in `nucleo.conf`; nothing else.
+
+## 6. systemd unit and firewall
+
+`/etc/systemd/system/nucleo.service`:
+
+```ini
+[Unit]
+Description=Nucleo (NUSBF job engine and instrument channel)
+After=network-online.target mariadb.service munge.service slurmctld.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nucleo
+Group=nucleo
+UMask=0007
+Environment=LANG=C.UTF-8
+ExecStart=/opt/nucleo/0.1.0/bin/nucleo --config /etc/nucleo/nucleo.conf serve
+# Only the service process is stopped: running local jobs keep running and are re-attached on start.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```
+# ufw allow from 192.168.1.0/24 to any port 8740 proto tcp comment 'Nucleo API and TemControl agent'
+# systemctl daemon-reload && systemctl enable --now nucleo
+```
+
+(The MFF backends reach it on `127.0.0.1:8740`; the dev service stays on 8741.)
+
+## 7. Acceptance test (after install; then the demo app is removed)
+
+```
+# cp /opt/nucleo/0.1.0/share/nucleo/demo/demo.json /etc/nucleo/apps/ && systemctl restart nucleo
+curl -s http://127.0.0.1:8740/api/v1/health
+sudo -u nucleo /opt/nucleo/0.1.0/bin/nucleo --config /etc/nucleo/nucleo.conf check
+```
+
+Then, as a second facility user (not namlb), through the API with that user's MUNGE credential: create a project, run a `count` job locally and one on SLURM, cancel one. Check:
+- folders `/home/local/nusbf/MFF-core/nucleo/<user>/P1_…/J1` owned by that user, `getfacl` shows `user:nucleo:rwx`, `user:namlb:rwx`, `group::---`, `other::---`;
+- `environment.txt` shows that user's uid; `sacct -j <id> -o User` shows that user;
+- the job's three records agree (`nucleo check` reports 0 issues);
+- `journalctl -u nucleo` and `<root>/.nucleo/logs/nucleo-ddMMyyyy.log` show no error; `journalctl -t sudo` shows the `nucleo-launch` calls.
+
+Instruments: `tests/instruments_smoke.py http://127.0.0.1:8740 /etc/nucleo/instruments/temcontrol.key` (needs read access to the key: run as root, or skip the agent part).
+
+Then `# rm /etc/nucleo/apps/demo.json && systemctl restart nucleo`.
+
+## 8. Rollback
+
+```
+# systemctl disable --now nucleo
+# rm /etc/sudoers.d/nucleo /etc/systemd/system/nucleo.service && systemctl daemon-reload
+# ufw delete allow from 192.168.1.0/24 to any port 8740 proto tcp
+```
+
+The storage root and `/opt/nucleo` can stay (no process uses them once the service is stopped).
