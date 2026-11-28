@@ -1,6 +1,6 @@
 # Installing Nucleo on nusbf (production) — procedure for review
 
-Status: **for review, nothing installed** (28/11/2026). Version 0.1.0. Every command marked `#` runs as root.
+Status: approved by the user (28/11/2026); the root steps are in `tools/install-production.sh` (run as root on nusbf). Version 0.1.0. Every command marked `#` runs as root. The acceptance test as a second user is `tests/acceptance.py`.
 
 ## 0. Facts checked on nusbf (28/11/2026)
 
