@@ -182,6 +182,11 @@ InstrumentLog::Added InstrumentLog::add(const QJsonArray &events, QString *error
         if (id.isEmpty() || id.size() > 128) { reject(QStringLiteral("id must be 1-128 characters")); continue; }
         if (kind.isEmpty() || kind.size() > 64) { reject(QStringLiteral("kind must be 1-64 characters")); continue; }
         if (e.contains("data") && !e.value("data").isObject()) { reject(QStringLiteral("data must be a JSON object")); continue; }
+        const qsizetype max = kind == QLatin1String("session_end") ? kMaxSessionEndBytes : kMaxLineBytes;
+        if (QJsonDocument(e).toJson(QJsonDocument::Compact).size() > max) {
+            reject(QStringLiteral("line larger than %1 KiB").arg(max / 1024));
+            continue;
+        }
         seen.addBindValue(id);
         if (seen.exec() && seen.next()) { r.duplicates++; continue; }
         QJsonObject data = e.value("data").toObject();

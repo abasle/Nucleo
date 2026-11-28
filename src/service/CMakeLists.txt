@@ -31,10 +31,8 @@ max_gpus=0
 [slurm]
 poll_interval_s=5
 lost_after_s=600
-[logs]
-dir=${CMAKE_BINARY_DIR}/dev-logs
 [instruments]
-config=${CMAKE_BINARY_DIR}/instruments-dev.json
+dir=${CMAKE_BINARY_DIR}/dev-instruments
 [access]
 admins=namlb
 users_group=DomainUsers
@@ -44,22 +42,24 @@ plugins=${NUCLEO_PLUGIN_DIR}
 nucleo_launch=$<TARGET_FILE:nucleo-launch>
 ")
 
-# Development instruments (docs/instruments.md): the simulator, and a real "temcontrol" slot that stays
-# offline until TemControl connects. Its key is generated once per build folder (never committed).
+# Development instruments (docs/instruments.md §1): one registration file and one key per instrument in
+# build/dev-instruments; their data goes to <dev storage>/.nucleo/instruments. "temcontrol" and
+# "scouteum" are real agent slots that stay offline until an agent connects (also used by the tests);
+# "temcontrol-sim" is the built-in simulator. Keys are generated once per build folder (never committed).
 set(NUCLEO_DEV_INSTRUMENTS ${CMAKE_BINARY_DIR}/dev-instruments)
 file(MAKE_DIRECTORY ${NUCLEO_DEV_INSTRUMENTS})
-if(NOT EXISTS ${NUCLEO_DEV_INSTRUMENTS}/temcontrol.key)
-    execute_process(COMMAND openssl rand -base64 32 OUTPUT_FILE ${NUCLEO_DEV_INSTRUMENTS}/temcontrol.key COMMAND_ERROR_IS_FATAL ANY)
-    file(CHMOD ${NUCLEO_DEV_INSTRUMENTS}/temcontrol.key PERMISSIONS OWNER_READ OWNER_WRITE)
-endif()
-file(WRITE ${CMAKE_BINARY_DIR}/instruments-dev.json "{
-  \"data_dir\": \"${NUCLEO_DEV_INSTRUMENTS}\",
-  \"instruments\": [
-    {\"name\": \"temcontrol\", \"title\": \"TemControl\", \"simulated\": false,
-     \"agent_networks\": [\"192.168.1.0/24\", \"127.0.0.1/32\"], \"key_file\": \"${NUCLEO_DEV_INSTRUMENTS}/temcontrol.key\",
-     \"controllers\": [\"namlb\"], \"default_timeout_s\": 60, \"ack_timeout_s\": 10},
-    {\"name\": \"temcontrol-sim\", \"title\": \"TemControl (simulated)\", \"simulated\": true,
-     \"controllers\": [\"namlb\"], \"default_timeout_s\": 60, \"ack_timeout_s\": 10}
-  ]
-}
+foreach(inst temcontrol scouteum)
+    if(NOT EXISTS ${NUCLEO_DEV_INSTRUMENTS}/${inst}.key)
+        execute_process(COMMAND openssl rand -base64 32 OUTPUT_FILE ${NUCLEO_DEV_INSTRUMENTS}/${inst}.key COMMAND_ERROR_IS_FATAL ANY)
+        file(CHMOD ${NUCLEO_DEV_INSTRUMENTS}/${inst}.key PERMISSIONS OWNER_READ OWNER_WRITE)
+    endif()
+endforeach()
+file(WRITE ${NUCLEO_DEV_INSTRUMENTS}/temcontrol.json "{\"title\": \"TemControl\", \"agent_networks\": [\"192.168.1.0/24\", \"127.0.0.1/32\"],
+ \"controllers\": [\"namlb\"], \"default_timeout_s\": 60, \"ack_timeout_s\": 10}
+")
+file(WRITE ${NUCLEO_DEV_INSTRUMENTS}/scouteum.json "{\"title\": \"Scouteum\", \"agent_networks\": [\"127.0.0.1/32\"],
+ \"controllers\": [\"namlb\"], \"default_timeout_s\": 60, \"ack_timeout_s\": 10}
+")
+file(WRITE ${NUCLEO_DEV_INSTRUMENTS}/temcontrol-sim.json "{\"title\": \"TemControl (simulated)\", \"simulator\": \"tem\",
+ \"controllers\": [\"namlb\"], \"default_timeout_s\": 60, \"ack_timeout_s\": 10}
 ")

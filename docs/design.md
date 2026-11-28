@@ -94,9 +94,11 @@ max_cpus=32                         ; local jobs share this CPU budget
 max_jobs=8
 [slurm]
 poll_interval_s=15
-[logs]
-dir=/var/log/nucleo
+[instruments]
+dir=/etc/nucleo/instruments           ; one <name>.json + <name>.key per instrument (docs/instruments.md §1)
 ```
+
+The storage root is the only location setting for data: Nucleo's own data (service logs, instrument data) is always in `<root>/.nucleo/` (28/11/2026, user's request through master: "keep the root a single setting").
 
 "Location given at first run": if `storage.root` is not set, `nucleo --init` asks for it on the command line and writes it; the service refuses to start without it.
 
@@ -245,7 +247,7 @@ Three separate mechanisms, each in its own file, for every job:
 
 `TaskLog` messages are also copied into `debug.log` (so `debug.log` is complete on its own), but never the other way round.
 
-Service-level logs, in `[logs] dir`:
+Service-level logs, in `<storage root>/.nucleo/logs`:
 - `nucleo-<ddMMyyyy>.log` — the service log (start/stop, configuration, registration files loaded, recovery, SLURM poll errors, record errors), one file per day, kept 90 days.
 - `requests-<ddMMyyyy>.jsonl` — every API request: time, client address, user, client type and credential, method, path, job/project touched, HTTP status, duration. One file per day, kept 1 year.
 
@@ -670,6 +672,8 @@ Qt's own MySQL driver needs `libmysqlclient.so.21`, absent on Debian 13, so Nucl
 Instrument channel (28/11/2026): `docs/instruments.md` (API agreed with `mff-cryoem`), `InstrumentHub` and the simulated TemControl in the service; `tests/instruments_smoke.py` (31 checks, run against the dev service, also its AddressSanitizer build).
 
 Instrument log and sessions (28/11/2026): `POST /agent/log` stores the agent's log lines per run (files + SQLite index, ids stored once also across restarts), read back with `/sessions` and `/log` (`docs/instruments.md` §5.1, §6.1); `tests/instrument_log_test.py`.
+
+Generic instruments (28/11/2026): an instrument is a registration file and a key in `[instruments] dir`, with no code (`docs/instruments.md` §1). The agent API for any instrument program is `docs/instrument-agent.md` (written for Scouteum and TemControl). Added at TemControl's request: `/agent/goodbye`, the server clock in every agent `401`, and agent batches up to 4 MiB with a per-line limit (oversized lines `rejected`). `[logs] dir` and `instruments.json`'s `data_dir` were removed: both follow the storage root. Tested with two real agent slots (`temcontrol`, `scouteum`): `instruments_smoke.py` 40/40 each, `instrument_log_test.py` 22/22 + 3/3 after a restart each.
 
 Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.

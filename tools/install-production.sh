@@ -11,7 +11,7 @@
 # TEST_USER: a facility user other than namlb, with a SLURM association, who agreed to the acceptance
 # test running as them. Without it the acceptance part as a second user is skipped.
 # The nodes' part (§2b) runs over ssh as root when that works; otherwise it prints the commands.
-# Secrets (MariaDB password, instrument key) are never printed.
+# Secrets (MariaDB password, instrument keys) are never printed.
 set -euo pipefail
 
 VERSION=0.1.0
@@ -26,6 +26,7 @@ STAMP=$(date +%d%m%Y-%H%M%S)
 TEST_USER=${1:-}
 
 say() { printf '\n== %s\n' "$*"; }
+. "$REPO/tools/production-config.sh"
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 [ -x "$BUILD/src/service/nucleo" ] || { echo "no release build in $BUILD"; exit 1; }
 grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX" "$BUILD/CMakeCache.txt" || { echo "$BUILD is not configured for $PREFIX"; exit 1; }
@@ -62,68 +63,14 @@ done
 say "3. Storage root $ROOT"
 install -d -o nucleo -g DomainUsers -m 1730 "$ROOT"
 setfacl -m u:namlb:rwx,d:u::rwx,d:g::---,d:o::---,d:u:namlb:rwx,d:u:nucleo:rwx "$ROOT"
-install -d -o nucleo -g nucleo -m 0770 "$ROOT/.nucleo" "$ROOT/.nucleo/logs" "$ROOT/.nucleo/instruments"
 getfacl -p "$ROOT"
 
 say "4. /etc/nucleo"
 chmod 0755 /etc/nucleo
 install -d -o root -g root -m 0755 /etc/nucleo/apps
-install -d -o root -g nucleo -m 0750 /etc/nucleo/instruments
 [ -f /etc/nucleo/mariadb.secret ] || { echo "missing /etc/nucleo/mariadb.secret"; exit 1; }
-if [ ! -f /etc/nucleo/instruments/temcontrol.key ]; then
-    (umask 077; openssl rand -base64 32 > /etc/nucleo/instruments/temcontrol.key)
-fi
-chown root:nucleo /etc/nucleo/instruments/temcontrol.key; chmod 0640 /etc/nucleo/instruments/temcontrol.key
-for f in nucleo.conf instruments.json; do [ -f /etc/nucleo/$f ] && cp -a /etc/nucleo/$f "/etc/nucleo/$f.bak-$STAMP"; done
-cat > /etc/nucleo/nucleo.conf <<EOF
-[storage]
-root=$ROOT
-[http]
-listen=0.0.0.0
-port=8740
-allowed_networks=127.0.0.1/32, 192.168.1.0/24
-[mariadb]
-host=localhost
-port=3306
-user=nucleo
-password_file=/etc/nucleo/mariadb.secret
-database_prefix=nucleo_
-[apps]
-registration_dirs=/etc/nucleo/apps
-[local]
-max_cpus=32
-max_jobs=8
-max_gpus=0
-[slurm]
-poll_interval_s=15
-lost_after_s=600
-[logs]
-dir=$ROOT/.nucleo/logs
-[instruments]
-config=/etc/nucleo/instruments.json
-[access]
-admins=namlb
-users_group=DomainUsers
-[paths]
-nucleo_run=$PREFIX/bin/nucleo-run
-nucleo_launch=$PREFIX/libexec/nucleo/nucleo-launch
-plugins=$PREFIX/lib/nucleo/plugins
-EOF
-chown root:root /etc/nucleo/nucleo.conf; chmod 0644 /etc/nucleo/nucleo.conf
-cat > /etc/nucleo/instruments.json <<EOF
-{
-  "data_dir": "$ROOT/.nucleo/instruments",
-  "instruments": [
-    {"name": "temcontrol", "title": "TemControl", "simulated": false,
-     "agent_networks": ["192.168.1.0/24"], "key_file": "/etc/nucleo/instruments/temcontrol.key",
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10},
-    {"name": "temcontrol-sim", "title": "TemControl (simulated)", "simulated": true,
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10}
-  ]
-}
-EOF
-chown root:nucleo /etc/nucleo/instruments.json; chmod 0640 /etc/nucleo/instruments.json
-ls -la /etc/nucleo /etc/nucleo/instruments | sed 's/^/   /'
+write_conf
+write_registrations
 
 say "5. sudoers"
 TMP=$(mktemp)
@@ -161,7 +108,7 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
-ufw allow from 192.168.1.0/24 to any port 8740 proto tcp comment 'Nucleo API and TemControl agent'
+ufw allow from 192.168.1.0/24 to any port 8740 proto tcp comment 'Nucleo API and instrument agents'
 systemctl daemon-reload
 systemctl enable --now nucleo
 sleep 3
@@ -197,5 +144,5 @@ rm /etc/sudoers.d/nucleo /etc/systemd/system/nucleo.service && systemctl daemon-
 ufw delete allow from 192.168.1.0/24 to any port 8740 proto tcp
 cp -a /etc/exports.bak-nucleo-$STAMP /etc/exports && exportfs -ra
 on each node: umount /opt/nucleo; cp -a /etc/fstab.bak-nucleo-$STAMP /etc/fstab
-(/opt/nucleo, $ROOT and /etc/nucleo/{nucleo.conf,instruments.json,apps,instruments} can stay; nothing uses them once the service is stopped)
+(/opt/nucleo, $ROOT and /etc/nucleo/{nucleo.conf,apps,instruments} can stay; nothing uses them once the service is stopped)
 EOF

@@ -134,9 +134,9 @@ bool Instrument::load(QString *error)
     // Delivered but not acknowledged before the restart: deliver again.
     for (auto &c : m_commands)
         if (c.status == QLatin1String("delivered")) setStatus(c, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "nucleo restart"}});
-    if (m_config.simulated)
+    if (m_config.simulated())
         m_sim = std::make_unique<SimulatedTem>(this);
-    qInfo().noquote() << "instrument" << m_config.name << (m_config.simulated ? "(simulated)" : "") << "epoch" << m_epoch
+    qInfo().noquote() << "instrument" << m_config.name << (m_config.simulated() ? "(simulated)" : "") << "epoch" << m_epoch
                       << "next seq" << m_nextSeq << "open commands" << openCommands().value("commands").toArray().size();
     return true;
 }
@@ -256,7 +256,7 @@ QJsonObject Instrument::status() const
         if (c.status == QLatin1String("queued")) queued++;
         else if (c.isOpen()) inProgress++;
     }
-    return {{"name", m_config.name}, {"title", m_config.title}, {"simulated", m_config.simulated}, {"online", online()},
+    return {{"name", m_config.name}, {"title", m_config.title}, {"simulated", m_config.simulated()}, {"online", online()},
             {"online_since", online() ? QJsonValue(m_onlineSince) : QJsonValue()},
             {"last_seen", m_lastSeen.isEmpty() ? QJsonValue() : QJsonValue(m_lastSeen)},
             {"agent", QJsonObject{{"id", m_agentId}, {"version", m_agentVersion}, {"address", m_agentAddress}}},
@@ -532,10 +532,17 @@ InstrumentResult Instrument::events(const QJsonArray &events, const QString &add
     m_lastSeenMs = nowMs();
     m_lastSeen = isoNow();
     int added = 0, duplicates = 0;
+    QJsonArray rejected;
     for (const auto &v : events) {
         const QJsonObject e = v.toObject();
         const QString eid = e.value("id").toString();
         if (!eid.isEmpty() && m_eventIds.contains(eid)) { duplicates++; continue; }
+        if (QJsonDocument(e).toJson(QJsonDocument::Compact).size() > InstrumentLog::kMaxLineBytes) {
+            rejected.append(QJsonObject{{"id", eid}, {"reason", QStringLiteral("event larger than %1 KiB").arg(InstrumentLog::kMaxLineBytes / 1024)}});
+            logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("event_rejected"), e.value("command_id").toString(),
+                       {{"id", eid}, {"kind", e.value("kind")}, {"reason", "too large"}});
+            continue;
+        }
         if (!eid.isEmpty()) m_eventIds.insert(eid, nowMs());
         logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("event"), e.value("command_id").toString(), e);
         QJsonObject data = e.value("data").toObject();
@@ -545,7 +552,7 @@ InstrumentResult Instrument::events(const QJsonArray &events, const QString &add
         append(QStringLiteral("event"), data, e.value("command_id").toString(), QStringLiteral("agent"));
         added++;
     }
-    return {200, {}, {}, {{"added", added}, {"duplicates", duplicates}}};
+    return {200, {}, {}, {{"added", added}, {"duplicates", duplicates}, {"rejected", rejected}}};
 }
 
 InstrumentResult Instrument::log(const QJsonArray &events, const QString &address)
@@ -588,6 +595,22 @@ InstrumentResult Instrument::logSessionFile(const QString &session) const
 QJsonObject Instrument::logEntries(const QString &session, const QString &kind, qint64 after, int limit) const
 {
     return m_log->entries(session, kind, after, limit);
+}
+
+InstrumentResult Instrument::goodbye(const QJsonObject &body, const QString &address)
+{
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("goodbye"), {}, body);
+    // Offline at once: a held poll is answered empty and the 30 s grace is skipped. The next request
+    // from the agent brings it online again.
+    for (const auto &w : std::as_const(m_agentWaits)) { w->timer->stop(); w->timer->deleteLater(); w->done({{"commands", QJsonArray()}}); }
+    m_agentWaits.clear();
+    m_lastSeen = isoNow();
+    m_lastSeenMs = 0;
+    QJsonObject data{{"goodbye", true}, {"agent", m_agentId}};
+    if (body.contains("session")) data.insert("session", body.value("session"));
+    append(QStringLiteral("agent"), data, {}, QStringLiteral("agent"));
+    updateOnline();
+    return {200, {}, {}, {}};
 }
 
 InstrumentResult Instrument::postState(const QJsonObject &body, const QString &address)
@@ -673,47 +696,62 @@ QStringList InstrumentHub::names() const
     return n;
 }
 
-bool InstrumentHub::load(const QString &path, QString *error)
+bool InstrumentHub::load(const QString &registrationDir, const QString &dataDir, QString *error)
 {
-    if (path.isEmpty()) return true;
-    QJsonObject o;
-    if (!readJsonObject(path, &o, error)) return false;
-    const QString dataDir = o.value("data_dir").toString();
-    if (dataDir.isEmpty()) {
-        if (error) *error = QStringLiteral("%1: data_dir is required").arg(path);
+    if (registrationDir.isEmpty()) return true;
+    const QDir reg(registrationDir);
+    if (!reg.exists()) {
+        if (error) *error = QStringLiteral("[instruments] dir %1 does not exist").arg(registrationDir);
         return false;
     }
-    for (const auto &v : o.value("instruments").toArray()) {
-        const QJsonObject i = v.toObject();
+    static const QRegularExpression nameRx(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
+    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s"};
+    for (const QString &file : reg.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
+        const QString path = reg.filePath(file);
         InstrumentConfig c;
-        c.name = i.value("name").toString();
+        c.name = file.chopped(5);
+        if (!nameRx.match(c.name).hasMatch()) {
+            if (error) *error = QStringLiteral("%1: an instrument name is 1-64 characters a-z 0-9 _ - (from the file name)").arg(path);
+            return false;
+        }
+        QJsonObject i;
+        if (!readJsonObject(path, &i, error)) return false;
+        for (auto it = i.begin(); it != i.end(); ++it)
+            if (!known.contains(it.key())) {
+                if (error) *error = QStringLiteral("%1: unknown field %2").arg(path, it.key());
+                return false;
+            }
         c.title = i.value("title").toString(c.name);
-        c.simulated = i.value("simulated").toBool();
-        c.keyFile = i.value("key_file").toString();
+        c.simulator = i.value("simulator").toString();
+        if (c.simulated() && c.simulator != QLatin1String("tem")) {
+            if (error) *error = QStringLiteral("%1: unknown simulator %2 (built in: tem)").arg(path, c.simulator);
+            return false;
+        }
         c.defaultTimeoutS = i.value("default_timeout_s").toInt(60);
         c.ackTimeoutS = i.value("ack_timeout_s").toInt(10);
         for (const auto &x : i.value("controllers").toArray()) c.controllers << x.toString();
         for (const auto &x : i.value("agent_networks").toArray()) {
             const auto subnet = QHostAddress::parseSubnet(x.toString());
             if (subnet.first.isNull()) {
-                if (error) *error = QStringLiteral("%1: invalid network %2").arg(c.name, x.toString());
+                if (error) *error = QStringLiteral("%1: invalid network %2").arg(path, x.toString());
                 return false;
             }
             c.agentNetworks << subnet;
         }
-        if (c.name.isEmpty() || c.name.contains(QLatin1Char('/')) || m_instruments.contains(c.name)) {
-            if (error) *error = QStringLiteral("%1: instrument names must be unique and not empty").arg(path);
-            return false;
-        }
-        if (!c.simulated) {
+        if (!c.simulated()) {
+            if (c.agentNetworks.isEmpty()) {
+                if (error) *error = QStringLiteral("%1: agent_networks is required (the agent's address or subnet)").arg(path);
+                return false;
+            }
+            c.keyFile = reg.filePath(c.name + QStringLiteral(".key"));
             QFile k(c.keyFile);
-            if (c.keyFile.isEmpty() || !k.open(QIODevice::ReadOnly)) {
-                if (error) *error = QStringLiteral("%1: cannot read key_file %2").arg(c.name, c.keyFile);
+            if (!k.open(QIODevice::ReadOnly)) {
+                if (error) *error = QStringLiteral("%1: cannot read the key %2").arg(c.name, c.keyFile);
                 return false;
             }
             c.key = QByteArray::fromBase64(k.readAll().trimmed());
             if (c.key.size() < 32) {
-                if (error) *error = QStringLiteral("%1: key_file must hold at least 32 bytes, base64").arg(c.name);
+                if (error) *error = QStringLiteral("%1: %2 must hold at least 32 bytes, base64").arg(c.name, c.keyFile);
                 return false;
             }
         }

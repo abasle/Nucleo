@@ -10,9 +10,10 @@
 import base64, hashlib, hmac, json, os, subprocess, sys, time, urllib.error, urllib.request, uuid
 
 BASE = sys.argv[1].rstrip("/") + "/api/v1"
+AGENT = os.path.basename(sys.argv[2]).removesuffix(".key")  # the instrument named by its key file
 KEY = base64.b64decode(open(sys.argv[2]).read().strip())
 PHASE = sys.argv[3]
-STATE = os.environ.get("NUCLEO_TEST_STATE", "/tmp/nucleo-log-test-%d.json" % os.getuid())
+STATE = os.environ.get("NUCLEO_TEST_STATE", "/tmp/nucleo-log-test-%s-%d.json" % (AGENT, os.getuid()))
 results = []
 
 
@@ -29,7 +30,7 @@ def call(method, path, body=None, agent=False):
         ts, nonce = str(int(time.time())), str(uuid.uuid4())
         canonical = "\n".join([method, "/api/v1" + path, ts, nonce, hashlib.sha256(data).hexdigest()]).encode()
         sig = base64.b64encode(hmac.new(KEY, canonical, hashlib.sha256).digest()).decode()
-        req.add_header("Authorization", f"Nucleo-HMAC instrument=temcontrol, ts={ts}, nonce={nonce}, sig={sig}")
+        req.add_header("Authorization", f"Nucleo-HMAC instrument={AGENT}, ts={ts}, nonce={nonce}, sig={sig}")
     else:
         cred = subprocess.run(["munge", "-n"], capture_output=True, text=True, check=True).stdout.strip()
         req.add_header("Authorization", "Munge " + cred)
@@ -48,7 +49,7 @@ def ev(kind, session, **data):
             "command_id": "", "data": dict(data, session=session)}
 
 
-TC = "/instruments/temcontrol"
+TC = f"/instruments/{AGENT}"
 LOG = TC + "/agent/log"
 
 if PHASE == "store":
@@ -71,6 +72,11 @@ if PHASE == "store":
     check("session_end with a session file stored", s == 200 and r["added"] == 1, r)
     s, r = call("POST", LOG, {"events": [ev("session_start", s2), ev("previous_session_unclean", s2, previous_session=s0)]}, agent=True)
     check("previous_session_unclean stored", s == 200 and r["added"] == 2, r)
+
+    huge = ev("note", s2, text="h" * (300 * 1024))
+    s, r = call("POST", LOG, {"events": [huge, ev("note", s2, text="small")]}, agent=True)
+    check("a line over 256 KiB is rejected by id, the rest stored",
+          s == 200 and r.get("added") == 1 and [x["id"] for x in r.get("rejected", [])] == [huge["id"]], (s, r.get("added"), r.get("rejected")))
 
     s, sess = call("GET", TC + "/sessions?limit=10")
     by = {x["session"]: x for x in sess["sessions"]}
@@ -96,7 +102,11 @@ if PHASE == "store":
     check("live stream has session notices only (no log lines)",
           (("session_start", s1) in notices and ("session_end", s1) in notices and not any(k == "sky_command" for k, _ in notices)), notices)
     s, status = call("GET", TC)
-    check("status reports log counts", status["log"]["events"] >= 9 and status["log"]["sessions"] >= 3, status.get("log"))
+    check("status reports log counts", status["log"]["events"] >= 10 and status["log"]["sessions"] >= 3, status.get("log"))
+
+    bigend = ev("session_end", str(uuid.uuid4()), samples=["s" * 1000] * 1500)
+    s, r = call("POST", LOG, {"events": [bigend]}, agent=True)
+    check("session_end up to 2 MiB accepted (1.5 MB session file)", s == 200 and r.get("added") == 1, (s, r))
 
     # Simulator: its runs and command lines are in its own log.
     call("POST", "/instruments/temcontrol-sim/commands", {"request_id": str(uuid.uuid4()), "command": "get_state"})

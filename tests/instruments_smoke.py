@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """End-to-end check of the instrument channel (docs/instruments.md) against a running Nucleo.
 
-Controller side through MUNGE (`munge -n`), and an HTTP agent for the real "temcontrol" slot that
-signs its requests with the HMAC key (from 127.0.0.1, allowed in the dev configuration).
+Controller side through MUNGE (`munge -n`) with the built-in simulator "temcontrol-sim", and an HTTP
+agent for the real instrument named by the key file (<name>.key) that signs its requests with that key
+(from 127.0.0.1, allowed in the dev configuration). Any registered instrument works the same way.
 
     tests/instruments_smoke.py http://127.0.0.1:8741 build/dev-instruments/temcontrol.key
+    tests/instruments_smoke.py http://127.0.0.1:8741 build/dev-instruments/scouteum.key
 """
-import base64, hashlib, hmac, json, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+import base64, hashlib, hmac, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
 
 BASE = sys.argv[1].rstrip("/") + "/api/v1"
-try:  # the agent part needs the "temcontrol" key; it is skipped when the key is not readable (production)
+AGENT = os.path.basename(sys.argv[2]).removesuffix(".key")
+try:  # the agent part needs the instrument's key; it is skipped when the key is not readable (production)
     KEY = base64.b64decode(open(sys.argv[2]).read().strip())
 except OSError as e:
     KEY = None
@@ -26,24 +29,28 @@ def munge():
     return subprocess.run(["munge", "-n"], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def call(method, path, body=None, auth="munge", timeout=40):
-    data = json.dumps(body).encode() if body is not None else b""
+def call(method, path, body=None, auth="munge", timeout=40, ts_offset=0, raw=None):
+    data = raw if raw is not None else json.dumps(body).encode() if body is not None else b""
     req = urllib.request.Request(BASE + path, data=data if method != "GET" else None, method=method)
     req.add_header("Content-Type", "application/json")
     if auth == "munge":
         req.add_header("Authorization", "Munge " + munge())
     elif auth == "agent":
-        ts, nonce = str(int(time.time())), str(uuid.uuid4())
+        ts, nonce = str(int(time.time()) + ts_offset), str(uuid.uuid4())
         canonical = "\n".join([method, "/api/v1" + path, ts, nonce, hashlib.sha256(data).hexdigest()]).encode()
         sig = base64.b64encode(hmac.new(KEY, canonical, hashlib.sha256).digest()).decode()
-        req.add_header("Authorization", f"Nucleo-HMAC instrument=temcontrol, ts={ts}, nonce={nonce}, sig={sig}")
+        req.add_header("Authorization", f"Nucleo-HMAC instrument={AGENT}, ts={ts}, nonce={nonce}, sig={sig}")
     elif auth is not None:
         req.add_header("Authorization", auth)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"{}")
+        body = e.read()
+        try:
+            return e.code, json.loads(body or b"{}")
+        except ValueError:
+            return e.code, {"raw": body[:200].decode(errors="replace")}
 
 
 def wait_status(inst, cid, want, secs=15):
@@ -147,14 +154,18 @@ done = wait_status("temcontrol-sim", to["id"], {"timed_out", "succeeded", "faile
 check("deadline passes -> timed_out", done["status"] == "timed_out", done)
 call("POST", SIM + "/commands", {"request_id": rid(), "command": "abort"})
 
-# --- HTTP agent for "temcontrol" with HMAC signatures
-TC = "/instruments/temcontrol"
+# --- HTTP agent for AGENT with HMAC signatures
+TC = f"/instruments/{AGENT}"
 if KEY is None:
     failed = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} passed (agent part skipped)")
     sys.exit(1 if failed else 0)
-s, e = call("POST", TC + "/agent/poll", {"agent": "x", "wait": 0}, auth="Nucleo-HMAC instrument=temcontrol, ts=1, nonce=a, sig=AAAA")
+s, e = call("POST", TC + "/agent/poll", {"agent": "x", "wait": 0}, auth=f"Nucleo-HMAC instrument={AGENT}, ts=1, nonce=a, sig=AAAA")
 check("agent: bad signature -> 401", s == 401, e)
+d = e.get("error", {}).get("details", {})
+check("401 carries the server clock and the allowed skew", abs(d.get("server_unix", 0) - time.time()) < 5 and d.get("max_skew_s") == 120 and d.get("server_time", "").endswith("Z"), e)
+s, e = call("POST", TC + "/agent/poll", {"agent": "x", "wait": 0}, auth="agent", ts_offset=-300)
+check("agent: ts 300 s behind -> 401 naming the clock", s == 401 and "120 s" in e["error"]["message"], e)
 s, h = call("POST", TC + "/agent/hello", {"agent": "smoke-agent", "version": "0", "commands": [{"name": "ping", "description": "test", "args": []}]}, auth="agent")
 check("agent hello accepted", s == 200 and h["agent"]["id"] == "smoke-agent", h)
 s, c = call("POST", TC + "/commands", {"request_id": rid(), "command": "ping", "args": {"n": 1}, "on_behalf_of": "smoketest"})
@@ -177,6 +188,30 @@ check("agent state accepted", s == 200 and call("GET", TC + "/state")[1]["state"
 before = call("GET", TC)[1]["last_seq"]
 s, same = call("POST", TC + "/agent/state", {"state": {"magnification": 1}}, auth="agent")
 check("identical state: 'unchanged', no new stream entry", same.get("unchanged") and call("GET", TC)[1]["last_seq"] == before, (same, before))
+
+# Sizes: one oversized event is rejected and the rest of the batch stored; batches up to 4 MiB.
+small = [{"id": str(uuid.uuid4()), "kind": "note", "command_id": "", "data": {"text": "x" * 1000}} for _ in range(300)]
+big = {"id": str(uuid.uuid4()), "kind": "note", "command_id": "", "data": {"text": "y" * (300 * 1024)}}
+s, r = call("POST", TC + "/agent/events", {"events": small + [big]}, auth="agent")
+check("events: 600 KiB batch accepted, the one line over 256 KiB rejected by id",
+      s == 200 and r.get("added") == 300 and [x["id"] for x in r.get("rejected", [])] == [big["id"]], (s, {k: v for k, v in r.items() if k != "rejected"}))
+s, r = call("POST", TC + "/agent/events", raw=json.dumps({"events": [big] * 14}).encode(), auth="agent")
+check("events: body over 4 MiB -> 413", s == 413 and r["error"]["code"] == "too_large", (s, r))
+s, r = call("POST", TC + "/agent/state", raw=json.dumps({"state": {"pad": "z" * (300 * 1024)}}).encode(), auth="agent")
+check("state: body over 256 KiB -> 413", s == 413, (s, r))
+
+# goodbye: offline at once, back online at the next request.
+poller = threading.Thread(target=lambda: call("POST", TC + "/agent/poll", {"agent": "smoke-agent", "wait": 20}, auth="agent"))
+t0 = time.time()
+poller.start()
+time.sleep(0.5)
+check("agent online while polling", call("GET", TC)[1]["online"])
+s, g = call("POST", TC + "/agent/goodbye", {"session": "smoke-session"}, auth="agent")
+poller.join(5)
+st = call("GET", TC)[1]
+check("goodbye -> offline at once; the held poll answered", s == 200 and not st["online"] and not poller.is_alive() and time.time() - t0 < 5, (s, g, st["online"]))
+call("POST", TC + "/agent/poll", {"agent": "smoke-agent", "wait": 0}, auth="agent")
+check("next poll -> online again", call("GET", TC)[1]["online"])
 
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")

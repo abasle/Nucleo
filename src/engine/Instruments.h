@@ -16,19 +16,21 @@ namespace nucleo {
 class SimulatedTem;
 class InstrumentLog;
 
-// Instrument channel (docs/instruments.md): controllers send commands; an agent (TemControl, or the
-// built-in simulator) takes them; replies, events, state and command changes form one ordered
+// Instrument channel (docs/instruments.md): controllers send commands; an agent (an instrument's
+// control program, e.g. TemControl or Scouteum, or the built-in simulator) takes them; replies, events, state and command changes form one ordered
 // stream per instrument. Everything is logged and kept on disk.
+// One registration file <dir>/<name>.json; the agent's key is <dir>/<name>.key (docs/instruments.md §1).
 struct InstrumentConfig {
     QString name;
     QString title;
-    bool simulated = false;
+    QString simulator; // built-in simulator ("tem"); empty: a real agent with a key
     QList<QPair<QHostAddress, int>> agentNetworks;
     QString keyFile;
-    QByteArray key; // HMAC key (base64-decoded content of key_file)
+    QByteArray key; // HMAC key (base64-decoded content of <name>.key)
     QStringList controllers;
     int defaultTimeoutS = 60;
     int ackTimeoutS = 10;
+    bool simulated() const { return !simulator.isEmpty(); }
 };
 
 struct InstrumentCommand {
@@ -85,6 +87,8 @@ public:
     InstrumentResult reply(const QJsonObject &body, const QString &address);
     InstrumentResult events(const QJsonArray &events, const QString &address);
     InstrumentResult postState(const QJsonObject &body, const QString &address);
+    // The agent is closing: shown offline at once (docs/instruments.md §6).
+    InstrumentResult goodbye(const QJsonObject &body, const QString &address);
     // Log lines and run sessions (docs/instruments.md §6.1): stored per session, not in the live stream.
     InstrumentResult log(const QJsonArray &events, const QString &address);
 
@@ -155,8 +159,9 @@ class InstrumentHub : public QObject {
 public:
     explicit InstrumentHub(QObject *parent = nullptr);
     ~InstrumentHub() override;
-    // instruments.json (docs/instruments.md §1). An empty path: no instruments.
-    bool load(const QString &configPath, QString *error);
+    // registrationDir: <name>.json and <name>.key per instrument (docs/instruments.md §1); empty: no
+    // instruments. dataDir: <root>/.nucleo/instruments, one folder per instrument.
+    bool load(const QString &registrationDir, const QString &dataDir, QString *error);
     Instrument *get(const QString &name) const { return m_instruments.value(name); }
     QStringList names() const;
     QString bootId() const { return m_bootId; }

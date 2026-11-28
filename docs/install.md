@@ -65,14 +65,12 @@ Read-only NFS export to the SLURM nodes (`/etc/exports` on nusbf, then `exportfs
 
 ## 4. Configuration (`/etc/nucleo`)
 
-`nucleo-launch` reads `nucleo.conf` and the registration files **as the asking user**, so they must be readable by everyone and writable by root only; they hold no secrets. The folder `/etc/nucleo` must then be searchable by all. `instruments.json` and the instrument keys are read only by the service (`nucleo`).
+`nucleo-launch` reads `nucleo.conf` and the registration files **as the asking user**, so they must be readable by everyone and writable by root only; they hold no secrets. The folder `/etc/nucleo` must then be searchable by all. The instrument registrations and keys (`/etc/nucleo/instruments`) are read only by the service (`nucleo`).
 
 ```
 # chmod 0755 /etc/nucleo
 # install -d -o root -g root -m 0755 /etc/nucleo/apps
 # install -d -o root -g nucleo -m 0750 /etc/nucleo/instruments
-# openssl rand -base64 32 > /etc/nucleo/instruments/temcontrol.key
-# chown root:nucleo /etc/nucleo/instruments/temcontrol.key && chmod 0640 /etc/nucleo/instruments/temcontrol.key
 ```
 
 (`mariadb.secret` stays 0600 nucleo:nucleo. The TemControl key is copied to the Windows PC by the user, into a file readable only by TemControl's account.)
@@ -101,10 +99,8 @@ max_gpus=0
 [slurm]
 poll_interval_s=15
 lost_after_s=600
-[logs]
-dir=/home/local/nusbf/MFF-core/nucleo/.nucleo/logs
 [instruments]
-config=/etc/nucleo/instruments.json
+dir=/etc/nucleo/instruments
 [access]
 admins=namlb
 users_group=DomainUsers
@@ -114,20 +110,27 @@ nucleo_launch=/opt/nucleo/0.1.0/libexec/nucleo/nucleo-launch
 plugins=/opt/nucleo/0.1.0/lib/nucleo/plugins
 ```
 
-`/etc/nucleo/instruments.json` (root:nucleo 0640):
+The storage root is the only data location: Nucleo writes its service logs to `<root>/.nucleo/logs` and instrument data to `<root>/.nucleo/instruments/<name>/`. Moving the data means changing `[storage] root` only.
 
-```json
-{
-  "data_dir": "/home/local/nusbf/MFF-core/nucleo/.nucleo/instruments",
-  "instruments": [
-    {"name": "temcontrol", "title": "TemControl", "simulated": false,
-     "agent_networks": ["192.168.1.0/24"], "key_file": "/etc/nucleo/instruments/temcontrol.key",
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10},
-    {"name": "temcontrol-sim", "title": "TemControl (simulated)", "simulated": true,
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10}
-  ]
-}
+Instruments (`docs/instruments.md` §1): one `<name>.json` and one `<name>.key` per instrument in `/etc/nucleo/instruments` (root:nucleo 0640 each). Adding one needs no code; Nucleo reads them when it starts.
+
 ```
+# openssl rand -base64 32 > /etc/nucleo/instruments/temcontrol.key
+# cat > /etc/nucleo/instruments/temcontrol.json <<'EOF'
+{"title": "TemControl", "agent_networks": ["192.168.1.0/24"], "controllers": ["namlb"],
+ "default_timeout_s": 60, "ack_timeout_s": 10}
+EOF
+# cat > /etc/nucleo/instruments/temcontrol-sim.json <<'EOF'
+{"title": "TemControl (simulated)", "simulator": "tem", "controllers": ["namlb"],
+ "default_timeout_s": 60, "ack_timeout_s": 10}
+EOF
+# chown root:nucleo /etc/nucleo/instruments/* && chmod 0640 /etc/nucleo/instruments/*
+# systemctl restart nucleo
+```
+
+The key is copied by the user to the instrument PC, into a file readable only by the agent's account (`docs/instrument-agent.md` §3).
+
+`tools/production-config.sh` writes `nucleo.conf` and these registrations for `install-production.sh` and `update-production.sh`.
 
 No app is registered yet (`/etc/nucleo/apps` empty) until CrystalEye's tools exist; the demo app is used only for the acceptance test (§7).
 
@@ -194,7 +197,7 @@ Then, as a second facility user (not namlb), through the API with that user's MU
 - the job's three records agree (`nucleo check` reports 0 issues);
 - `journalctl -u nucleo` and `<root>/.nucleo/logs/nucleo-ddMMyyyy.log` show no error; `journalctl -t sudo` shows the `nucleo-launch` calls.
 
-Instruments: `tests/instruments_smoke.py http://127.0.0.1:8740 /etc/nucleo/instruments/temcontrol.key` (needs read access to the key: run as root, or skip the agent part).
+Instruments: `tests/instruments_smoke.py http://127.0.0.1:8740 /etc/nucleo/instruments/temcontrol.key` (needs read access to the key: run as root, or skip the agent part). The instrument is named by the key file.
 
 Then `# rm /etc/nucleo/apps/demo.json && systemctl restart nucleo`.
 
@@ -207,3 +210,7 @@ Then `# rm /etc/nucleo/apps/demo.json && systemctl restart nucleo`.
 ```
 
 The storage root and `/opt/nucleo` can stay (no process uses them once the service is stopped).
+
+## 9. Update
+
+After a release build and ctest (as namlb): `sudo bash tools/update-production.sh`. It installs the programs into `/opt/nucleo/<version>`, rewrites `nucleo.conf` from `tools/production-config.sh` (keeping a dated backup), registers the shipped instruments if they are missing (an existing registration or key is kept), restarts `nucleo` and shows its health and its instrument lines in the journal.

@@ -28,6 +28,9 @@ namespace nucleo {
 
 namespace {
 using Status = QHttpServerResponder::StatusCode;
+constexpr qsizetype kMaxBodyBytes = 256 * 1024;
+constexpr qsizetype kMaxAgentBatchBytes = 4 * 1024 * 1024; // agent /log and /events
+constexpr int kMaxSkewS = 120; // agent signature ts against the server clock
 
 QJsonObject summary(const Job &j, const QString &jobDir)
 {
@@ -174,7 +177,7 @@ bool Api::verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *
     if (f.value("instrument") != inst->config().name) { *error = QStringLiteral("signature is for another instrument"); return false; }
     bool ok = false;
     const qint64 ts = f.value("ts").toLongLong(&ok);
-    if (!ok || std::llabs(QDateTime::currentSecsSinceEpoch() - ts) > 120) { *error = QStringLiteral("ts missing or more than 120 s from the server clock"); return false; }
+    if (!ok || std::llabs(QDateTime::currentSecsSinceEpoch() - ts) > kMaxSkewS) { *error = QStringLiteral("ts missing or more than %1 s from the server clock").arg(kMaxSkewS); return false; }
     const QByteArray message = req.url().path().toUtf8() + '\n';
     const QByteArray methodName = req.method() == QHttpServerRequest::Method::Post ? "POST" : "GET";
     const QByteArray canonical = methodName + '\n' + message + f.value("ts").toUtf8() + '\n' + f.value("nonce").toUtf8() + '\n'
@@ -216,7 +219,11 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     auto replyResult = [reply](const Result &r) mutable { reply(r.http, r.toJson()); };
     auto fail = [replyResult](int http, const QString &code, const QString &msg) mutable { replyResult(Result::fail(http, code, msg)); };
 
-    if (req.body().size() > 256 * 1024) { fail(413, "too_large", QStringLiteral("request body larger than 256 KiB")); return; }
+    // Agents' log and event batches may be larger (each line is limited separately, docs/instrument-agent.md §5).
+    const bool agentBatch = p.size() == 6 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
+                            && (p[5] == QLatin1String("log") || p[5] == QLatin1String("events"));
+    const qsizetype maxBody = agentBatch ? kMaxAgentBatchBytes : kMaxBodyBytes;
+    if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
     const QStringList r = p.mid(2);
     auto parseBody = [&req](QJsonObject *out) {
@@ -227,15 +234,21 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         return true;
     };
 
-    // ---- instrument agents (TemControl): own networks and HMAC signature, docs/instruments.md §6
+    // ---- instrument agents: own networks and HMAC signature, docs/instrument-agent.md
     if (r.size() == 4 && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
         Instrument *inst = m_instruments ? m_instruments->get(r[1]) : nullptr;
-        if (!inst || inst->config().simulated) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
+        if (!inst || inst->config().simulated()) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
         bool inNetwork = false;
         for (const auto &n : inst->config().agentNetworks) inNetwork = inNetwork || req.remoteAddress().isInSubnet(n);
         QString e;
         if (!inNetwork) { fail(403, "forbidden", QStringLiteral("address not allowed for this instrument's agent")); return; }
-        if (!verifyAgent(req, inst, &e)) { log->insert("auth_error", e); fail(401, "forbidden", e); return; }
+        if (!verifyAgent(req, inst, &e)) {
+            log->insert("auth_error", e);
+            // The server clock, so that an agent can log its offset and correct its ts.
+            replyResult(Result::fail(401, QStringLiteral("forbidden"), e,
+                                     {{"server_time", isoNow()}, {"server_unix", QDateTime::currentSecsSinceEpoch()}, {"max_skew_s", kMaxSkewS}}));
+            return;
+        }
         log->insert("agent", inst->config().name);
         QJsonObject body;
         if (method != QHttpServerRequest::Method::Post || !parseBody(&body)) { fail(400, "bad_request", QStringLiteral("POST with a JSON object body")); return; }
@@ -256,8 +269,13 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         if (r[3] == QLatin1String("reply")) { answer(inst->reply(body, addr)); return; }
-        if (r[3] == QLatin1String("events")) { answer(inst->events(body.value("events").toArray(), addr)); return; }
+        if (r[3] == QLatin1String("events")) {
+            if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
+            answer(inst->events(body.value("events").toArray(), addr));
+            return;
+        }
         if (r[3] == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
+        if (r[3] == QLatin1String("goodbye")) { answer(inst->goodbye(body, addr)); return; }
         if (r[3] == QLatin1String("log")) {
             if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
             answer(inst->log(body.value("events").toArray(), addr));

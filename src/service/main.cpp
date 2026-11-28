@@ -76,7 +76,7 @@ int main(int argc, char **argv)
         config.storageRoot = option(a, QStringLiteral("--storage"));
         config.registrationDirs = {option(a, QStringLiteral("--apps"))};
         config.httpPort = option(a, QStringLiteral("--port")).toInt();
-        config.logsDir = config.storageRoot + QStringLiteral("/.nucleo-logs");
+        config.deriveFromRoot();
         config.nucleoRun = QCoreApplication::applicationDirPath() + QStringLiteral("/nucleo-run");
         config.pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/../lib/nucleo/plugins");
         config.nucleoLaunch = QCoreApplication::applicationDirPath() + QStringLiteral("/../libexec/nucleo/nucleo-launch");
@@ -97,7 +97,6 @@ int main(int argc, char **argv)
         QSettings s(config.sourceFile, QSettings::IniFormat);
         s.setValue("storage/root", config.storageRoot);
         s.setValue("apps/registration_dirs", config.registrationDirs);
-        s.setValue("logs/dir", config.logsDir);
         s.setValue("paths/nucleo_run", config.nucleoRun);
         s.setValue("paths/nucleo_launch", config.nucleoLaunch);
         s.setValue("paths/plugins", config.pluginDir);
@@ -136,7 +135,7 @@ int main(int argc, char **argv)
         return 1;
     }
     InstrumentHub instruments;
-    if (!instruments.load(config.instrumentsConfig, &error)) {
+    if (!instruments.load(config.instrumentsDir, config.instrumentsDataDir, &error)) {
         qCritical().noquote() << "instruments:" << error;
         return 1;
     }

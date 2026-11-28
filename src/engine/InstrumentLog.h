@@ -13,6 +13,10 @@ namespace nucleo {
 // a restart of Nucleo or of the agent. No size or count limit.
 class InstrumentLog {
 public:
+    // Size of one line (compact JSON as received); larger lines are rejected, the rest of the batch is stored.
+    static constexpr qsizetype kMaxLineBytes = 256 * 1024;
+    static constexpr qsizetype kMaxSessionEndBytes = 2 * 1024 * 1024; // session_end carries the session file
+
     explicit InstrumentLog(QString dir);
     ~InstrumentLog();
     bool open(QString *error);

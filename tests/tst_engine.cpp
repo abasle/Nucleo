@@ -71,7 +71,7 @@ private slots:
         QFile f(conf);
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write(QStringLiteral("[storage]\nroot=%1/storage\n[apps]\nregistration_dirs=%2\n[local]\nmax_cpus=4\nmax_jobs=4\n"
-                               "[slurm]\npoll_interval_s=2\n[logs]\ndir=%1/logs\n[access]\nusers_group=DomainUsers\n"
+                               "[slurm]\npoll_interval_s=2\n[access]\nusers_group=DomainUsers\n"
                                "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
                                "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n")
                     .arg(m_dir.path(), QStringLiteral(DEMO_APPS_DIR), QStringLiteral(NUCLEO_RUN), QStringLiteral(NUCLEO_LAUNCH),

@@ -1,5 +1,7 @@
 #include "Config.h"
 
+#include "nucleo/core/Paths.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
@@ -42,10 +44,9 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.maxGpus = s.value("local/max_gpus", c.maxGpus).toInt();
     c.slurmPollS = s.value("slurm/poll_interval_s", c.slurmPollS).toInt();
     c.slurmLostS = s.value("slurm/lost_after_s", c.slurmLostS).toInt();
-    c.logsDir = s.value("logs/dir").toString();
     c.admins = list(s, "access/admins");
     c.clientsFile = s.value("access/clients_file").toString();
-    c.instrumentsConfig = s.value("instruments/config").toString();
+    c.instrumentsDir = s.value("instruments/dir").toString();
     c.nucleoRun = s.value("paths/nucleo_run").toString();
     c.pluginDir = s.value("paths/plugins").toString();
     c.nucleoLaunch = s.value("paths/nucleo_launch").toString();
@@ -59,12 +60,28 @@ bool Config::load(const QString &path, Config *out, QString *error)
         if (error) *error = QStringLiteral("%1: [storage] root is not set (run nucleo --init)").arg(path);
         return false;
     }
-    if (c.logsDir.isEmpty() || c.nucleoRun.isEmpty() || c.pluginDir.isEmpty() || c.nucleoLaunch.isEmpty() || c.registrationDirs.isEmpty()) {
-        if (error) *error = QStringLiteral("%1: [logs] dir, [paths] nucleo_run, [paths] nucleo_launch, [paths] plugins and [apps] registration_dirs are required").arg(path);
+    for (const char *removed : {"logs/dir", "instruments/config"}) {
+        if (s.contains(QLatin1String(removed))) {
+            if (error) *error = QStringLiteral("%1: [%2 was removed: Nucleo's data goes under [storage] root (<root>/.nucleo/logs, "
+                                               "<root>/.nucleo/instruments); instruments are registered in [instruments] dir (docs/install.md §4)")
+                                    .arg(path, QString::fromLatin1(removed).replace(QLatin1Char('/'), QStringLiteral("] ")));
+            return false;
+        }
+    }
+    c.deriveFromRoot();
+    if (c.nucleoRun.isEmpty() || c.pluginDir.isEmpty() || c.nucleoLaunch.isEmpty() || c.registrationDirs.isEmpty()) {
+        if (error) *error = QStringLiteral("%1: [paths] nucleo_run, [paths] nucleo_launch, [paths] plugins and [apps] registration_dirs are required").arg(path);
         return false;
     }
     *out = c;
     return true;
+}
+
+void Config::deriveFromRoot()
+{
+    const StorageLayout layout(storageRoot);
+    logsDir = layout.dataDir() + QStringLiteral("/logs");
+    instrumentsDataDir = layout.dataDir() + QStringLiteral("/instruments");
 }
 
 QString Config::mariaPassword() const

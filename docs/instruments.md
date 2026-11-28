@@ -8,7 +8,7 @@ cryoEM React GUI ⇄ cryoEM backend (Node, nusbf) ⇄ Nucleo (nusbf) ⇄ instrum
 
 Two kinds of clients:
 - **Controllers** (the cryoEM backend; later desktop windows): send commands, read status, follow the stream. Authenticated with MUNGE.
-- **Agents** (TemControl): one per instrument; connects *outbound* to Nucleo, takes commands, sends acknowledgements, replies, state and events. Authenticated with an HMAC key (§6), because MUNGE does not exist on Windows.
+- **Agents** (an instrument's control program: TemControl, Scouteum, …): one per instrument; connects *outbound* to Nucleo, takes commands, sends acknowledgements, replies, state and events. Authenticated with an HMAC key (§6), because MUNGE does not exist on Windows.
 
 Nucleo relays: it does not interpret instrument commands, except for the built-in simulator (§8).
 
@@ -16,22 +16,24 @@ Everything is under `http://<nucleo>:<port>/api/v1/instruments`. JSON in and out
 
 ## 1. Instruments
 
-Configured on the Nucleo server in `instruments.json` (path from `[instruments] config` in `nucleo.conf`):
+Each instrument is **registered by two files** in the folder `[instruments] dir` of `nucleo.conf` (`/etc/nucleo/instruments` on nusbf, root:nucleo 0750), read when Nucleo starts. Adding an instrument needs no code:
 
-```json
-{
-  "data_dir": "/var/lib/nucleo/instruments",
-  "instruments": [
-    {"name": "temcontrol", "title": "Krios TemControl", "simulated": false,
-     "agent_networks": ["192.168.1.0/24"], "key_file": "/etc/nucleo/instruments/temcontrol.key",
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10},
-    {"name": "temcontrol-sim", "title": "TemControl (simulated)", "simulated": true,
-     "controllers": ["namlb"], "default_timeout_s": 60, "ack_timeout_s": 10}
-  ]
-}
-```
+- `<name>.json` (root:nucleo 0640), the registration:
+  ```json
+  {"title": "TemControl", "agent_networks": ["192.168.1.0/24"], "controllers": ["namlb"],
+   "default_timeout_s": 60, "ack_timeout_s": 10}
+  ```
+- `<name>.key` (root:nucleo 0640): the agent's HMAC key, one line of base64 (`openssl rand -base64 32`). It is required unless the instrument is a built-in simulator.
 
-`controllers`: Unix user names allowed to command the instrument (from the MUNGE credential). Nucleo admins (`[access] admins`) may too.
+- `<name>` comes from the file name: 1–64 characters, `a-z 0-9 _ -`.
+- `agent_networks`: the addresses the agent may connect from (required for a real agent).
+- `controllers`: the Unix user names allowed to command the instrument (from the MUNGE credential). Nucleo admins (`[access] admins`) may too.
+- `"simulator": "tem"` makes the instrument Nucleo's built-in TEM simulator (§8; no key, no agent).
+- Unknown fields are refused, so a misspelt field stops Nucleo with an error naming it.
+
+Everything Nucleo stores for an instrument is in **`<storage root>/.nucleo/instruments/<name>/`**: the stream, messages, commands, state and log. The storage root (`[storage] root`) is the only location setting; on nusbf it is `/home/local/nusbf/MFF-core/nucleo`.
+
+Registered today: `temcontrol` (TemControl, the Krios), `temcontrol-sim` (simulator). Scouteum's agent uses the same API (`docs/instrument-agent.md`); it is registered once its PC's address is known.
 
 ## 2. Controller authentication
 
@@ -131,57 +133,27 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 - `GET /instruments/{name}/sessions/{session}/file` → the session file sent with `session_end` (404 if none).
 - `GET /instruments/{name}/log?session=<id>&kind=<kind>&after=<seq>&limit=<≤5000, default 500>` → `{"entries": [{seq, id, session, time, received, kind, data}], "last_seq": n}`, oldest first. `seq` rises with each stored line (per instrument); page or follow with `after` = the last `seq` received.
 
-## 6. Agent side (TemControl)
+## 6. Agent side
 
-Authentication, **decided by the user on 28/11/2026**: HMAC-SHA256 signature on every agent request with a per-instrument key, a timestamp window of ±120 s, a single-use nonce, and the source address limited to `agent_networks` (192.168.1.0/24 for `temcontrol`). The key (32 random bytes, base64) is in `key_file` on nusbf (root:nucleo 0640) and in a file on the Windows PC readable only by TemControl's account. The key never travels; a signature is valid once.
+**The agent API (signature, endpoints, sizes, answers, rules) is in `docs/instrument-agent.md`**, the same for every instrument. Summary:
 
-```
-Authorization: Nucleo-HMAC instrument=<name>, ts=<unix seconds>, nonce=<uuid>, sig=<base64>
-sig = HMAC-SHA256(key, METHOD + "\n" + PATH + "\n" + ts + "\n" + nonce + "\n" + hex(SHA-256(body)))
-```
-
-Refused (401) when `ts` is more than 120 s from Nucleo's clock, or the nonce was seen in the last 10 minutes. (.NET: `System.Security.Cryptography.HMACSHA256`.) TLS can be added later without changing this.
-
-Details for the agent's implementation:
-- `PATH` is the URL path exactly as sent, without the query string (agent requests have none), e.g. `/api/v1/instruments/temcontrol/agent/poll`.
-- `hex(SHA-256(body))` is lower-case hex of the exact bytes sent as the body (an empty body hashes the empty string).
-- `ts` is decimal Unix seconds (UTC); `nonce` any unique string, a new UUID per request is fine; `sig` standard base64 with padding. The PC's clock must be within 120 s of nusbf's (Windows Time service).
-- The key file holds the key in base64; the key bytes are the decoded value.
-- Test vector (made with the reference signer in `tests/instruments_smoke.py`, which the service accepts):
-  key (base64) `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=` (bytes 0..31), method `POST`, path `/api/v1/instruments/temcontrol/agent/poll`, ts `1795870000`, nonce `00000000-0000-4000-8000-000000000000`, body `{"agent":"temcontrol-pc","wait":25}` →
-  SHA-256(body) `db6205faf9d2332a5356f36aed1b193751e795f2661f51c77156336379952381`,
-  sig `LLyh1x54HfbZdboGWlFvzg9p960s+rKDbus6he5oYjY=`.
-- Agent duties: keep replies and events (with their ids) while Nucleo is unreachable and resend them in order; ignore a command id already received (a command delivered but not acknowledged is delivered again with the same id); acknowledge a command as soon as it is accepted; poll again at once after each answer.
-
-Endpoints (all `POST`, JSON body):
-- `/instruments/{name}/agent/hello` `{"agent": "<id>", "version": "...", "commands": [{"name", "description", "args"}]}` — at start and when the command list changes.
-- `/instruments/{name}/agent/poll` `{"agent": "<id>", "wait": 25}` → `{"commands": [{"id", "command", "args", "deadline", "attempt"}]}`; held up to `wait` (max 25) s when nothing is queued. Polling keeps the agent `online`.
-- `/instruments/{name}/agent/ack` `{"ids": ["c-000042"]}`
-- `/instruments/{name}/agent/reply` `{"id": "c-000042", "ok": true, "result": {...}}` or `{"id": ..., "ok": false, "error": "..."}`. Idempotent by `id`.
-- `/instruments/{name}/agent/events` `{"events": [{"id": "<uuid>", "time": "...", "kind": "...", "command_id": "...", "data": {...}}]}` — batched; duplicates (same `id`) are dropped, so an agent can resend its offline queue safely.
-- `/instruments/{name}/agent/state` `{"time": "...", "state": {...}}` — full snapshot. A snapshot identical to the previous one is answered `{"unchanged": true}`, logged as unchanged, and adds no stream entry.
-- `/instruments/{name}/agent/log` — the agent's log lines and run sessions (§6.1).
+- Authentication, **decided by the user on 28/11/2026**: an HMAC-SHA256 signature on every agent request with the instrument's key, a timestamp window of ±120 s, and a single-use nonce. The source address is limited to `agent_networks`. The key never travels, and a signature is valid once. Every `401` gives Nucleo's clock in `error.details` (`server_time`, `server_unix`, `max_skew_s`).
+- Endpoints (`POST /instruments/{name}/agent/...`): `hello`, `poll`, `ack`, `reply`, `events` (live stream), `state` (identical snapshots answered `unchanged`), `log` (§6.1) and `goodbye` (offline at once).
 
 ### 6.1 Log lines and run sessions (28/11/2026)
 
-`POST /instruments/{name}/agent/log` `{"events": [{"id": "<uuid>", "time": "<ISO 8601 UTC>", "kind": "<name>", "data": {"session": "<run uuid>", ...}}]}` → `{"added": n, "duplicates": m, "rejected": [{"id", "reason"}]}`.
+`POST /instruments/{name}/agent/log` `{"events": [{"id", "time", "kind", "data": {"session", ...}}]}` → `{"added", "duplicates", "rejected": [{"id", "reason"}]}`.
 
-- Every line is **stored**, not put in the live stream: one folder per run, `<data_dir>/<name>/log/sessions/<session>/events.jsonl` (each line as received, with Nucleo's `seq` and `received` time), indexed in `<data_dir>/<name>/log/log.sqlite` (rebuilt from the folders if missing). No count, size or age limit.
-- `data.session` (letters, digits, `-`, `_`, at most 64) names the run; lines without a valid one go to `no-session`.
-- `id` (1–128 characters) is stored once: a resent id is counted in `duplicates` and not stored again, **also after a restart of Nucleo or of the agent** (the index keeps every id). `kind` 1–64 characters. Lines without an id or kind are `rejected`; the rest of the batch is stored.
-- Run sessions, by `kind`:
-  - `session_start`: the run started (its `data` is kept as `start_data`);
-  - `session_end`: the run closed; `data` is the whole session file, stored as `session_end.json` in the run's folder (the line itself points to it);
-  - `previous_session_unclean`: `data.previous_session` names an earlier run that ended without closing; that run is marked `unclean`.
-  These three also put a small notice in the live stream (`type: event`, `data: {kind, session, log_seq}`), so a GUI sees runs start and end.
-- Body ≤ 256 KiB (§9); batches of a few hundred lines. Tested: 30 000 lines in batches of 300 stored in 5.2 s on nusbf.
-- `/agent/events` stays for live events that a GUI follows (e.g. a command's progress); they go to the stream.
+- Every line is **stored**, not put in the live stream, with one folder per run: `<storage root>/.nucleo/instruments/<name>/log/sessions/<session>/events.jsonl` (each line as received, with Nucleo's `seq` and `received` time). The index is `log/log.sqlite`, rebuilt from the folders if it is missing. There is no count, size or age limit.
+- An `id` is stored once, also across restarts. `session_start`, `session_end` (the whole session file, stored as `session_end.json`) and `previous_session_unclean` (marks the earlier run `unclean`) also put a small notice in the live stream.
+- Lines over 256 KiB (2 MiB for `session_end`), or without an `id` or `kind`, are `rejected`, and the rest of the batch is stored.
+- Tested: 30 000 lines in batches of 300 stored in 5.2 s on nusbf.
 
-Nothing is lost while either side is offline: Nucleo keeps queued commands (to their deadline) on disk; the agent keeps its replies and events and resends them with their ids when Nucleo is reachable again.
+Nothing is lost while either side is offline: Nucleo keeps queued commands (to their deadline) on disk, and the agent keeps its replies, events and log lines and resends them with their ids.
 
 ## 7. Logging (who sent what, when)
 
-Every message in either direction is appended to `<data_dir>/<name>/messages-<ddMMyyyy>.jsonl`: time, direction (`controller→nucleo`, `nucleo→agent`, `agent→nucleo`), who (MUNGE user and `on_behalf_of`, or agent id), source address, kind, command id, payload. The stream itself is in `<data_dir>/<name>/stream-<ddMMyyyy>.jsonl`; open commands and the last state are in `commands.json` and `state.json` (rewritten at each change). Errors go to `nucleo.log`; every HTTP request also goes to `requests-<ddMMyyyy>.jsonl`.
+Every message in either direction is appended to `<storage root>/.nucleo/instruments/<name>/messages-<ddMMyyyy>.jsonl`: time, direction (`controller→nucleo`, `nucleo→agent`, `agent→nucleo`), who (MUNGE user and `on_behalf_of`, or agent id), source address, kind, command id, payload. The stream itself is in `stream-<ddMMyyyy>.jsonl` in the same folder; open commands and the last state are in `commands.json` and `state.json` (rewritten at each change). Errors go to `<storage root>/.nucleo/logs/nucleo-ddMMyyyy.log`; every HTTP request also goes to `requests-<ddMMyyyy>.jsonl`.
 
 ## 8. Simulated TemControl (`temcontrol-sim`)
 
@@ -208,7 +180,7 @@ Offline test: `POST /instruments/temcontrol-sim/simulator` `{"online": false}` (
 
 ## 9. Limits and errors
 
-- Request body ≤ 256 KiB (`413 too_large`). Long-poll `wait` ≤ 30 s (controllers), ≤ 25 s (agents).
+- Request body ≤ 256 KiB (`413 too_large`); agent `/log` and `/events` batches ≤ 4 MiB, each line ≤ 256 KiB (`session_end` ≤ 2 MiB). Long-poll `wait` ≤ 30 s (controllers), ≤ 25 s (agents).
 - Error shape (all Nucleo endpoints): `{"error": {"code": "...", "message": "...", "details": {...}}}`.
-- Dev service for testing: `http://127.0.0.1:8741` on nusbf (TCP; started from the `nucleo` session's build). It listens on all addresses so that a TemControl agent on 192.168.1.0/24 can reach it; controller endpoints accept only `[http] allowed_networks` (127.0.0.1 and 192.168.1.0/24 in development) and a MUNGE credential.
+- Dev service for testing: `http://127.0.0.1:8741` on nusbf (TCP; started from the `nucleo` session's build). It listens on all addresses so that an agent on 192.168.1.0/24 can reach it; controller endpoints accept only `[http] allowed_networks` (127.0.0.1 and 192.168.1.0/24 in development) and a MUNGE credential.
 - Errors for MUNGE give unmunge's own status, e.g. `MUNGE credential refused: Replayed credential (17)`.

@@ -21,9 +21,10 @@ struct Config {
     int maxGpus = 0;
     int slurmPollS = 15;
     int slurmLostS = 600;
-    QString logsDir;
+    QString logsDir;          // <root>/.nucleo/logs (derived from the root, not a setting)
+    QString instrumentsDataDir; // <root>/.nucleo/instruments (derived from the root)
     QStringList admins;
-    QString instrumentsConfig; // instruments.json (docs/instruments.md)
+    QString instrumentsDir; // instrument registrations: <name>.json and <name>.key (docs/instruments.md §1)
     QString clientsFile;   // service tokens (MFF), design §11.1
     bool localMode = false; // nucleo --local: 127.0.0.1, own user only
     QString nucleoRun;   // path of nucleo-run
@@ -34,6 +35,8 @@ struct Config {
     QString sourceFile;
 
     static bool load(const QString &path, Config *out, QString *error);
+    // Everything Nucleo stores goes under the storage root; the derived folders follow it.
+    void deriveFromRoot();
     QString mariaPassword() const; // read from mariaPasswordFile
 };
 
