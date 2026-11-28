@@ -4,3 +4,4 @@ CLAUDE.local.md
 build/
 build-*/
 *.user
+__pycache__/
