@@ -1,8 +1,12 @@
 #include "nucleo/core/Job.h"
 #include "nucleo/core/Paths.h"
+#include "nucleo/core/Skill.h"
 #include "nucleo/core/TaskSpec.h"
 
 #include <QJsonDocument>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace nucleo;
@@ -83,6 +87,57 @@ private slots:
         ps.append(QJsonObject{{"id", "f"}, {"type", "float"}});
         badType["params"] = ps;
         QVERIFY(!TaskSpec::fromJson(badType, &s, &e)); // CREMP's unrendered types are refused
+    }
+
+    // AI skills (docs/ai-link.md §3): mff-ai's SKILL.md format plus skill.json, every field checked.
+    void skills()
+    {
+        QTemporaryDir tmp;
+        auto write = [&](const QString &name, const QByteArray &md, const QByteArray &json, const QString &extra = {}) {
+            const QString d = tmp.path() + QLatin1Char('/') + name;
+            QDir(d).removeRecursively();
+            QDir().mkpath(d);
+            QFile f(d + QStringLiteral("/SKILL.md"));
+            if (!f.open(QIODevice::WriteOnly)) return QString();
+            f.write(md);
+            f.close();
+            QFile g(d + QStringLiteral("/skill.json"));
+            if (!g.open(QIODevice::WriteOnly)) return QString();
+            g.write(json);
+            g.close();
+            if (!extra.isEmpty()) { QFile h(d + QLatin1Char('/') + extra); if (h.open(QIODevice::WriteOnly)) h.write("x"); }
+            return d;
+        };
+        const QByteArray md = "---\nname: s1\ndescription: Use to test.\n---\nDo the thing.\n";
+        const QByteArray ok = R"({"version":2,"title":"T","inputs":[{"name":"project","type":"project","required":true},
+            {"name":"q","type":"text","max_chars":100},{"name":"style","type":"choice","choices":["a","b"]}],
+            "context":[{"source":"jobs","fields":["task","params"],"default":"succeeded"},{"source":"job_logs","files":["task.log"],"lines":5}],
+            "output":{"format":"markdown","max_tokens":100,"must_cite_context":true},"model":{"kind":"text","temperature":0.2},
+            "who":{"roles":["user"]},"limits":{"timeout_s":60}})";
+        Skill sk;
+        QString e;
+        QVERIFY2(Skill::load(write("s1", md, ok), "s1", &sk, &e), qPrintable(e));
+        QCOMPARE(sk.body, QStringLiteral("Do the thing."));
+        QCOMPARE(sk.version, 2);
+        QCOMPARE(sk.skillMdSha256.size(), 64);
+        QCOMPARE(sk.guardText({{"q", "why?"}, {"style", "a"}}), QStringLiteral("q: why?"));
+        const TaskSpec t = sk.toTaskSpec();
+        QCOMPARE(t.task, QStringLiteral("s1"));
+        QCOMPARE(t.param("style")->type, QStringLiteral("combobox"));
+        QVERIFY(t.validate({{"project", "P1_x_010126"}, {"style", "c"}}, nullptr).size() == 1); // not a choice
+
+        auto refused = [&](const QByteArray &m, const QByteArray &j, const QString &extra = {}) {
+            return !Skill::load(write("s1", m, j, extra), "s1", &sk, &e);
+        };
+        QVERIFY(refused("---\nname: s1\ndescription: d\n---\n\n", ok));                         // no instructions
+        QVERIFY(refused("---\nname: other\ndescription: d\n---\nx\n", ok));                      // name is not the folder's
+        QVERIFY(refused("---\nname: s1\ndescription: d\ntag: x\n---\nx\n", ok));                // only name and description
+        QVERIFY(refused(md, QByteArray(ok).replace("\"title\":\"T\"", "\"title\":\"T\",\"guard\":{}")));     // unknown field
+        QVERIFY(refused(md, QByteArray(ok).replace("\"kind\":\"text\"", "\"kind\":\"vision\"")));             // vision without images
+        QVERIFY(refused(md, QByteArray(ok).replace("\"max_chars\":100", "\"max_chars\":13000")));                // over the guard's 12 000
+        QVERIFY(refused(md, QByteArray(ok).replace("\"source\":\"jobs\"", "\"source\":\"database\"")));       // unknown source
+        QVERIFY(refused(md, QByteArray(ok).replace("\"max_tokens\":100", "\"max_tokens\":20000")));              // over mff-ai's limit
+        QVERIFY(refused(md, ok, QStringLiteral("bad name.md")));                                                 // file name
     }
 };
 

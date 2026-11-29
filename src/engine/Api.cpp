@@ -52,7 +52,8 @@ QStringList splitPath(const QString &path)
 }
 } // namespace
 
-Api::Api(Engine *engine, InstrumentHub *instruments, QObject *parent) : QObject(parent), m_engine(engine), m_instruments(instruments)
+Api::Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent)
+    : QObject(parent), m_engine(engine), m_instruments(instruments), m_ai(ai)
 {
     for (const QString &n : engine->config().allowedNetworks) {
         const auto subnet = QHostAddress::parseSubnet(n);
@@ -380,10 +381,49 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         return;
     }
 
+    // ---- the AI link (docs/ai-link.md): requests become jobs of the "ai" app
+    if (r.value(0) == QLatin1String("ai")) {
+        if (!m_ai) { fail(404, "not_found", QStringLiteral("no AI link")); return; }
+        if (r.size() == 2 && r[1] == QLatin1String("status") && GET) {
+            m_ai->liveStatus([reply](const QJsonObject &o) mutable { reply(200, o); });
+            return;
+        }
+        if (r.size() == 2 && r[1] == QLatin1String("skills") && GET) {
+            if (!m_ai->enabled()) { fail(503, "ai_unavailable", m_ai->reason()); return; }
+            reply(200, {{"skills", m_ai->skills(caller.user)}});
+            return;
+        }
+        if (r.size() == 2 && r[1] == QLatin1String("requests") && POST) {
+            Job job;
+            if (Result res = m_ai->request(caller.user, by, body, &job); !res.ok()) { replyResult(res); return; }
+            log->insert("app", "ai");
+            log->insert("project", job.project);
+            log->insert("job", job.name);
+            log->insert("skill", job.task);
+            reply(202, {{"job", job.toJson()}});
+            return;
+        }
+        if (r.size() == 4 && r[1] == QLatin1String("requests") && GET) {
+            QJsonObject o;
+            log->insert("project", r[2]);
+            log->insert("job", r[3]);
+            if (Result res = m_ai->result(caller.user, r[2], r[3], &o); !res.ok()) { replyResult(res); return; }
+            reply(200, o);
+            return;
+        }
+        fail(404, "not_found", QStringLiteral("no such path"));
+        return;
+    }
+
     // ---- admin
     if (r.value(0) == QLatin1String("admin")) {
         if (!admin) { fail(403, "forbidden", QStringLiteral("admins only")); return; }
-        if (r.size() == 2 && r[1] == QLatin1String("status") && GET) { reply(200, m_engine->status()); return; }
+        if (r.size() == 2 && r[1] == QLatin1String("status") && GET) {
+            QJsonObject st = m_engine->status();
+            if (m_ai) st.insert("ai", m_ai->status());
+            reply(200, st);
+            return;
+        }
         if (r.size() == 2 && r[1] == QLatin1String("check") && POST) {
             const bool repair = body.value("repair").toBool();
             QJsonObject report = m_engine->check(body.value("app").toString(), body.value("user").toString(),
@@ -510,6 +550,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             reply(200, {{"jobs", js}, {"time", isoNow()}});
             return;
         }
+        if (POST && app == QLatin1String("ai")) { fail(403, "forbidden", QStringLiteral("AI jobs are made through POST /api/v1/ai/requests")); return; }
         if (POST) {
             Job j;
             if (Result res = m_engine->createJob(app, user, folder, body, by, &j); !res.ok()) { replyResult(res); return; }
@@ -530,6 +571,10 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             reply(200, o);
             return;
         }
+        if (PATCH && app == QLatin1String("ai") && (body.size() != 1 || !body.contains("notes"))) {
+            fail(403, "forbidden", QStringLiteral("only the notes of an AI job can change"));
+            return;
+        }
         if (PATCH) {
             if (Result res = m_engine->updateJob(app, user, folder, jobName, body, &job); !res.ok()) { replyResult(res); return; }
             reply(200, job.toJson());
@@ -543,6 +588,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     }
     static const QStringList actions{"submit", "hold", "cancel", "pause", "resume", "rerun", "copy"};
     if (r.size() == 7 && POST && actions.contains(r[6])) {
+        if (app == QLatin1String("ai") && r[6] == QLatin1String("copy")) { fail(403, "forbidden", QStringLiteral("AI jobs are made through POST /api/v1/ai/requests")); return; }
         if (Result res = m_engine->jobAction(app, user, folder, jobName, r[6], by, &job); !res.ok()) { replyResult(res); return; }
         reply(r[6] == QLatin1String("copy") ? 201 : 200, job.toJson());
         return;

@@ -86,6 +86,11 @@ public:
     QJsonObject status() const;
     void tick();
 
+    // Jobs of an app that are running now (the AI relay follows its jobs' call files, docs/ai-link.md §5).
+    QList<Job> runningJobs(const QString &app) const;
+    // Extra fields for a job's resources.json and resource records (the AI usage: model, tokens, guard).
+    void setResourcesExtra(std::function<QJsonObject(const Job &)> f) { m_resourcesExtra = std::move(f); }
+
 signals:
     void jobChanged(const nucleo::Job &job);
 
@@ -152,6 +157,7 @@ private:
     QTimer m_sampleTimer;
     QTimer m_heartbeat;
     QPointer<QProcess> m_slurmPoll;
+    std::function<QJsonObject(const Job &)> m_resourcesExtra;
 };
 
 }

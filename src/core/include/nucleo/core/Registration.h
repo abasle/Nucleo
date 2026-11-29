@@ -1,4 +1,5 @@
 #pragma once
+#include "nucleo/core/Skill.h"
 #include "nucleo/core/TaskSpec.h"
 
 #include <QHash>
@@ -27,8 +28,13 @@ struct Registration {
     QJsonObject raw;
     QHash<QString, TaskSpec> tasks;
     QString sourceFile;
+    // The "ai" app only (docs/ai-link.md §3): its tasks are the skills found in skills_dirs, one folder each.
+    QStringList skillsDirs;
+    QHash<QString, Skill> skills;
+    QStringList skillErrors; // skills left out, with the reason
 
-    // Reads the file and every <tasks_dir>/*.json. Relative paths are taken from the file's folder.
+    // Reads the file and every <tasks_dir>/*.json (or, for "ai", every skill in skills_dirs).
+    // Relative paths are taken from the file's folder.
     static bool load(const QString &path, Registration *out, QString *error);
 };
 

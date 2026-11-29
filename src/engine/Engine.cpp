@@ -60,10 +60,19 @@ bool Engine::loadApps(QString *error)
                 return false;
             }
             qInfo().noquote() << "registered app" << r.app << r.version << "with" << r.tasks.size() << "tasks from" << r.sourceFile;
+            for (const QString &se : std::as_const(r.skillErrors)) qWarning().noquote() << "AI skill left out:" << se;
             m_apps.insert(r.app, r);
         }
     }
     return true;
+}
+
+QList<Job> Engine::runningJobs(const QString &app) const
+{
+    QList<Job> out;
+    for (const auto &a : m_active)
+        if (a->job.app == app && a->job.state == JobState::Running) out << a->job;
+    return out;
 }
 
 bool Engine::start(QString *error)
@@ -547,7 +556,8 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
         const QString dir = dirOf(job);
         const QString dest = dir + QStringLiteral("/attempts/") + QString::number(job.attempt);
         QDir().mkpath(dest);
-        const QStringList keep{jobfile::kJob, jobfile::kParams, jobfile::kEvents, jobfile::kAttempts};
+        QStringList keep{jobfile::kJob, jobfile::kParams, jobfile::kEvents, jobfile::kAttempts};
+        if (job.app == QLatin1String("ai")) keep << QStringLiteral("skill"); // the skill the job was made with (docs/ai-link.md §3)
         for (const QString &f : QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot))
             if (!keep.contains(f) && !QFile::rename(dir + QLatin1Char('/') + f, dest + QLatin1Char('/') + f))
                 return Result::fail(500, "internal", QStringLiteral("cannot move %1 to %2").arg(f, dest));

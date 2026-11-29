@@ -64,11 +64,8 @@ Nucleo: access check → AI job (app "ai", task = skill) → context → mff-ai 
         │  progress by polling the job (design §11), like any job
 ```
 
-- `POST /api/v1/ai/requests` takes `{"skill": "<name>", "inputs": {...}, "project": "<folder>"?, "job": "J12"?, "instrument": "<name>"?, "on_behalf_of": "..."}` and returns `202 {"job": {...}}`.
-- The job goes into the asking user's project:
-  - the given one, for "write the methods of P3";
-  - otherwise the user's `AI` project, created on first use: `<root>/<user>/ai/P<n>_AI_<ddmmyy>`.
-- It is listed with the project's jobs, with `parents` = the jobs it read. guida-MX and CrystalEye show it as a job behind the scenes.
+- `POST /api/v1/ai/requests` takes `{"skill": "<name>", "inputs": {...}}` and returns `202 {"job": {...}}`. The project and jobs a skill reads are inputs (types `project` and `jobs`). As built (§13), the request runs as the caller (MUNGE user, or `X-Nucleo-User` for token clients); there is no `on_behalf_of`.
+- The job goes into the asking user's `AI` project, created on first use: `<root>/<user>/P<n>_AI_<ddMMyy>` (as built, §13; jobs have parents only inside their own project, so the jobs read are named in the inputs and in `context.json`).
 - Quick or long:
   - every AI request is a job (one path, one record);
   - a short text answer finishes in seconds, and the caller polls `GET /jobs/{j}` (or reads `result` when it is done);
@@ -113,7 +110,6 @@ Use only the facts in the context; every number must come from it; ...
  "output": {"format": "markdown", "schema": null, "max_tokens": 1500, "must_cite_context": true},
  "model": {"kind": "text", "prefer": "qwen", "temperature": 0.2},
  "who": {"roles": ["user"], "own_data_only": true},
- "guard": {"question": true, "answer": true},
  "limits": {"timeout_s": 300, "context_tokens": 60000}}
 ```
 
@@ -152,7 +148,7 @@ How it works:
 - The sources are gathered in order, each item numbered (`[C1]`, `[C2]` ...) and labelled with its origin: "J7 job.json, params".
 - An estimate of tokens keeps the total under the skill's `context_tokens` and the model's context. Items over budget are shortened, never dropped silently: the manifest records each cut.
 - Everything sent is written to the job folder before the call:
-  - `ai_request.json`: the exact messages, model, parameters;
+  - `ai/call-<n>.request.json`: the exact messages of each call (as built, §13);
   - `context.json`: the manifest of items, with origin, bytes, SHA-256 and cut;
   - the inputs.
   A person can see exactly what the AI saw.
@@ -171,7 +167,7 @@ How it works:
 - The endpoint would also apply the guard (text), the scope rules and the output scan, so that Nucleo does not copy them.
 - The other way: Nucleo calls vLLM on GPU6 directly. Then the guard, the scope check and the output scan are all Nucleo's job, and a direct caller competes blindly with chats and can meet a model switch in the middle of an answer. Not recommended.
 - Every answer goes into the job folder:
-  - `ai_answer.json`: raw answer, model, tokens, guard results, times;
+  - `ai/call-<n>.answer.json`: the answer, model, tokens, guard results, times (as built, §13);
   - `result.md` or `result.json`: checked against the output format.
   Then the job finishes: succeeded, or failed with the reason (guard refusal, invalid output, timeout, AI unavailable).
 
@@ -243,7 +239,7 @@ The facts come from the records, and the AI does only the writing:
   - the guard results (stage, result, categories);
   - the job's result state.
 - They follow the logging rule: `stdout.log`, `stderr.log`, `task.log`, `debug.log` and `events.jsonl`, plus:
-  - `ai_request.json`, `context.json` and `ai_answer.json`;
+  - `context.json`, `ai/call-<n>.request.json` and `ai/call-<n>.answer.json`, `ai/sent/` (images as sent), `skill/` (the skill as the job was made with it);
   - `result.*`;
   - `timing.json`: context time, queue time at the AI, generation time;
   - `resources.json`: tokens in and out, images, frames.
@@ -290,3 +286,44 @@ The facts come from the records, and the AI does only the writing:
 | Q11 | Should Nucleo's skills and mff-ai's chat skills be one set? | **One file format** (`SKILL.md` exactly as mff-ai's, plus `skill.json`), separate sets at first: chat skills answer people, Nucleo skills run jobs. Merge later if useful. |
 | Q12 | Which identity does Nucleo use towards MFF for the AI endpoint (a MUNGE user `nucleo`, or an MFF service token)? | **A service token issued by mff-core** for Nucleo, with every call carrying the asking user (as mff-cryoem's calls to Nucleo carry `on_behalf_of`). For mff-core to decide. |
 | Q13 | Where does AI text live? | **Only in the job folder** (the user's own storage, like chats); the records and logs keep no text (who, skill, when, model, tokens, guard results only), as in mff-ai. |
+
+## 13. As built (29/11/2026)
+
+Nucleo's side is built in this repository; mff-ai's endpoint and job lane are built in mff-ai 0.1.36 (62e4915), and core's service tokens in core 0.1.238 (f0f2fce). The call contract agreed with mff-ai and mff-core is in the shared notes (`ai-link-mff-ai-contract.md`). None of it is in production yet.
+
+**How a request runs:**
+1. `POST /api/v1/ai/requests {skill, inputs}` (MUNGE, or a service token with `X-Nucleo-User`). Nucleo checks the skill's roles (`user`, or `admin` for `[access] admins`), the inputs (types and ranges from the task built from the skill; text lengths; `project` must be the caller's own, or `<user>/<folder>` for admins when the skill has `own_data_only: false`, Q8; job names; absolute image paths; the image count).
+2. It creates the job in the user's `AI` project (app `ai`, task = the skill's name, title = the skill's title), copies the skill into the job folder (`skill/`), keeps its own record in `<root>/.nucleo/ai/jobs/<user>/<project>/<job>.json` (skill, version, SHA-256 of `SKILL.md`, `skill.json` and `params.json`; no text), and submits the job. At most `[ai] max_jobs` AI jobs run at once (Q5).
+3. `nucleo-ai` (the `ai` app's tools program, run through `nucleo-launch` as the user) gathers the context the skill names, resizes the images (longest side 1344 px, kept in `ai/sent/`), writes `context.json` (every item with origin, bytes, SHA-256 and any cut), and writes each call as `ai/call-<n>.request.json`. It holds no token and opens no connection.
+4. The service (`AiHub`) sees the call file of a running AI job, checks it (run id, roles and parts, text ≤ 200 KB, ≤ 10 images per call, images only plain PNG, JPEG or WebP files under `ai/sent/` reached without a symlink), checks that `skill/` and `params.json` still match its record (otherwise the call is refused: `skill_changed`, `inputs_changed`), adds the system message (`SKILL.md`'s body) and `guard_text` (the text inputs, from `params.json`), and sends it to `[ai] endpoint`/complete with the token from `[ai] token_file` (read at each call). A `503 busy` is retried after `retry_after_s`, a network error up to three times, within the skill's time limit. The answer goes to `ai/call-<n>.answer.json`.
+5. `nucleo-ai` reads the answer, checks it (JSON against the skill's schema with one retry; citations; numbers that are not in the context, Q7), and writes `result.md`, `result.txt` or `result.json`; a result that fails a check is marked `needs_review` with the reasons.
+6. `GET /api/v1/ai/requests/{project}/{job}` returns the job and, once it succeeded, the result and its `ai` summary. `GET /api/v1/ai/skills` lists the skills the caller may run; `GET /api/v1/ai/status` gives Nucleo's side and mff-ai's live status.
+
+**Records (Q13):** `resources.json` and the resource rows in SQLite and MariaDB (`<prefix>ai`) hold the AI usage written by the service (skill, version, calls, models, tokens in and out, images, guard results, errors). For AI jobs the records keep no parameters (`params_json` is `{}`), and the title is always the skill's, so no typed text reaches a database. The service log keeps one line per call (job, skill, HTTP status, model, tokens, images, time), never text. `tests/ai_link_test.py` checks this by dumping the whole MariaDB database, the SQLite file and every log.
+
+**Settings** (`nucleo.conf`):
+
+```ini
+[ai]
+endpoint=http://127.0.0.1:<MFF backend port><API base path>/ai/internal   ; from mff-core / master
+token_file=/etc/nucleo/ai.token          ; 0600 nucleo:nucleo, issued by MFF's admin
+allowed_hosts=127.0.0.1                  ; the endpoint's host must be listed
+max_jobs=2                               ; AI jobs at once (Q5)
+wait_s=600                               ; longest wait in mff-ai's job lane per call
+max_call_mb=32
+```
+
+and the `ai` app's registration (`<prefix>/share/nucleo/apps-available/ai.json`, copied to `/etc/nucleo/apps`) with `skills_dirs` (default `/etc/nucleo/ai-skills`). With no `ai` registration or no endpoint, the AI link is off and the rest of Nucleo is unchanged. A skill that does not load is left out with its reason (service log, `GET /admin/status`).
+
+**Skills shipped** (`skills/`, installed to `<prefix>/share/nucleo/ai-skills` as examples): `job-explain` (a job's record and logs; Markdown with citations), `methods-draft` (materials and methods from succeeded jobs; citations and the number check), `image-describe` (images in batches of 10; JSON with a schema).
+
+**Differences from the design above:**
+- The job is always in the user's `AI` project; no `parents` across projects (§2).
+- The service, not the tools program, makes the call (§4, §5): the token stays with the service, and the service checks every call against its own record of the skill and the inputs.
+- `skill.json` has no `guard` field: the guard runs as mff-ai decides per user level. mff-ai's defaults (29/11/2026): on for Standard users, off for administrators and developers unless an admin turns it on; the output scan for Standard users only.
+- Context sources built: `project`, `jobs`, `job_files`, `job_logs`, `skill_files`. Not built yet: `registration` (`methods_text`, `citations`), `instrument`.
+- Not built yet: audio (Whisper), recorded and live video, stream jobs, uploads (images are paths the user can read), skill drafts and `skill-builder`, skill version history, `nucleo ai test`, AI commands to instruments (Q9: read commands only, later).
+
+**Open:** the `user` sent to mff-ai is the Unix (domain) name the job runs as; core looks it up as an MFF username, so a call fails with `403 forbidden` where the two differ (mff-core put the question to master). The endpoint URL (MFF backend port) and the token are needed before the AI link can be switched on in production.
+
+**Tests:** `tests/ai_link_test.py` (57 checks) against the dev service and `tests/ai_fake_endpoint.py`, a fake of mff-ai's endpoint built from the contract: status and skills, refusals, a text skill end to end (context, call files, the exact body sent, records, no text outside the job folder), guard refusal, busy and retry, the number check, 12 images in two calls with resizing, the JSON retry, no vision model (Q4), the job limit, the API refusing AI jobs made another way, edited inputs or skill refused, re-run, check-and-repair. `tst_core` checks the skill format. Not tested against the real mff-ai: its endpoint is not deployed yet.

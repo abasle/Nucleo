@@ -1,6 +1,6 @@
 add_executable(nucleo main.cpp)
 target_link_libraries(nucleo PRIVATE nucleo-engine)
-add_dependencies(nucleo nucleo-sqldriver-mariadb nucleo-launch nucleo-run)
+add_dependencies(nucleo nucleo-sqldriver-mariadb nucleo-launch nucleo-run nucleo-ai)
 # The service loads plugins only from Nucleo's own plugin folder: the SQLite driver goes there too.
 add_custom_command(TARGET nucleo POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     $<TARGET_FILE:Qt6::QSQLiteDriverPlugin> ${NUCLEO_PLUGIN_DIR}/sqldrivers/$<TARGET_FILE_NAME:Qt6::QSQLiteDriverPlugin>)
@@ -36,11 +36,24 @@ dir=${CMAKE_BINARY_DIR}/dev-instruments
 [access]
 admins=namlb
 users_group=DomainUsers
+[ai]
+endpoint=http://127.0.0.1:8799/api/ai/internal
+token_file=${CMAKE_BINARY_DIR}/dev-ai.token
+allowed_hosts=127.0.0.1
+max_jobs=2
+wait_s=60
 [paths]
 nucleo_run=$<TARGET_FILE:nucleo-run>
 plugins=${NUCLEO_PLUGIN_DIR}
 nucleo_launch=$<TARGET_FILE:nucleo-launch>
 ")
+
+# Development AI link (docs/ai-link.md): a fake mff-ai endpoint (tests/ai_fake_endpoint.py) on port 8799,
+# with a token generated once per build folder (never committed).
+if(NOT EXISTS ${CMAKE_BINARY_DIR}/dev-ai.token)
+    execute_process(COMMAND openssl rand -hex 24 OUTPUT_FILE ${CMAKE_BINARY_DIR}/dev-ai.token COMMAND_ERROR_IS_FATAL ANY)
+    file(CHMOD ${CMAKE_BINARY_DIR}/dev-ai.token PERMISSIONS OWNER_READ OWNER_WRITE)
+endif()
 
 # Development instruments (docs/instruments.md §1): one registration file and one key per instrument in
 # build/dev-instruments; their data goes to <dev storage>/.nucleo/instruments. "temcontrol" and

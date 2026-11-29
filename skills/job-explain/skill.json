@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "title": "Explain a job",
+  "inputs": [
+    {"name": "project", "type": "project", "label": "Project", "required": true},
+    {"name": "jobs", "type": "jobs", "label": "Jobs", "required": true},
+    {"name": "question", "type": "text", "label": "Question", "max_chars": 2000}
+  ],
+  "context": [
+    {"source": "jobs", "fields": ["task", "title", "state", "params", "created", "updated", "error", "exit_code", "tools_version"]},
+    {"source": "job_logs", "files": ["task.log", "stderr.log"], "lines": 60}
+  ],
+  "output": {"format": "markdown", "schema": null, "max_tokens": 1500, "must_cite_context": true},
+  "model": {"kind": "text", "prefer": "qwen", "temperature": 0.2},
+  "who": {"roles": ["user"], "own_data_only": true},
+  "limits": {"timeout_s": 600, "context_tokens": 30000}
+}

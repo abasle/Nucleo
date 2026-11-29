@@ -4,6 +4,7 @@
 //   nucleo --local --storage DIR --apps DIR [--port N]     (desktop "local" option, design §12.1)
 //   nucleo --init [--config FILE]                          (asks for the storage root)
 //   nucleo --version
+#include "AiHub.h"
 #include "Api.h"
 #include "Engine.h"
 #include "Instruments.h"
@@ -148,7 +149,12 @@ int main(int argc, char **argv)
         qCritical().noquote() << "instruments:" << error;
         return 1;
     }
-    Api api(&engine, &instruments);
+    AiHub ai(&engine);
+    if (!ai.start(&error)) {
+        qCritical().noquote() << "AI link:" << error;
+        return 1;
+    }
+    Api api(&engine, &instruments, &ai);
     const quint16 port = api.listen(&error);
     if (port == 0) {
         qCritical().noquote() << error;

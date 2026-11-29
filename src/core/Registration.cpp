@@ -47,6 +47,38 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
     r.configFile = absolute(o.value("config").toString());
     r.theme = o.value("theme").toObject();
 
+    for (const auto &d : o.value("skills_dirs").toArray()) r.skillsDirs << absolute(d.toString());
+    if ((r.app == QLatin1String("ai")) != o.contains("skills_dirs")) {
+        if (error) *error = QStringLiteral("%1: skills_dirs goes with app \"ai\" (the AI link, docs/ai-link.md), and only with it").arg(path);
+        return false;
+    }
+    if (r.app == QLatin1String("ai")) {
+        if (r.toolsProgram.isEmpty() || !r.tasksDir.isEmpty() || r.projectModel != QLatin1String("many_jobs")) {
+            if (error) *error = QStringLiteral("%1: the ai app has tools_program, skills_dirs and project_model many_jobs, no tasks_dir").arg(path);
+            return false;
+        }
+        if (compareVersions(QStringLiteral(NUCLEO_VERSION), r.nucleoMinVersion) < 0) {
+            if (error) *error = QStringLiteral("%1 needs Nucleo %2, this is %3").arg(r.app, r.nucleoMinVersion, QStringLiteral(NUCLEO_VERSION));
+            return false;
+        }
+        // A skill that does not load is left out with its reason; the others stay usable.
+        for (const QString &dir : std::as_const(r.skillsDirs)) {
+            const QStringList subs = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+            for (const QString &sub : subs) {
+                Skill sk;
+                QString e;
+                if (!Skill::load(dir + QLatin1Char('/') + sub, sub, &sk, &e)) { r.skillErrors << e; continue; }
+                if (r.skills.contains(sk.name)) {
+                    r.skillErrors << QStringLiteral("%1: skill %2 is already in %3").arg(sk.dir, sk.name, r.skills.value(sk.name).dir);
+                    continue;
+                }
+                r.skills.insert(sk.name, sk);
+                r.tasks.insert(sk.name, sk.toTaskSpec());
+            }
+        }
+        *out = r;
+        return true;
+    }
     if (r.app.isEmpty() || r.toolsProgram.isEmpty() || r.tasksDir.isEmpty()) {
         if (error) *error = QStringLiteral("%1: app, tools_program and tasks_dir are required").arg(path);
         return false;

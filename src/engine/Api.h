@@ -1,4 +1,5 @@
 #pragma once
+#include "AiHub.h"
 #include "Engine.h"
 #include "Instruments.h"
 
@@ -25,7 +26,7 @@ struct Caller {
 class Api : public QObject {
     Q_OBJECT
 public:
-    Api(Engine *engine, InstrumentHub *instruments, QObject *parent = nullptr);
+    Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent = nullptr);
     // Listens on the configured address and port (0: any free port). Returns the port, or 0.
     quint16 listen(QString *error);
 
@@ -39,6 +40,7 @@ private:
 
     Engine *m_engine;
     InstrumentHub *m_instruments;
+    AiHub *m_ai;
     QHttpServer m_server;
     QTcpServer *m_tcp = nullptr;
     QList<QPair<QHostAddress, int>> m_networks;

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "title": "Describe images",
+  "inputs": [
+    {"name": "images", "type": "images", "label": "Images", "required": true},
+    {"name": "question", "type": "text", "label": "What to look for", "max_chars": 1000}
+  ],
+  "context": [],
+  "output": {"format": "json", "max_tokens": 4000, "schema": {
+    "type": "object", "required": ["images"], "properties": {
+      "images": {"type": "array", "minItems": 1, "items": {
+        "type": "object", "required": ["image", "description", "category"], "properties": {
+          "image": {"type": "integer", "minimum": 1},
+          "description": {"type": "string"},
+          "category": {"enum": ["crystals", "precipitate", "clear", "other"]},
+          "confidence": {"enum": ["low", "medium", "high"]}}}}}}},
+  "model": {"kind": "vision", "prefer": "qwen", "temperature": 0.1},
+  "who": {"roles": ["user"], "own_data_only": true},
+  "limits": {"timeout_s": 900, "context_tokens": 4000, "max_images": 96}
+}

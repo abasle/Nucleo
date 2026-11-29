@@ -73,7 +73,8 @@ void ToolsProgram::addQuick(const QString &name, QuickHandler handler) { m_quick
 std::unique_ptr<Task> ToolsProgram::create(const QString &task) const
 {
     const auto it = m_tasks.find(task);
-    return it == m_tasks.end() ? nullptr : (*it)();
+    if (it != m_tasks.end()) return (*it)();
+    return m_anyTask ? m_anyTask(task) : nullptr;
 }
 
 int ToolsProgram::exec(int argc, char **argv)

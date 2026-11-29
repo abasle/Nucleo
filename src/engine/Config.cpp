@@ -52,6 +52,12 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.nucleoLaunch = s.value("paths/nucleo_launch").toString();
     c.usersGroup = s.value("access/users_group").toString();
     c.dbPrefix = s.value("mariadb/database_prefix", c.dbPrefix).toString();
+    c.aiEndpoint = s.value("ai/endpoint").toString();
+    c.aiTokenFile = s.value("ai/token_file").toString();
+    c.aiAllowedHosts = list(s, "ai/allowed_hosts");
+    c.aiMaxJobs = s.value("ai/max_jobs", c.aiMaxJobs).toInt();
+    c.aiWaitS = s.value("ai/wait_s", c.aiWaitS).toInt();
+    c.aiMaxCallMb = s.value("ai/max_call_mb", c.aiMaxCallMb).toInt();
     if (s.status() != QSettings::NoError) {
         if (error) *error = QStringLiteral("cannot read %1").arg(path);
         return false;
@@ -82,6 +88,7 @@ void Config::deriveFromRoot()
     const StorageLayout layout(storageRoot);
     logsDir = layout.dataDir() + QStringLiteral("/logs");
     instrumentsDataDir = layout.dataDir() + QStringLiteral("/instruments");
+    aiDataDir = layout.dataDir() + QStringLiteral("/ai");
 }
 
 QString Config::mariaPassword() const

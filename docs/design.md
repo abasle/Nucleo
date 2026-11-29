@@ -96,6 +96,11 @@ max_jobs=8
 poll_interval_s=15
 [instruments]
 dir=/etc/nucleo/instruments           ; one <name>.json + <name>.key per instrument (docs/instruments.md §1)
+[ai]
+endpoint=http://127.0.0.1:<port>/api/ai/internal   ; mff-ai's internal endpoint (docs/ai-link.md §13)
+token_file=/etc/nucleo/ai.token
+allowed_hosts=127.0.0.1
+max_jobs=2
 ```
 
 The storage root is the only location setting for data: Nucleo's own data (service logs, instrument data) is always in `<root>/.nucleo/` (28/11/2026, user's request through master: "keep the root a single setting").
@@ -678,6 +683,8 @@ Generic instruments (28/11/2026): an instrument is a registration file and a key
 Instrument programs, step 1 of the five-program plan (28/11/2026): the libraries `nucleo-agent` and `nucleo-app` (Qt ≥ 6.8, C++17, Linux and Windows/MSVC, no dependency on the rest of Nucleo), the template instrument `templates/instrument` (`<app>_devices`, `<app>_core`, `<app>d`, `<app>ctl`, `<app>`), and the remote control lease with the local operator first (`docs/instruments.md` §4.1). Design and tests: `docs/instrument-apps.md`.
 
 Instrument records (28/11/2026, user's decision): runs and commands of every instrument in the three records: files (`commands/<id>.json`, session folders), the instrument's SQLite file, and MariaDB `<prefix>instruments`. Log lines are in the files and SQLite only. Check-and-repair covers them (`docs/instruments.md` §7.1); `tests/instrument_records_test.py` 18/18.
+
+AI link (29/11/2026, the user's approval of `docs/ai-link.md`): AI requests become jobs of the `ai` app (skills as tasks, `nucleo-ai` as the tools program); the service relays each call to mff-ai's internal endpoint with the MFF service token; no AI text leaves the job folder. `docs/ai-link.md` §13; `tests/ai_link_test.py` 57/57 against a fake endpoint.
 
 Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.

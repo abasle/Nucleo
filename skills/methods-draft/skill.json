@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "title": "Materials and methods (draft)",
+  "inputs": [
+    {"name": "project", "type": "project", "label": "Project", "required": true},
+    {"name": "jobs", "type": "jobs", "label": "Jobs (empty: every succeeded job)"},
+    {"name": "style", "type": "choice", "label": "Style", "choices": ["paper", "thesis"], "default": "paper"},
+    {"name": "notes", "type": "text", "label": "Notes for the writer", "max_chars": 2000}
+  ],
+  "context": [
+    {"source": "jobs", "fields": ["task", "title", "params", "tools_version", "created", "updated", "outputs", "environment"], "default": "succeeded"}
+  ],
+  "output": {"format": "markdown", "schema": null, "max_tokens": 2000, "must_cite_context": true, "check_numbers": true},
+  "model": {"kind": "text", "prefer": "qwen", "temperature": 0.2},
+  "who": {"roles": ["user"], "own_data_only": true},
+  "limits": {"timeout_s": 900, "context_tokens": 60000}
+}

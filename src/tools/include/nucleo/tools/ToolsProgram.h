@@ -25,6 +25,8 @@ public:
     ToolsProgram(QString appId, QString version);
     void addTask(const TaskFactory &factory);
     void addQuick(const QString &name, QuickHandler handler);
+    // A task for every name not added with addTask (nucleo-ai: one task runs any skill). The factory gets the name.
+    void setAnyTask(std::function<std::unique_ptr<Task>(const QString &name)> factory) { m_anyTask = std::move(factory); }
     int exec(int argc, char **argv);
 
     enum ExitCode { Success = 0, TaskFailed = 1, InvalidParams = 2, InternalError = 3 };
@@ -41,6 +43,7 @@ private:
     QString m_version;
     QHash<QString, TaskFactory> m_tasks;
     QHash<QString, QuickHandler> m_quick;
+    std::function<std::unique_ptr<Task>(const QString &)> m_anyTask;
 };
 
 }

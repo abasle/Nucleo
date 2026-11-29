@@ -215,8 +215,11 @@ bool RecordDb::upsertProject(const Project &p, const QString &sha, QString *erro
                    {"next_job", p.nextJob}, {"json_sha1", sha}}, error);
 }
 
-bool RecordDb::upsertJob(const Job &j, const QJsonObject &params, const QString &sha, QString *error)
+bool RecordDb::upsertJob(const Job &j, const QJsonObject &paramsIn, const QString &sha, QString *error)
 {
+    // AI jobs: the inputs hold what a person typed to the AI, which stays in the job folder only
+    // (docs/ai-link.md Q13); the records keep who, skill, when, model, tokens and guard results.
+    const QJsonObject params = j.app == QLatin1String("ai") ? QJsonObject() : paramsIn;
     return upsert(QStringLiteral("jobs"), {"username", "folder", "name"}, {
         {"username", j.user}, {"folder", j.project}, {"name", j.name}, {"task", j.task}, {"title", j.title},
         {"state", toString(j.state)}, {"attempt", j.attempt}, {"run_id", nullable(j.runId)}, {"stale", j.stale ? 1 : 0},

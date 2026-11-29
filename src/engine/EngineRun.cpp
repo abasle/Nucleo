@@ -70,12 +70,13 @@ void Engine::tick()
         return std::make_pair(a->job.queuedAt, a->job.updated) < std::make_pair(b->job.queuedAt, b->job.updated);
     });
 
-    int localJobs = 0, localCpus = 0, localGpus = 0;
+    int localJobs = 0, localCpus = 0, localGpus = 0, aiJobs = 0;
     for (const auto &a : list) {
         const bool local = a->job.execution.mode == QLatin1String("local");
         const bool holds = a->job.state == JobState::Running || a->job.state == JobState::Paused
                            || (a->job.state == JobState::Queued && (a->preparing || a->process));
         if (local && holds) { localJobs++; localCpus += a->job.execution.cpus; localGpus += a->job.execution.gpus; }
+        if (holds && a->job.app == QLatin1String("ai")) aiJobs++;
     }
 
     for (const auto &sp : list) {
@@ -98,6 +99,11 @@ void Engine::tick()
                 commit(job, JobState::Queued, QStringLiteral("parents_succeeded"), QStringLiteral("scheduler"));
             }
         } else if (job.state == JobState::Queued && !a->preparing && !a->process && job.execution.slurmJobId.isEmpty()) {
+            // AI jobs have their own limit as well ([ai] max_jobs, docs/ai-link.md Q5).
+            if (job.app == QLatin1String("ai")) {
+                if (aiJobs + 1 > m_config.aiMaxJobs) continue;
+                aiJobs++;
+            }
             if (job.execution.mode == QLatin1String("local")) {
                 if (localJobs + 1 > m_config.maxJobs || localCpus + job.execution.cpus > m_config.maxCpus
                     || localGpus + job.execution.gpus > m_config.maxGpus)
@@ -463,6 +469,10 @@ QJsonObject Engine::resourcesFor(Active *a) const
             r.insert("nodes", a->sacct.value("nodes").toString());
             r.insert("exit_code", double(slurmNumber(a->sacct.value("exit_code").toObject().value("return_code"))));
         }
+    }
+    if (m_resourcesExtra) {
+        const QJsonObject extra = m_resourcesExtra(job);
+        for (auto it = extra.begin(); it != extra.end(); ++it) r.insert(it.key(), it.value());
     }
     return r;
 }
