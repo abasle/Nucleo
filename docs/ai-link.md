@@ -1,6 +1,6 @@
-# Nucleo and the AI — design (draft for the user's approval, 28/11/2026)
+# Nucleo and the AI — design (approved by the user on 29/11/2026)
 
-**Status:** design only; no code until the user approves it. Updated on 28/11/2026 with mff-ai's answers.
+**Status:** approved by the user on 29/11/2026 with every recommendation Q1–Q13 (relayed by master); §12 holds the decisions. Updated on 28/11/2026 with mff-ai's answers. mff-ai builds the internal endpoint and the job lane (Q2, Q5); mff-core issues Nucleo's service token (Q12).
 
 **The user's request (28/11/2026):** "we need nucleo as well to communicate with the ai. Requests will be sent to nucleo and nucleo will give some jobs to ai like analysing an image or a video stream or making material and methods or other text. The idea is that nucleo will have the knowledge to build context, and also really be like a skill telling the ai what to do. Possibly also having the ability to build skills."
 
@@ -273,9 +273,9 @@ The facts come from the records, and the AI does only the writing:
   - 16 384 answer tokens;
   - 120 s to the first token and 900 s per answer.
 
-## 12. Open questions for the user (with recommendations)
+## 12. Decisions (the user, 29/11/2026: every recommendation approved)
 
-| # | Question | Recommendation |
+| # | Question | Decision |
 |---|---|---|
 | Q1 | May AI jobs read the asking user's project files and job records to build the context (always as that user, only what they can read)? | **Yes**: it is the point of "Nucleo has the knowledge". The manifest in the job folder shows every item sent. |
 | Q2 | Shall mff-ai build an internal endpoint for Nucleo (no tools, no web, with guard, scope and scan), or shall Nucleo call vLLM on GPU6 directly? | **Build the endpoint in mff-ai** (mff-ai recommends it too): one owner for the model lock, the queue, the guard, the scan and the logs. A direct caller would compete blindly with chats. |
