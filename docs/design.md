@@ -686,6 +686,8 @@ Instrument records (28/11/2026, user's decision): runs and commands of every ins
 
 AI link (29/11/2026, the user's approval of `docs/ai-link.md`): AI requests become jobs of the `ai` app (skills as tasks, `nucleo-ai` as the tools program); the service relays each call to mff-ai's internal endpoint with the MFF service token; no AI text leaves the job folder. `docs/ai-link.md` §13; `tests/ai_link_test.py` 57/57 against a fake endpoint.
 
+Version 0.2.0 (29/11/2026, for the three app rewrites): nucleo-tools and nucleo-gui finished for CREMP, guida-MX and CrystalEye (CHANGELOG.md): quick requests in a project or job folder, `file_roots`, `environment.source`, `Connection` (server or local), `main_job` helpers, `JobWatcher`, the app's own pages in `JobView`, `options_from` for checklists. Documentation for the apps: `tools-guide.md`, `gui-guide.md`, `api.md`, `job-folder.md`, installed with the example app `examples/app`. Development install `/home/linuxhomes/software/nucleo/0.2.0`; `tests/sdk_check.sh` builds the installed example against it and runs it on a local Nucleo (19/19); a SLURM job of the example with a setup script ran on a node (SLURM 12225).
+
 Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.
 - Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.

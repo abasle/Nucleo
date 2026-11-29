@@ -110,6 +110,11 @@ JobView::JobView(NucleoClient *client, QWidget *parent) : QWidget(parent), m_cli
 
 void JobView::showTab(int index) { m_tabs->setCurrentIndex(index); }
 
+void JobView::addTaskTab(const QString &task, const QString &title, JobTabFactory factory)
+{
+    m_tabSpecs.append({task, title, std::move(factory)});
+}
+
 void JobView::clear()
 {
     m_timer->stop();
@@ -124,6 +129,8 @@ void JobView::clear()
     for (auto *e : std::as_const(m_logs)) e->clear();
     m_events->setRowCount(0);
     m_outputs->clear();
+    for (JobTab *t : std::as_const(m_appTabs)) { m_tabs->removeTab(m_tabs->indexOf(t)); t->deleteLater(); }
+    m_appTabs.clear();
 }
 
 void JobView::setJob(const QString &folder, const QString &job, const QJsonObject &task, const QJsonArray &projectJobs, const QJsonObject &prefs)
@@ -134,8 +141,10 @@ void JobView::setJob(const QString &folder, const QString &job, const QJsonObjec
     m_task = task;
     m_offsets.clear();
     m_paramsShown = false;
+    m_form->setProject(folder);
     m_form->setTask(task, projectJobs, prefs, m_client);
     for (const QString &p : m_form->problems()) m_error->setText(m_error->text() + p + QLatin1Char('\n'));
+    m_appTabsMade = false; // made from the job's own task name when it arrives (the task JSON may still be loading)
     refresh();
     m_timer->start(2000);
 }
@@ -155,6 +164,20 @@ void JobView::refresh()
 
 void JobView::showJob(const QJsonObject &j)
 {
+    if (!m_appTabsMade) {
+        m_appTabsMade = true;
+        const QString taskName = j.value("task").toString();
+        int at = 0;
+        for (const TabSpec &ts : std::as_const(m_tabSpecs)) {
+            if (ts.task != QLatin1String("*") && ts.task != taskName) continue;
+            JobTab *t = ts.factory(m_client, m_tabs);
+            if (!t) continue;
+            m_tabs->insertTab(at++, t, ts.title);
+            m_appTabs << t;
+        }
+        if (!m_appTabs.isEmpty()) m_tabs->setCurrentIndex(0);
+    }
+    for (JobTab *t : std::as_const(m_appTabs)) t->setJob(m_folder, j);
     const QString state = j.value("state").toString();
     const bool stateChanged = state != m_state;
     m_state = state;

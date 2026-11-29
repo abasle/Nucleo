@@ -78,7 +78,12 @@ public:
     Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job);
 
     using QuickDone = std::function<void(const Result &, const QJsonObject &)>;
-    void quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done);
+    // folder/job (optional): the quick request runs in that project or job folder (cwd and --dir) and may write app files there.
+    void quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done,
+               const QString &folder = {}, const QString &job = {});
+    // A file under one of the app's file_roots, read as the user through nucleo-launch (at most 256 MiB).
+    using FileDone = std::function<void(const Result &, const QByteArray &data)>;
+    void readAppFile(const QString &app, const QString &user, const QString &root, const QString &path, FileDone done);
 
     // Check-and-repair (design §10.2). Empty filters mean all.
     QJsonObject check(const QString &app, const QString &user, const QString &folder, bool repair);

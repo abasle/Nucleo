@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 namespace nucleo {
 
@@ -43,6 +44,17 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
     for (const auto &q : o.value("quick_requests").toArray()) r.quickRequests << q.toString();
     const QJsonObject env = o.value("environment").toObject();
     for (const auto &m : env.value("modules").toArray()) r.modules << m.toString();
+    for (const auto &m : env.value("source").toArray()) r.sources << absolute(m.toString());
+    const QJsonObject roots = o.value("file_roots").toObject();
+    for (auto it = roots.begin(); it != roots.end(); ++it) {
+        static const QRegularExpression nameRe(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_-]*$"));
+        const QString dir = it.value().toString();
+        if (!nameRe.match(it.key()).hasMatch() || !QDir::isAbsolutePath(dir)) {
+            if (error) *error = QStringLiteral("%1: file_roots: \"%2\" must be a plain name with an absolute folder").arg(path, it.key());
+            return false;
+        }
+        r.fileRoots.insert(it.key(), QDir::cleanPath(dir));
+    }
     r.envVars = env.value("vars").toObject();
     r.configFile = absolute(o.value("config").toString());
     r.theme = o.value("theme").toObject();
@@ -79,8 +91,8 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
         *out = r;
         return true;
     }
-    if (r.app.isEmpty() || r.toolsProgram.isEmpty() || r.tasksDir.isEmpty()) {
-        if (error) *error = QStringLiteral("%1: app, tools_program and tasks_dir are required").arg(path);
+    if (r.app.isEmpty() || r.toolsProgram.isEmpty()) {
+        if (error) *error = QStringLiteral("%1: app and tools_program are required").arg(path);
         return false;
     }
     if (r.projectModel != QLatin1String("many_jobs") && r.projectModel != QLatin1String("main_job")) {
@@ -91,7 +103,9 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
         if (error) *error = QStringLiteral("%1 needs Nucleo %2, this is %3").arg(r.app, r.nucleoMinVersion, QStringLiteral(NUCLEO_VERSION));
         return false;
     }
-    const QStringList files = QDir(r.tasksDir).entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+    // tasks_dir is optional: an app may offer quick requests only (no jobs yet).
+    const QStringList files = r.tasksDir.isEmpty() ? QStringList()
+                                                   : QDir(r.tasksDir).entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
     for (const QString &f : files) {
         QJsonObject to;
         TaskSpec spec;
@@ -99,8 +113,16 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
             return false;
         r.tasks.insert(spec.task, spec);
     }
-    if (r.tasks.isEmpty()) {
+    if (!r.tasksDir.isEmpty() && r.tasks.isEmpty()) {
         if (error) *error = QStringLiteral("%1: no task JSON files in %2").arg(r.app, r.tasksDir);
+        return false;
+    }
+    if (r.tasks.isEmpty() && r.quickRequests.isEmpty()) {
+        if (error) *error = QStringLiteral("%1: an app needs tasks (tasks_dir) or quick_requests").arg(path);
+        return false;
+    }
+    if (r.projectModel == QLatin1String("main_job") && !r.tasks.contains(r.mainTask)) {
+        if (error) *error = QStringLiteral("%1: project_model main_job needs main_task naming one of its tasks").arg(path);
         return false;
     }
     *out = r;

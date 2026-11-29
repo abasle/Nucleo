@@ -478,8 +478,24 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         return;
     }
     if (section == QLatin1String("quick") && r.size() == 4 && POST) {
+        // ?project=<folder>[&job=J<n>]: the request runs in that folder and may write app files there.
         m_engine->quick(app, user, r[3], body, [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
             if (res.ok()) reply(200, out); else replyResult(res);
+        }, query.queryItemValue("project"), query.queryItemValue("job"));
+        return;
+    }
+    if (section == QLatin1String("files") && r.size() >= 5 && GET) {
+        // A file under one of the app's file_roots, read as the user (registration "file_roots").
+        const QString rel = r.mid(4).join(QLatin1Char('/'));
+        m_engine->readAppFile(app, user, r[3], rel, [responder, log, timer, replyResult, rel](const Result &res, const QByteArray &data) mutable {
+            if (!res.ok()) { replyResult(res); return; }
+            log->insert("status", 200);
+            log->insert("bytes", double(data.size()));
+            log->insert("ms", double(timer.elapsed()));
+            ServiceLog::request(*log);
+            QHttpHeaders h;
+            h.append("Content-Type", QMimeDatabase().mimeTypeForFileNameAndData(rel, data).name().toUtf8());
+            responder->write(data, h, Status::Ok);
         });
         return;
     }

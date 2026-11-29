@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "task": "main",
+  "title": "Session",
+  "description": "The project's main job: prepares the session folder and finishes at once. Jobs behind the scenes have it as parent.",
+  "interactive": false,
+  "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}},
+  "params": [
+    {"id": "label", "type": "text", "label": "Label", "default": "session"}
+  ]
+}

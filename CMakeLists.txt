@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Nucleo VERSION 0.1.0 LANGUAGES CXX)
+project(Nucleo VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,7 +83,15 @@ if(NUCLEO_BUILD_SERVICE AND NUCLEO_BUNDLE_QT)
         foreach(_d \${_deps})
             file(INSTALL \${_d} DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}\" FOLLOW_SYMLINK_CHAIN)
         endforeach()")
+endif()
+if(NUCLEO_BUILD_SERVICE)
+    # The service loads plugins only from its own folder (also "nucleo --local" on a workstation).
     install(FILES $<TARGET_FILE:Qt6::QSQLiteDriverPlugin> DESTINATION ${CMAKE_INSTALL_LIBDIR}/nucleo/plugins/sqldrivers)
+    # Documentation for the app sessions, who build against the installed Nucleo (design §16 Q5).
+    install(FILES docs/tools-guide.md docs/gui-guide.md docs/api.md docs/job-folder.md docs/design.md docs/ai-link.md
+                  CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/nucleo)
+    # A complete app built against the installed Nucleo (tools program, registration, window): the example to copy.
+    install(DIRECTORY examples/app/ DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/nucleo/examples/app)
 endif()
 
 install(EXPORT NucleoTargets NAMESPACE Nucleo:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Nucleo)

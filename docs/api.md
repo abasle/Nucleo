@@ -1,0 +1,60 @@
+# Nucleo web API (version 0.2.0)
+
+All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
+
+## 1. Who is asking (trusted network)
+
+- Requests from addresses outside `allowed_networks` are refused (403) before routing.
+- Every request names the user (§16 Q1):
+  - desktop clients send a MUNGE credential (`Authorization: Munge <cred>`), made by `munge` on the workstation; Nucleo checks it with `unmunge` and takes the uid from it. MUNGE is already running here for SLURM (`AuthType = auth/munge`, checked on nusbf.ncl.ac.uk), so a desktop cannot claim to be someone else;
+  - MFF's server sends a service token (`Authorization: Bearer <token>`, in `/etc/nucleo/clients.json`) plus `X-Nucleo-User: <username>`; MFF has already authenticated the user;
+  - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user.
+- Each request also sends `X-Nucleo-Client: desktop|web|cli` and the client version, recorded in `requests.jsonl` and `job.json.submitted_by`.
+- A user sees and changes only their own projects; `namlb` (configured `admins=` list) can see all.
+
+## 2. Endpoints
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/health` | `{"status":"ok","version":"1.0.0","api":1}` (no auth) |
+| GET | `/apps` | registered apps: id, name, version, project_model, theme |
+| GET | `/apps/{app}/tasks` | task list (task, title, description) |
+| GET | `/apps/{app}/tasks/{task}` | the task JSON (§7.2) |
+| POST | `/apps/{app}/quick/{name}` | quick request, body = args; `?project=<folder>[&job=J<n>]` runs it in that folder (tools-guide.md §7); 30 s |
+| GET | `/apps/{app}/files/{root}/{path}` | a file under the registration's `file_roots` folder `{root}`, read as the asking user (at most 256 MiB) |
+| GET | `/apps/{app}/config` | the app's facility settings (§7.1 `config`), read-only |
+| GET, PUT | `/apps/{app}/preferences` | the user's preferences for this app (used by `default_from_prefs`) |
+| GET | `/apps/{app}/projects` | the user's projects (`?user=` for admins) |
+| POST | `/apps/{app}/projects` | create: `{"name":…}` → project |
+| GET | `/apps/{app}/projects/{p}` | project + job summaries |
+| PATCH | `/apps/{app}/projects/{p}` | rename (display name only), archive |
+| GET | `/apps/{app}/projects/{p}/jobs` | job summaries (`?state=`, `?since=<iso>` for polling) |
+| POST | `/apps/{app}/projects/{p}/jobs` | create a `draft`: `{"task":…,"title":…,"params":{…},"parents":[…],"execution":{…},"submit":false}` |
+| GET | `/apps/{app}/projects/{p}/jobs/{j}` | full `job.json` + `progress.json` |
+| PATCH | `/apps/{app}/projects/{p}/jobs/{j}` | edit params/title/execution/parents (only in `draft`); `notes` in any state |
+| DELETE | `/apps/{app}/projects/{p}/jobs/{j}` | delete (§5.1 rules) |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/submit` | `draft` → `waiting` |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/hold` | `waiting` / local `queued` → `draft` |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/pause`, `/resume` | local jobs only |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/cancel` | cancel |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/rerun` | → `draft` (§5.1) |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/copy` | new `draft` with the same task, parameters, parents |
+| GET | `/apps/{app}/projects/{p}/jobs/{j}/events` | `events.jsonl` as an array |
+| GET | `/apps/{app}/projects/{p}/jobs/{j}/logs/{name}` | one of `stdout`, `stderr`, `task`, `debug`, `live`, `slurm.out`, `slurm.err`; `?from=<byte offset>` returns only new bytes (polling tail) + `X-Next-Offset` |
+| GET | `/apps/{app}/projects/{p}/jobs/{j}/files/{path}` | a file inside the job folder (outputs, images, PDFs); path checked to stay inside the folder |
+| POST | `/ai/requests` | an AI job: `{"skill":…,"inputs":{…}}` → 202 `{"job":…}` (ai-link.md §13) |
+| GET | `/ai/requests/{p}/{j}` | the AI job and, once it succeeded, its result |
+| GET | `/ai/skills`, `/ai/status` | skills the caller may run; the AI link's status |
+| … | `/instruments/...` | the instrument channel (docs/instruments.md in the repository) |
+| GET | `/admin/status` | queue, running jobs, SLURM poll state, record errors (admins) |
+| POST | `/admin/check` | check-and-repair (§10.2), `{"repair":bool,…}` (admins) |
+| POST | `/admin/reload` | reload registration files (admins) |
+
+Job summary: `{"job":"J7","task":"motioncorr","title":…,"state":"running","attempt":1,"parents":["J5"],"stale":false,"progress":{"fraction":0.42,"message":…},"updated":…}`.
+
+Errors: HTTP status + `{"error":{"code":"invalid_transition","message":"J7 is running; only draft jobs can be edited","details":{…}}}`. Codes: `bad_request`, `not_found`, `forbidden`, `invalid_params` (with per-parameter list), `invalid_transition`, `cycle`, `has_children`, `project_locked`, `tools_failed`, `internal`.
+
+Polling: clients poll `GET …/jobs?since=<last updated>` every 2 s while a job they show is active, 15 s otherwise; log tails with `?from=`.
+
+`docs/api.md` (written with the code) holds the full JSON schemas; the MFF module is built from it.
+

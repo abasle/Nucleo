@@ -62,6 +62,7 @@ void NewJobDialog::taskChanged()
     for (const auto &m : ex.value("modes").toArray())
         m_mode->addItem(m.toString() == QLatin1String("slurm") ? tr("Cluster (SLURM)") : tr("This server"), m.toString());
     m_mode->setCurrentIndex(m_mode->findData(ex.value("default").toString()));
+    m_form->setProject(m_folder);
     m_form->setTask(t, m_jobs, m_prefs, m_client);
     m_error->setText(m_form->problems().join(QLatin1Char('\n')));
 }

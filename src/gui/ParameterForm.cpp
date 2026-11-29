@@ -10,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QJsonDocument>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QSpinBox>
@@ -148,7 +149,14 @@ QWidget *ParameterForm::makeEditor(Field &f)
 {
     const QJsonObject &s = f.spec;
     const QString &t = f.type;
-    auto notify = [this] { if (!m_loading) { updateRules(); emit changed(); } };
+    auto notify = [this] {
+        if (m_loading) return;
+        updateRules();
+        // options_from arguments may name this field (${id}): ask again when they changed.
+        for (auto &o : m_fields)
+            if (!o.spec.value("options_from").toObject().isEmpty()) refreshOptions(o);
+        emit changed();
+    };
     if (t == QLatin1String("checkbox")) {
         auto *w = new QCheckBox(f.row);
         connect(w, &QCheckBox::toggled, this, notify);
@@ -256,8 +264,14 @@ void ParameterForm::setFieldValue(Field &f, const QJsonValue &v)
         auto *l = static_cast<QListWidget *>(f.editor);
         QStringList on;
         for (const auto &x : v.toArray()) on << x.toString();
-        for (int i = 0; i < l->count(); ++i)
-            l->item(i)->setCheckState(on.contains(l->item(i)->data(Qt::UserRole).toString()) ? Qt::Checked : Qt::Unchecked);
+        int found = 0;
+        for (int i = 0; i < l->count(); ++i) {
+            const bool checked = on.contains(l->item(i)->data(Qt::UserRole).toString());
+            found += checked ? 1 : 0;
+            l->item(i)->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+        }
+        // Values not offered (yet): kept for options_from, never replaced by others.
+        f.pending = found < on.size() ? v : QJsonValue();
     } else if (t == QLatin1String("stringlist") || t == QLatin1String("folder_list")) {
         QStringList ls;
         for (const auto &x : v.toArray()) ls << x.toString();
@@ -342,33 +356,55 @@ void ParameterForm::updateRules()
 void ParameterForm::refreshOptions(Field &f)
 {
     const QJsonObject from = f.spec.value("options_from").toObject();
-    if (!m_client || from.value("quick").toString().isEmpty()) return;
+    if (!m_client || from.value("quick").toString().isEmpty() || !f.editor) return;
     QJsonObject args = from.value("args").toObject();
     for (auto it = args.begin(); it != args.end(); ++it) {
+        if (!it.value().isString()) continue;
         QString v = it.value().toString();
-        for (const auto &o : m_fields)
-            v.replace(QStringLiteral("${%1}").arg(o.id), fieldValue(o).toVariant().toString());
+        for (const auto &o : m_fields) {
+            const QJsonValue ov = fieldValue(o);
+            v.replace(QStringLiteral("${%1}").arg(o.id), ov.isArray() ? QString::fromUtf8(QJsonDocument(ov.toArray()).toJson(QJsonDocument::Compact))
+                                                                    : ov.toVariant().toString());
+        }
         it.value() = v;
     }
+    const QString key = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
+    if (key == f.lastArgs) return;
+    f.lastArgs = key;
     const QString id = f.id;
     QPointer<ParameterForm> self(this);
-    m_client->post(m_client->appPath() + QStringLiteral("/quick/") + from.value("quick").toString(), args,
-                   [self, id](const QJsonObject &body, const QString &error, int) {
+    m_client->quick(from.value("quick").toString(), args, [self, id, key](const QJsonObject &body, const QString &error, int) {
         if (!self) return;
         Field *f = self->field(id);
-        if (!f) return;
+        if (!f || f->lastArgs != key) return; // an older answer
         if (!error.isEmpty()) { f->error->setText(error); f->error->show(); return; }
-        auto *c = static_cast<QComboBox *>(f->editor);
-        const QString keep = c->currentData().toString().isEmpty() ? f->pending.toString() : c->currentData().toString();
+        f->error->hide();
+        const QJsonArray options = body.value("options").toArray();
         self->m_loading = true;
-        c->clear();
-        c->addItem(QStringLiteral("— none —"), QString());
-        for (const auto &o : body.value("options").toArray())
-            c->addItem(o.toObject().value("label").toString(), o.toObject().value("value").toVariant());
-        const int i = keep.isEmpty() ? 0 : c->findData(keep);
-        c->setCurrentIndex(i < 0 ? 0 : i);
+        if (f->type == QLatin1String("checklist")) {
+            auto *l = static_cast<QListWidget *>(f->editor);
+            const QJsonValue keep = f->pending.isArray() ? f->pending : self->fieldValue(*f);
+            l->clear();
+            for (const auto &o : options) {
+                auto *item = new QListWidgetItem(o.toObject().value("label").toString(), l);
+                item->setData(Qt::UserRole, o.toObject().value("value").toVariant());
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(Qt::Unchecked);
+            }
+            self->setFieldValue(*f, keep);
+        } else {
+            auto *c = static_cast<QComboBox *>(f->editor);
+            const QString keep = c->currentData().toString().isEmpty() ? f->pending.toString() : c->currentData().toString();
+            c->clear();
+            c->addItem(QStringLiteral("— none —"), QString());
+            for (const auto &o : options)
+                c->addItem(o.toObject().value("label").toString(), o.toObject().value("value").toVariant());
+            const int i = keep.isEmpty() ? 0 : c->findData(keep);
+            c->setCurrentIndex(i < 0 ? 0 : i);
+        }
         self->m_loading = false;
-    });
+        emit self->changed();
+    }, m_project);
 }
 
 void ParameterForm::setErrors(const QJsonArray &errors)

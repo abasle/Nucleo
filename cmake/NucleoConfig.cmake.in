@@ -1,5 +1,13 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-find_dependency(Qt6 @NUCLEO_QT_MIN@ COMPONENTS Core Network)
+find_dependency(Qt6 @NUCLEO_QT_MIN@ COMPONENTS Core Network Widgets)
 include("${CMAKE_CURRENT_LIST_DIR}/NucleoTargets.cmake")
+# Components: Core, Tools, Gui (job programs and windows), Agent, App (instrument programs).
+foreach(_c ${Nucleo_FIND_COMPONENTS})
+    if(TARGET Nucleo::${_c})
+        set(Nucleo_${_c}_FOUND TRUE)
+    else()
+        set(Nucleo_${_c}_FOUND FALSE)
+    endif()
+endforeach()
 check_required_components(Nucleo)

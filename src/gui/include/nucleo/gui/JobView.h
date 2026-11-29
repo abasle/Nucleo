@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QWidget>
+#include <functional>
 
 class QLabel;
 class QPlainTextEdit;
@@ -17,6 +18,17 @@ namespace nucleo::gui {
 class NucleoClient;
 class ParameterForm;
 
+// An app's own page for a job inside JobView (live plots, a report, a summary). JobView calls setJob()
+// with the job's JSON (GET .../jobs/<job>, with "progress") at every refresh, so the page can follow
+// the job; it may fetch the job's files with client->getBytes(client->jobPath(folder, job) + "/files/...").
+class JobTab : public QWidget {
+    Q_OBJECT
+public:
+    using QWidget::QWidget;
+    virtual void setJob(const QString &folder, const QJsonObject &job) = 0;
+};
+using JobTabFactory = std::function<JobTab *(NucleoClient *client, QWidget *parent)>;
+
 // Expanded job (design §3): state, actions allowed in that state, parameters (editable in draft),
 // task log, terminal output, debug log, events and output files. Polls while the job is active.
 class JobView : public QWidget {
@@ -27,8 +39,10 @@ public:
                 const QJsonObject &prefs);
     void clear();
     QString job() const { return m_job; }
-    // Parameters, Log, Terminal, Errors, Debug, Events, Outputs
+    // Parameters, Log, Terminal, Errors, Debug, Events, Outputs, then the app's own pages
     void showTab(int index);
+    // An app page shown first for jobs of <task> ("*": every job). Several may be added.
+    void addTaskTab(const QString &task, const QString &title, JobTabFactory factory);
 signals:
     void changed();
     void error(const QString &message);
@@ -54,6 +68,10 @@ private:
     QListWidget *m_outputs;
     QTimer *m_timer;
     bool m_paramsShown = false;
+    struct TabSpec { QString task, title; JobTabFactory factory; };
+    QList<TabSpec> m_tabSpecs;
+    QList<JobTab *> m_appTabs;
+    bool m_appTabsMade = false;
 };
 
 }

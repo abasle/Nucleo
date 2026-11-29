@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
@@ -68,7 +69,14 @@ void ToolsProgram::addTask(const TaskFactory &factory)
     m_tasks.insert(probe->name(), factory);
 }
 
-void ToolsProgram::addQuick(const QString &name, QuickHandler handler) { m_quick.insert(name, std::move(handler)); }
+void ToolsProgram::addQuick(const QString &name, QuickHandler handler)
+{
+    m_quick.insert(name, [h = std::move(handler)](const QuickContext &, const QJsonObject &args, QJsonObject *result, QString *error) {
+        return h(args, result, error);
+    });
+}
+
+void ToolsProgram::addQuick(const QString &name, QuickHandlerEx handler) { m_quick.insert(name, std::move(handler)); }
 
 std::unique_ptr<Task> ToolsProgram::create(const QString &task) const
 {
@@ -79,7 +87,11 @@ std::unique_ptr<Task> ToolsProgram::create(const QString &task) const
 
 int ToolsProgram::exec(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
+    // A main() that needs a QGuiApplication or QApplication (painting, PDF, offscreen) makes it first;
+    // otherwise a QCoreApplication is made here.
+    std::unique_ptr<QCoreApplication> own;
+    if (!QCoreApplication::instance()) own = std::make_unique<QCoreApplication>(argc, argv);
+    QCoreApplication &app = *QCoreApplication::instance();
     app.setApplicationName(m_app + QStringLiteral("-tools"));
     app.setApplicationVersion(m_version);
     std::signal(SIGTERM, onSigterm);
@@ -99,11 +111,14 @@ int ToolsProgram::exec(int argc, char **argv)
     if (cmd == QLatin1String("validate") && !option("--task").isEmpty())
         return validate(option("--task"), option("--params"), option("--inputs"));
     if (cmd == QLatin1String("quick") && a.size() > 2)
-        return quick(a.at(2), option("--args"));
+        return quick(a.at(2), option("--args"), option("--dir"));
+    if (cmd == QLatin1String("try") && !option("--task").isEmpty() && !option("--dir").isEmpty())
+        return tryTask(option("--task"), option("--params"), option("--dir"), option("--inputs"));
     if (cmd == QLatin1String("describe"))
         return describe();
     QTextStream(stderr) << "usage: " << m_app << "-tools run --job-dir <dir> | validate --task <t> --params <file> [--inputs <file>]"
-                        << " | quick <name> --args <json> | describe | --version\n";
+                        << " | quick <name> --args <json> [--dir <folder>] | try --task <t> --params <file> --dir <new folder> [--inputs <file>]"
+                        << " | describe | --version\n";
     return InternalError;
 }
 
@@ -147,7 +162,7 @@ int ToolsProgram::validate(const QString &taskName, const QString &paramsFile, c
     return errors.isEmpty() ? Success : InvalidParams;
 }
 
-int ToolsProgram::quick(const QString &name, const QString &argsJson)
+int ToolsProgram::quick(const QString &name, const QString &argsJson, const QString &dir)
 {
     const auto it = m_quick.find(name);
     if (it == m_quick.end()) {
@@ -166,12 +181,49 @@ int ToolsProgram::quick(const QString &name, const QString &argsJson)
     }
     QJsonObject result;
     QString error;
-    if (!(*it)(args, &result, &error)) {
+    const struct passwd *pw = getpwuid(getuid());
+    const QuickContext ctx{dir, qEnvironmentVariable("NUCLEO_APP_CONFIG"), pw ? QString::fromLocal8Bit(pw->pw_name) : QString(),
+                           QDir::homePath() + QStringLiteral("/.config/nucleo/") + m_app};
+    if (!(*it)(ctx, args, &result, &error)) {
         printJson({{"error", error}});
         return TaskFailed;
     }
     printJson(result);
     return Success;
+}
+
+// Runs a task by hand in a new folder, without Nucleo (debugging and tests): writes job.json (state
+// "running", run id "try-<time>") and params.json there, then does what `run` does. Never touches a
+// project or the records.
+int ToolsProgram::tryTask(const QString &taskName, const QString &paramsFile, const QString &dirArg, const QString &inputsFile)
+{
+    const QString dir = QDir(dirArg).absolutePath();
+    if (QDir(dir).exists() && !QDir(dir).isEmpty()) {
+        QTextStream(stderr) << dir << " exists and is not empty\n";
+        return InternalError;
+    }
+    QJsonObject params;
+    QString error;
+    if (!paramsFile.isEmpty() && !readJsonObject(paramsFile, &params, &error)) {
+        QTextStream(stderr) << error << '\n';
+        return InvalidParams;
+    }
+    const struct passwd *pw = getpwuid(getuid());
+    const QJsonObject job{{"schema", 1}, {"app", m_app}, {"user", pw ? QString::fromLocal8Bit(pw->pw_name) : QString()},
+                          {"project", "try"}, {"job", QFileInfo(dir).fileName()}, {"task", taskName}, {"title", taskName},
+                          {"state", "running"}, {"attempt", 1}, {"run_id", QStringLiteral("try-") + isoNow()}};
+    if (!QDir().mkpath(dir) || !writeJsonAtomic(dir + QStringLiteral("/job.json"), job, &error)
+        || !writeJsonAtomic(dir + QLatin1Char('/') + QLatin1String(jobfile::kParams), params, &error)) {
+        QTextStream(stderr) << error << '\n';
+        return InternalError;
+    }
+    if (!inputsFile.isEmpty() && !QFile::copy(inputsFile, dir + QLatin1Char('/') + QLatin1String(jobfile::kInputs))) {
+        QTextStream(stderr) << "cannot copy " << inputsFile << '\n';
+        return InternalError;
+    }
+    const int code = runJob(dir);
+    QTextStream(stdout) << "exit " << code << "; see " << dir << "/task.log and outputs.json\n";
+    return code;
 }
 
 void ToolsProgram::writeEnvironment(const QString &jobDir, const QString &task)

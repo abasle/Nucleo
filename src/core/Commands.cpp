@@ -31,6 +31,8 @@ QProcessEnvironment toolsEnvironment(const QString &user, const QString &home, c
     env.insert(QStringLiteral("LOGNAME"), user);
     env.insert(QStringLiteral("LANG"), QStringLiteral("C.UTF-8"));
     env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+    env.insert(QStringLiteral("NUCLEO_APP"), reg.app);
+    if (!reg.configFile.isEmpty()) env.insert(QStringLiteral("NUCLEO_APP_CONFIG"), reg.configFile);
     for (auto it = reg.envVars.begin(); it != reg.envVars.end(); ++it) {
         QString v = it.value().toString();
         v.replace(QStringLiteral("${cpus}"), QString::number(ex.cpus));
@@ -41,9 +43,28 @@ QProcessEnvironment toolsEnvironment(const QString &user, const QString &home, c
     return env;
 }
 
+QStringList setupPrefix(const Registration &reg)
+{
+    if (reg.modules.isEmpty() && reg.sources.isEmpty()) return {};
+    QString script;
+    if (!reg.modules.isEmpty()) {
+        script += QStringLiteral("if ! type module >/dev/null 2>&1; then for f in /etc/profile.d/modules.sh /usr/share/lmod/lmod/init/bash; do "
+                                 "[ -f \"$f\" ] && . \"$f\"; done; fi; ");
+        for (const QString &m : reg.modules) script += QStringLiteral("module load %1 || exit 3; ").arg(shellQuote(m));
+    }
+    for (const QString &f : reg.sources) script += QStringLiteral(". %1 || exit 3; ").arg(shellQuote(f));
+    script += QStringLiteral("exec \"$@\"");
+    return {QStringLiteral("/bin/bash"), QStringLiteral("-c"), script, QStringLiteral("nucleo-setup")};
+}
+
+QStringList toolsCommand(const Registration &reg, const QStringList &args)
+{
+    return setupPrefix(reg) + QStringList{reg.toolsProgram} + args;
+}
+
 QStringList toolsRunCommand(const Registration &reg, const QString &jobDir)
 {
-    return {reg.toolsProgram, QStringLiteral("run"), QStringLiteral("--job-dir"), jobDir};
+    return toolsCommand(reg, {QStringLiteral("run"), QStringLiteral("--job-dir"), jobDir});
 }
 
 QStringList wrappedRunCommand(const QString &nucleoRun, const Registration &reg, const QString &jobDir)
@@ -66,7 +87,6 @@ QString slurmScript(const Job &job, const Registration &reg, const QString &dir,
     if (!ex.timeLimit.isEmpty()) s += QStringLiteral("#SBATCH --time=%1\n").arg(shellQuote(ex.timeLimit));
     s += QStringLiteral("#SBATCH --chdir=%1\n#SBATCH --output=%2\n#SBATCH --error=%3\n")
              .arg(shellQuote(dir), shellQuote(f(jobfile::kSlurmOut)), shellQuote(f(jobfile::kSlurmErr)));
-    for (const QString &m : reg.modules) s += QStringLiteral("module load %1\n").arg(shellQuote(m));
     s += QStringLiteral("exec %1\n").arg(commandLine(wrappedRunCommand(nucleoRun, reg, dir)));
     return s;
 }
@@ -75,7 +95,6 @@ QString rerunScript(const Job &job, const Registration &reg, const QString &dir,
 {
     QString sh = QStringLiteral("#!/bin/bash\n# Re-runs %1 %2 %3 by hand (debugging). Does not change Nucleo's records.\n"
                                 "cd %4 || exit 1\n").arg(job.app, job.project, job.name, shellQuote(dir));
-    for (const QString &m : reg.modules) sh += QStringLiteral("module load %1\n").arg(shellQuote(m));
     QStringList envArgs;
     for (const QString &k : env.keys()) envArgs << shellQuote(k + QLatin1Char('=') + env.value(k));
     sh += QStringLiteral("exec env -i %1 %2\n").arg(envArgs.join(QLatin1Char(' ')), commandLine(toolsRunCommand(reg, dir)));

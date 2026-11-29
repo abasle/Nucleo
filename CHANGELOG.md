@@ -1,0 +1,25 @@
+# Changelog
+
+Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
+
+## 0.2.0 (29/11/2026)
+
+Development install: `/home/linuxhomes/software/nucleo/0.2.0`. Documentation: `<prefix>/share/doc/nucleo/` (tools-guide.md, gui-guide.md, api.md, job-folder.md, design.md); example app: `<prefix>/share/doc/nucleo/examples/app`.
+
+Added, for apps:
+- nucleo-tools: `TaskContext` typed parameter calls, `appConfig()`, `userAppDir()`, `addTableRow()` (files only); quick requests with a `QuickContext` (project or job folder, app config, user); the `try` command; `exec()` uses a `QApplication` made by `main()`.
+- Registration: `environment.source` (setup scripts) and `environment.modules` applied to run, validate and quick, local and SLURM; `file_roots`; `NUCLEO_APP` and `NUCLEO_APP_CONFIG` in the tools environment; `tasks_dir` optional (quick-request-only apps); `main_task` checked for `main_job` apps.
+- API: `POST /apps/{app}/quick/{name}?project=&job=`; `GET /apps/{app}/files/{root}/{path}`.
+- nucleo-gui: `Connection` (`--server` / `--local`), `NucleoClient::quick`, `getBytes`, `appFile`; `JobWatcher` (state, progress, `live.jsonl`); `mainjob::findOrCreate`, `mainjob::submitChild`; `JobBoard` without "New job", as a tree, with a filter, `jobsChanged`/`jobSelected`; `JobView::addTaskTab` (`JobTab`, the app's own pages); `ParameterForm::setProject`, `options_from` for `checklist`, asked again when its arguments change and run in the project folder.
+- Install: the SQLite driver always (for `nucleo --local`); documentation and the example app; `find_package(Nucleo 0.2 COMPONENTS Core Tools Gui Agent App)`.
+
+Added since 0.1.0 (service; production still runs 0.1.0 at 6199224):
+- Instruments: generic registrations and keys, the agent API, records in files, SQLite and MariaDB, the remote control lease with the local operator first (docs/instruments.md).
+- Instrument programs: `nucleo-agent`, `nucleo-app` and the template instrument (docs/instrument-apps.md).
+- The AI link: the `ai` app, `nucleo-ai`, the relay to mff-ai's endpoint (docs/ai-link.md).
+
+Breaking: none for apps (0.1.0 headers keep working).
+
+## 0.1.0 (27/11/2026)
+
+First working version: service, quick request, local and SLURM jobs, the three records, all job files, check-and-repair, nucleo-tools, nucleo-gui.

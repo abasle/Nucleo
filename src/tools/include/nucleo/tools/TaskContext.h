@@ -20,6 +20,22 @@ public:
     const QList<InputJob> &inputs() const { return m_inputs; }
     const InputJob *input(const QString &job) const;
 
+    // Typed parameter values (the defaults of the task JSON are already filled in by Nucleo).
+    QString paramString(const QString &id) const { return m_params.value(id).toString(); }
+    int paramInt(const QString &id) const { return m_params.value(id).toInt(); }
+    double paramDouble(const QString &id) const { return m_params.value(id).toDouble(); }
+    bool paramBool(const QString &id) const { return m_params.value(id).toBool(); }
+    QStringList paramList(const QString &id) const;
+
+    // The app's configuration file named in its registration ("config"); empty object when there is none.
+    // Read as the user running the task: never put secrets in it (GET /apps/<app>/config serves it too).
+    QJsonObject appConfig();
+    QString appConfigPath() const;
+    // The user's own folder for this app, $HOME/.config/nucleo/<app> (not created here): where a task finds
+    // per-user settings and secrets (mode 0600 files written by the user or the app's window). Tasks run as
+    // the user, so nobody else's job can read them, and nothing there enters params.json or the records.
+    static QString userAppDir();
+
     TaskLog &log() { return m_log; }
     DebugLog &debug() { return m_debug; }
 
@@ -36,6 +52,9 @@ public:
 
     void addOutputFile(const QString &path, const QString &kind);
     void setResult(const QString &key, const QJsonValue &value);
+    // One row for the app table <table> (registration "app_tables", design §16 Q2), appended to
+    // table_<table>.jsonl in the job folder. Recording these rows into SQLite and MariaDB is not built yet.
+    void addTableRow(const QString &table, const QJsonObject &row);
 
     // Set when the tools program receives SIGTERM (cancel). Tasks check it and stop.
     static bool isCancelRequested();

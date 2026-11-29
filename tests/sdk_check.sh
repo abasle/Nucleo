@@ -1,0 +1,18 @@
+#!/bin/bash
+# SDK check: builds the example app installed with Nucleo against the installed Nucleo, as an app session
+# would, and runs it against a local Nucleo (no server, no root).
+#   tests/sdk_check.sh /home/linuxhomes/software/nucleo/0.2.0 [work folder]
+set -euo pipefail
+PREFIX=$1
+WORK=${2:-$(mktemp -d)}
+QT=/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64
+mkdir -p "$WORK"
+rm -rf "$WORK/app" "$WORK/build" "$WORK/storage" "$WORK/try"
+cp -r "$PREFIX/share/doc/nucleo/examples/app" "$WORK/app"
+cmake -S "$WORK/app" -B "$WORK/build" -G Ninja -DCMAKE_PREFIX_PATH="$QT;$PREFIX" >/dev/null
+cmake --build "$WORK/build" | tail -1
+echo '{"n": 3, "delay_ms": 0}' > "$WORK/p.json"
+NUCLEO_APP=sample "$WORK/build/sample-tools" try --task work --params "$WORK/p.json" --dir "$WORK/try" | tail -1
+grep -q '"square": 9' "$WORK/try/outputs.json" && echo "PASS try: work ran by hand without Nucleo" || { echo "FAIL try"; exit 1; }
+QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --local --apps "$WORK/build/apps" --storage "$WORK/storage" \
+    --nucleo "$PREFIX/bin/nucleo"

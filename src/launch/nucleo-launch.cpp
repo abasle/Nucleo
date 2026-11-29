@@ -9,7 +9,8 @@
 //   sbatch    --job-dir <dir>                  writes slurm_script.sh, then sbatch --parsable
 //   scancel   --job-dir <dir>                  scancel <the job's SLURM id>
 //   signal    --job-dir <dir> --sig TERM|KILL|STOP|CONT   to the job's process group
-//   quick     --app <a> --name <n> --args <json>
+//   quick     --app <a> --name <n> --args <json> [--dir <project or job folder>]
+//   read-file --app <a> --root <name> --path <relative path>   a file under one of the app's file_roots, to stdout
 // Exit code 126: refused (reason on stderr).
 #include "Config.h"
 #include "Launcher.h"
@@ -161,8 +162,7 @@ int main(int argc, char **argv)
     if (cmd == QLatin1String("mkdir"))
         return mkdirs(c, m, option(a, QStringLiteral("--path")));
 
-    if (cmd == QLatin1String("quick")) {
-        const QString appId = option(a, QStringLiteral("--app")), name = option(a, QStringLiteral("--name"));
+    auto loadApp = [&](const QString &appId) {
         Registration reg;
         bool found = false;
         for (const QString &d : c.registrationDirs) {
@@ -170,9 +170,41 @@ int main(int argc, char **argv)
             if (isSafePathPart(appId) && QFileInfo::exists(f)) { found = Registration::load(f, &reg, &e) && reg.app == appId; break; }
         }
         if (!found) refuse(QStringLiteral("app %1 is not registered").arg(appId));
+        return reg;
+    };
+    if (cmd == QLatin1String("quick")) {
+        const QString appId = option(a, QStringLiteral("--app")), name = option(a, QStringLiteral("--name"));
+        const Registration reg = loadApp(appId);
         if (!reg.quickRequests.contains(name)) refuse(QStringLiteral("%1 has no quick request %2").arg(appId, name));
-        execWith({reg.toolsProgram, QStringLiteral("quick"), name, QStringLiteral("--args"), option(a, QStringLiteral("--args"))},
-                 toolsEnvironment(m.user, m.home, reg, Execution{}), QDir::tempPath());
+        QStringList args{QStringLiteral("quick"), name, QStringLiteral("--args"), option(a, QStringLiteral("--args"))};
+        QString workDir = QDir::tempPath();
+        if (const QString dir = option(a, QStringLiteral("--dir")); !dir.isEmpty()) {
+            // A project or job folder of this user: the quick request runs there and may write app files.
+            if (!insideUserRoot(c, m, dir, false)) refuse(QStringLiteral("%1 is not inside %2/%3").arg(dir, c.storageRoot, m.user));
+            workDir = QFileInfo(dir).canonicalFilePath();
+            args << QStringLiteral("--dir") << workDir;
+        }
+        execWith(toolsCommand(reg, args), toolsEnvironment(m.user, m.home, reg, Execution{}), workDir);
+    }
+    if (cmd == QLatin1String("read-file")) {
+        const Registration reg = loadApp(option(a, QStringLiteral("--app")));
+        const QString root = reg.fileRoots.value(option(a, QStringLiteral("--root")));
+        const QString rel = option(a, QStringLiteral("--path"));
+        if (root.isEmpty()) refuse(QStringLiteral("%1 has no file root %2").arg(reg.app, option(a, QStringLiteral("--root"))));
+        const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
+        const QString target = QFileInfo(root + QLatin1Char('/') + rel).canonicalFilePath();
+        if (rel.isEmpty() || canonicalRoot.isEmpty() || target.isEmpty() || !target.startsWith(canonicalRoot + QLatin1Char('/'))
+            || !QFileInfo(target).isFile())
+            refuse(QStringLiteral("no file %1 under %2").arg(rel, root));
+        QFile f(target);
+        if (!f.open(QIODevice::ReadOnly)) refuse(QStringLiteral("%1 cannot be read by %2").arg(target, m.user));
+        QFile out;
+        if (!out.open(stdout, QIODevice::WriteOnly)) refuse(QStringLiteral("no stdout"));
+        while (!f.atEnd()) {
+            const QByteArray chunk = f.read(1 << 20);
+            if (out.write(chunk) != chunk.size()) return 1;
+        }
+        return 0;
     }
 
     const JobCtx x = loadJob(c, m, option(a, QStringLiteral("--job-dir")));
@@ -182,8 +214,8 @@ int main(int argc, char **argv)
         execWith(wrappedRunCommand(c.nucleoRun, x.reg, x.dir), env, x.dir);
     }
     if (cmd == QLatin1String("validate"))
-        execWith({x.reg.toolsProgram, QStringLiteral("validate"), QStringLiteral("--task"), x.job.task, QStringLiteral("--params"),
-                  x.dir + QStringLiteral("/params.json"), QStringLiteral("--inputs"), x.dir + QStringLiteral("/inputs.json")}, env, x.dir);
+        execWith(toolsCommand(x.reg, {QStringLiteral("validate"), QStringLiteral("--task"), x.job.task, QStringLiteral("--params"),
+                  x.dir + QStringLiteral("/params.json"), QStringLiteral("--inputs"), x.dir + QStringLiteral("/inputs.json")}), env, x.dir);
     if (cmd == QLatin1String("sbatch")) {
         const QString script = x.dir + QLatin1Char('/') + QLatin1String(jobfile::kSlurmScript);
         QFile::remove(script);

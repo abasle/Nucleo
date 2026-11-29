@@ -22,6 +22,8 @@ struct Registration {
     QString mainTask;
     QStringList quickRequests;
     QStringList modules;
+    QStringList sources;    // environment.source: shell scripts sourced before the tools program (e.g. CCP4's setup)
+    QHash<QString, QString> fileRoots; // file_roots: read-only folders served by name (GET /apps/<app>/files/<root>/<path>)
     QJsonObject envVars;
     QString configFile;
     QJsonObject theme;

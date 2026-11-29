@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "app": "sample",
+  "name": "Sample",
+  "version": "@PROJECT_VERSION@",
+  "nucleo_min_version": "0.2.0",
+  "tools_program": "$<TARGET_FILE:sample-tools>",
+  "tasks_dir": "@SAMPLE_SHARE@/tasks",
+  "project_model": "main_job",
+  "main_task": "main",
+  "theme": {"primary": "#2f855a"},
+  "quick_requests": ["where", "options", "rows.list"],
+  "config": "@SAMPLE_SHARE@/config.json",
+  "file_roots": {"tasks": "@SAMPLE_SHARE@/tasks"},
+  "environment": {"modules": [], "source": ["@SAMPLE_SHARE@/setup.sh"], "vars": {"OMP_NUM_THREADS": "${cpus}"}}
+}

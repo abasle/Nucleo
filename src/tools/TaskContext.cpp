@@ -4,6 +4,7 @@
 #include "nucleo/core/Paths.h"
 #include "nucleo/core/Time.h"
 
+#include <QDir>
 #include <QProcess>
 #include <atomic>
 #include <cstdio>
@@ -28,6 +29,33 @@ const InputJob *TaskContext::input(const QString &job) const
         if (i.job == job)
             return &i;
     return nullptr;
+}
+
+QStringList TaskContext::paramList(const QString &id) const
+{
+    QStringList out;
+    for (const auto &v : m_params.value(id).toArray()) out << v.toString();
+    return out;
+}
+
+QString TaskContext::userAppDir()
+{
+    return QDir::homePath() + QStringLiteral("/.config/nucleo/") + qEnvironmentVariable("NUCLEO_APP");
+}
+
+QString TaskContext::appConfigPath() const { return qEnvironmentVariable("NUCLEO_APP_CONFIG"); }
+
+QJsonObject TaskContext::appConfig()
+{
+    QJsonObject o;
+    if (!appConfigPath().isEmpty() && !readJsonObject(appConfigPath(), &o, nullptr))
+        m_log.warning(QStringLiteral("app configuration %1 cannot be read").arg(appConfigPath()));
+    return o;
+}
+
+void TaskContext::addTableRow(const QString &table, const QJsonObject &row)
+{
+    appendJsonLine(m_jobDir + QStringLiteral("/table_") + table + QStringLiteral(".jsonl"), row, nullptr);
 }
 
 bool TaskContext::isCancelRequested() { return gCancelRequested.load(); }

@@ -1,0 +1,248 @@
+// sample: the window of the sample app (docs/gui-guide.md). A client of Nucleo only.
+//   sample [--server <url> | --local [--storage <dir>] [--apps <dir>] [--nucleo <program>]]
+//   sample --selftest ...   runs the whole flow without a person (Nucleo's SDK check), prints PASS/FAIL
+//
+// Layout of a main_job app: the project list on the left; on the right the app's own page for the
+// project's main job (here a small "Run work" form and a live view) and, below, the jobs behind the
+// scenes as a tree for debugging (JobBoard without "New job").
+#include <nucleo/gui/Connection.h>
+#include <nucleo/gui/JobBoard.h>
+#include <nucleo/gui/JobView.h>
+#include <nucleo/gui/JobWatcher.h>
+#include <nucleo/gui/NucleoClient.h>
+#include <nucleo/gui/ProjectList.h>
+#include <nucleo/gui/Theme.h>
+
+#include <QApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QMainWindow>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStatusBar>
+#include <QTextStream>
+#include <QTimer>
+#include <QVBoxLayout>
+
+using namespace nucleo::gui;
+
+// The app's own page for "work" jobs inside JobView: the live points as text.
+class WorkTab : public JobTab {
+public:
+    WorkTab(NucleoClient *client, QWidget *parent) : JobTab(parent), m_watcher(client, this)
+    {
+        auto *v = new QVBoxLayout(this);
+        m_text = new QPlainTextEdit(this);
+        m_text->setReadOnly(true);
+        v->addWidget(m_text);
+        connect(&m_watcher, &JobWatcher::live, this, [this](const QString &type, const QJsonObject &d) {
+            m_text->appendPlainText(QStringLiteral("%1 x=%2 y=%3").arg(type).arg(d.value("x").toInt()).arg(d.value("y").toInt()));
+        });
+    }
+    void setJob(const QString &folder, const QJsonObject &job) override
+    {
+        if (m_watcher.job() != job.value("job").toString()) { m_text->clear(); m_watcher.watch(folder, job.value("job").toString()); }
+    }
+    QString text() const { return m_text->toPlainText(); }
+private:
+    JobWatcher m_watcher;
+    QPlainTextEdit *m_text;
+};
+
+// --selftest: create a project, its main job, a job behind it; follow it; quick requests; an app file.
+class SelfTest : public QObject {
+public:
+    SelfTest(NucleoClient *c) : m_c(c), m_watch(c, this) {}
+    void run()
+    {
+        m_c->quick(QStringLiteral("where"), {}, [this](const QJsonObject &o, const QString &e, int) {
+            check("quick without a folder runs in the temporary folder", e.isEmpty() && o.value("dir").toString().isEmpty(), e);
+            check("environment.source was sourced for the quick request", o.value("setup") == QLatin1String("sourced"), o);
+            check("NUCLEO_APP_CONFIG reaches the tools program", o.value("config").toString().endsWith(QLatin1String("/config.json")), o);
+            m_c->post(m_c->appPath() + QStringLiteral("/projects"), {{"name", "selftest"}}, [this](const QJsonObject &p, const QString &e, int) {
+                check("project created", e.isEmpty(), e);
+                m_folder = p.value("folder").toString();
+                mainJob();
+            });
+        });
+    }
+
+private:
+    void mainJob()
+    {
+        mainjob::findOrCreate(m_c, m_folder, QStringLiteral("main"), {{"label", "first"}}, [this](const QJsonObject &j, const QString &e) {
+            check("main job created and submitted", e.isEmpty() && j.value("job") == QLatin1String("J1"), e);
+            // Asked again: the same job, not a second one.
+            mainjob::findOrCreate(m_c, m_folder, QStringLiteral("main"), {}, [this](const QJsonObject &j2, const QString &e2) {
+                check("main job found again (no second one)", e2.isEmpty() && j2.value("job") == QLatin1String("J1"), j2);
+                mainjob::submitChild(m_c, m_folder, QStringLiteral("J1"), QStringLiteral("work"), {{"n", 4}, {"delay_ms", 150}},
+                                     [this](const QJsonObject &w, const QString &e3) {
+                    check("job behind the main job submitted with parent J1", e3.isEmpty() && w.value("parents").toArray() == QJsonArray{"J1"}, w);
+                    m_work = w.value("job").toString();
+                    connect(&m_watch, &JobWatcher::live, this, [this](const QString &type, const QJsonObject &) { if (type == QLatin1String("point")) ++m_points; });
+                    connect(&m_watch, &JobWatcher::finished, this, [this](const QString &state) { finished(state); });
+                    m_watch.watch(m_folder, m_work);
+                });
+            });
+        });
+    }
+    void finished(const QString &state)
+    {
+        const QJsonObject r = m_watch.current().value("results").toObject();
+        check("the job behind succeeded", state == QLatin1String("succeeded"), m_watch.current());
+        QTimer::singleShot(300, this, [this] {
+            check("JobWatcher read the 4 live points", m_points == 4, m_points);
+            m_c->get(m_c->jobPath(m_folder, m_work) + QStringLiteral("/files/outputs.json"), [this](const QJsonObject &o, const QString &e, int) {
+                const QJsonObject res = o.value("results").toObject();
+                check("result values (setup script and app configuration seen by the task)", e.isEmpty() && res.value("square").toInt() == 16
+                      && res.value("setup") == QLatin1String("sourced") && res.value("greeting").toString().startsWith(QLatin1String("hello")), o);
+                quickInFolder();
+            });
+        });
+    }
+    void quickInFolder()
+    {
+        m_c->quick(QStringLiteral("where"), {{"note", "kept"}}, [this](const QJsonObject &o, const QString &e, int) {
+            check("quick with project and job runs in the job folder", e.isEmpty() && o.value("dir").toString().endsWith(m_folder + QStringLiteral("/J1"))
+                  && o.value("cwd") == o.value("dir"), o);
+            m_c->getBytes(m_c->jobPath(m_folder, QStringLiteral("J1")) + QStringLiteral("/files/sample-note.json"),
+                          [this](const QByteArray &d, const QString &, const QString &e2, int) {
+                check("the quick request wrote its app file into the main job's folder", e2.isEmpty() && d.contains("kept"), e2);
+                m_c->quick(QStringLiteral("options"), {}, [this](const QJsonObject &o, const QString &e3, int) {
+                    check("options_from-style quick request lists the project's jobs", e3.isEmpty() && o.value("options").toArray().size() == 2, o);
+                    m_c->quick(QStringLiteral("rows.list"), {{"count", 10000}}, [this](const QJsonObject &o, const QString &e4, int) {
+                        const QByteArray size = QJsonDocument(o).toJson(QJsonDocument::Compact);
+                        check(QStringLiteral("dotted quick name with a %1 kB answer").arg(size.size() / 1024), e4.isEmpty()
+                              && o.value("rows").toArray().size() == 10000 && size.size() > 500 * 1024, e4);
+                        appFile();
+                    });
+                }, m_folder);
+            });
+        }, m_folder, QStringLiteral("J1"));
+    }
+    void appFile()
+    {
+        m_c->appFile(QStringLiteral("tasks"), QStringLiteral("work.json"), [this](const QByteArray &d, const QString &type, const QString &e, int) {
+            check("app file root: tasks/work.json served", e.isEmpty() && d.contains("\"task\": \"work\"") && type.contains(QLatin1String("json")), e);
+            m_c->appFile(QStringLiteral("tasks"), QStringLiteral("../sample.json.in"), [this](const QByteArray &, const QString &, const QString &e2, int status) {
+                // QUrl removes "a/.." before sending, so this reaches no file root (404); the service also refuses ".." (400).
+                check("app file root: .. gives nothing", !e2.isEmpty() && (status == 400 || status == 404), status);
+                m_c->appFile(QStringLiteral("nope"), QStringLiteral("x"), [this](const QByteArray &, const QString &, const QString &e3, int status) {
+                    check("unknown file root: 404", !e3.isEmpty() && status == 404, status);
+                    board();
+                });
+            });
+        });
+    }
+    void board()
+    {
+        auto *b = new JobBoard(m_c);
+        b->setNewJobAllowed(false);
+        b->setTree(true);
+        b->view()->addTaskTab(QStringLiteral("work"), QStringLiteral("Points"), [](NucleoClient *c, QWidget *p) { return new WorkTab(c, p); });
+        connect(b, &JobBoard::jobsChanged, this, [this, b](const QJsonArray &jobs) {
+            if (m_boardSeen) return;
+            m_boardSeen = true;
+            check("JobBoard lists the main job and the job behind it", jobs.size() == 2, jobs);
+            b->select(m_work);
+            QTimer::singleShot(1500, this, [this, b] {
+                auto *tab = dynamic_cast<WorkTab *>(b->view()->findChild<JobTab *>());
+                check("the app's own tab shows the live points in JobView", tab && tab->text().count(QStringLiteral("point")) == 4,
+                      tab ? tab->text() : QStringLiteral("no tab"));
+                delete b;
+                QTextStream(stdout) << m_pass << "/" << (m_pass + m_fail) << " passed\n";
+                QCoreApplication::exit(m_fail ? 1 : 0);
+            });
+        });
+        b->setProject(m_folder);
+    }
+    template <typename T> void check(const QString &name, bool ok, const T &detail)
+    {
+        (ok ? m_pass : m_fail)++;
+        QTextStream out(stdout);
+        out << (ok ? "PASS " : "FAIL ") << name;
+        if (!ok) {
+            QString d;
+            if constexpr (std::is_same_v<T, QJsonObject>) d = QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact));
+            else if constexpr (std::is_same_v<T, QJsonArray>) d = QString::fromUtf8(QJsonDocument(detail).toJson(QJsonDocument::Compact));
+            else if constexpr (std::is_same_v<T, QString>) d = detail;
+            else d = QString::number(detail);
+            out << "  -- " << d.left(500);
+        }
+        out << Qt::endl;
+    }
+    NucleoClient *m_c;
+    JobWatcher m_watch;
+    QString m_folder, m_work;
+    int m_points = 0, m_pass = 0, m_fail = 0;
+    bool m_boardSeen = false;
+};
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    if (args.contains(QStringLiteral("--help"))) {
+        QTextStream(stdout) << "sample [options]\n" << ConnectionOptions::usage() << "  --selftest           run the SDK check\n";
+        return 0;
+    }
+    Connection connection(ConnectionOptions::fromArguments(args), QStringLiteral("sample"));
+    QMainWindow w;
+    std::unique_ptr<SelfTest> test;
+    QObject::connect(&connection, &Connection::failed, &app, [&](const QString &e) {
+        QTextStream(stderr) << "Nucleo: " << e << Qt::endl;
+        QCoreApplication::exit(2);
+    });
+    QObject::connect(&connection, &Connection::connected, &app, [&](NucleoClient *client) {
+        if (args.contains(QStringLiteral("--selftest"))) {
+            test = std::make_unique<SelfTest>(client);
+            test->run();
+            return;
+        }
+        // The app's theme comes from its registration.
+        client->get(QStringLiteral("/apps"), [&app](const QJsonObject &b, const QString &, int) {
+            for (const auto &v : b.value("apps").toArray())
+                if (v.toObject().value("app") == QLatin1String("sample")) Theme::apply(app, v.toObject().value("theme").toObject());
+        });
+        auto *split = new QSplitter(&w);
+        auto *projects = new ProjectList(client, split);
+        auto *right = new QWidget(split);
+        auto *v = new QVBoxLayout(right);
+        auto *steps = new QSpinBox(right);
+        steps->setRange(1, 1000);
+        steps->setValue(5);
+        auto *run = new QPushButton(QStringLiteral("Run work"), right);
+        auto *board = new JobBoard(client, right);
+        board->setNewJobAllowed(false);
+        board->setTree(true);
+        board->view()->addTaskTab(QStringLiteral("work"), QStringLiteral("Points"), [](NucleoClient *c, QWidget *p) { return new WorkTab(c, p); });
+        v->addWidget(new QLabel(QStringLiteral("Steps"), right));
+        v->addWidget(steps);
+        v->addWidget(run);
+        v->addWidget(board, 1);
+        w.setCentralWidget(split);
+        auto mainJob = std::make_shared<QString>();
+        QObject::connect(projects, &ProjectList::projectSelected, board, [=, &w](const QString &folder) {
+            board->setProject(folder);
+            mainjob::findOrCreate(client, folder, QStringLiteral("main"), {}, [=, &w](const QJsonObject &j, const QString &e) {
+                if (!e.isEmpty()) { w.statusBar()->showMessage(e, 10000); return; }
+                *mainJob = j.value("job").toString();
+            });
+        });
+        QObject::connect(run, &QPushButton::clicked, board, [=, &w] {
+            mainjob::submitChild(client, board->project(), *mainJob, QStringLiteral("work"), {{"n", steps->value()}},
+                                 [=, &w](const QJsonObject &, const QString &e) {
+                if (!e.isEmpty()) w.statusBar()->showMessage(e, 10000); else board->reload();
+            });
+        });
+        QObject::connect(projects, &ProjectList::error, &w, [&w](const QString &e) { w.statusBar()->showMessage(e, 10000); });
+        w.statusBar()->showMessage(connection.describe());
+        w.resize(1200, 800);
+        w.show();
+    });
+    connection.start();
+    return app.exec();
+}

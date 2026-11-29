@@ -95,6 +95,43 @@ void NucleoClient::getText(const QString &path, qint64 from, TextDone done)
     });
 }
 
+void NucleoClient::getBytes(const QString &path, BytesDone done)
+{
+    QNetworkReply *reply = m_net.get(request(path));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, done] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray data = reply->readAll();
+        if (status == 0) {
+            const QString e = QStringLiteral("Nucleo service not reachable at %1: %2").arg(m_server.toString(), reply->errorString());
+            emit unreachable(e);
+            done({}, {}, e, 0);
+            return;
+        }
+        if (status >= 400) {
+            const QString msg = QJsonDocument::fromJson(data).object().value("error").toObject().value("message").toString();
+            done({}, {}, msg.isEmpty() ? QStringLiteral("HTTP %1").arg(status) : msg, status);
+            return;
+        }
+        done(data, reply->header(QNetworkRequest::ContentTypeHeader).toString(), {}, status);
+    });
+}
+
+void NucleoClient::quick(const QString &name, const QJsonObject &args, Done done, const QString &project, const QString &job)
+{
+    QUrlQuery q;
+    if (!project.isEmpty()) q.addQueryItem(QStringLiteral("project"), project);
+    if (!job.isEmpty()) q.addQueryItem(QStringLiteral("job"), job);
+    const QString query = q.isEmpty() ? QString() : QLatin1Char('?') + q.toString(QUrl::FullyEncoded);
+    post(appPath() + QStringLiteral("/quick/") + name + query, args, std::move(done));
+}
+
+void NucleoClient::appFile(const QString &root, const QString &relativePath, BytesDone done)
+{
+    // The path is set decoded (QUrl encodes spaces, '?' and '#' itself).
+    getBytes(appPath() + QStringLiteral("/files/") + root + QLatin1Char('/') + relativePath, std::move(done));
+}
+
 QUrl NucleoClient::fileUrl(const QString &path) const
 {
     QUrl url = m_server;

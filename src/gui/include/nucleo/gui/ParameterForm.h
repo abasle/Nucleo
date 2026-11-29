@@ -20,6 +20,9 @@ class ParameterForm : public QWidget {
     Q_OBJECT
 public:
     explicit ParameterForm(QWidget *parent = nullptr);
+    // The project the task belongs to: options_from quick requests run in its folder (?project=), so they
+    // can read the picked jobs' files. Set before setTask().
+    void setProject(const QString &folder) { m_project = folder; }
     // projectJobs: job summaries {job, task, title, state}; client may be null (no options_from).
     void setTask(const QJsonObject &task, const QJsonArray &projectJobs, const QJsonObject &preferences, NucleoClient *client);
     void setValues(const QJsonObject &values);
@@ -41,6 +44,7 @@ private:
         QWidget *editor = nullptr;
         QLabel *error = nullptr;
         QJsonValue pending; // value waiting for options_from options
+        QString lastArgs;   // options_from arguments of the last request (asked again when they change)
     };
     QWidget *makeEditor(Field &f);
     void setFieldValue(Field &f, const QJsonValue &v);
@@ -57,6 +61,7 @@ private:
     QJsonObject m_prefs;
     QPointer<NucleoClient> m_client;
     QStringList m_problems;
+    QString m_project;
     bool m_loading = false;
 };
 

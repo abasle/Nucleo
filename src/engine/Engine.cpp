@@ -620,7 +620,8 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
     return {};
 }
 
-void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done)
+void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done,
+                   const QString &folder, const QString &jobName)
 {
     const Registration *reg = nullptr;
     if (Result r = appFor(app, user, &reg); !r.ok()) { done(r, {}); return; }
@@ -630,10 +631,24 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     }
     QString e;
     if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
+    QStringList launchArgs{QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name,
+                           QStringLiteral("--args"), QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact))};
+    if (!folder.isEmpty()) {
+        Project project;
+        if (Result r = loadProject(app, user, folder, &project); !r.ok()) { done(r, {}); return; }
+        QString dir = m_layout.projectDir(user, folder);
+        if (!jobName.isEmpty()) {
+            Job j;
+            if (Result r = findJob(app, user, folder, jobName, &j); !r.ok()) { done(r, {}); return; }
+            dir = dirOf(j);
+        }
+        launchArgs << QStringLiteral("--dir") << dir;
+    } else if (!jobName.isEmpty()) {
+        done(Result::fail(400, "bad_request", QStringLiteral("job needs project")), {});
+        return;
+    }
     auto *p = new QProcess(this);
-    const QString argsJson = QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact));
-    m_launcher.setup(*p, user, {QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name,
-                                QStringLiteral("--args"), argsJson}, QDir::tempPath());
+    m_launcher.setup(*p, user, launchArgs, QDir::tempPath());
     auto timer = new QTimer(p);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
@@ -661,6 +676,47 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     });
     p->start();
     timer->start(30000);
+}
+
+void Engine::readAppFile(const QString &app, const QString &user, const QString &root, const QString &path, FileDone done)
+{
+    const Registration *reg = nullptr;
+    if (Result r = appFor(app, user, &reg); !r.ok()) { done(r, {}); return; }
+    if (!reg->fileRoots.contains(root)) { done(Result::fail(404, "not_found", QStringLiteral("app %1 has no file root %2").arg(app, root)), {}); return; }
+    if (path.isEmpty() || path.startsWith(QLatin1Char('/')) || path.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+        done(Result::fail(400, "bad_request", QStringLiteral("a relative path without ..")), {});
+        return;
+    }
+    QString e;
+    if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
+    auto *p = new QProcess(this);
+    m_launcher.setup(*p, user, {QStringLiteral("read-file"), QStringLiteral("--app"), app, QStringLiteral("--root"), root,
+                                QStringLiteral("--path"), path}, QStringLiteral("/"));
+    auto data = std::make_shared<QByteArray>();
+    constexpr qint64 kMax = 256LL * 1024 * 1024;
+    connect(p, &QProcess::readyReadStandardOutput, p, [p, data] {
+        data->append(p->readAllStandardOutput());
+        if (data->size() > kMax) p->kill();
+    });
+    auto timer = new QTimer(p);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
+    connect(p, &QProcess::finished, this, [p, data, done, path](int code, QProcess::ExitStatus status) {
+        p->deleteLater();
+        data->append(p->readAllStandardOutput());
+        const QString err = QString::fromUtf8(p->readAllStandardError()).trimmed();
+        if (status != QProcess::NormalExit || data->size() > kMax) { done(Result::fail(413, "too_large", QStringLiteral("%1: over 256 MiB or over 60 s").arg(path)), {}); return; }
+        if (code == 126) { done(Result::fail(404, "not_found", err.section(QStringLiteral(": "), 1)), {}); return; }
+        if (code != 0) { done(Result::fail(500, "internal", err), {}); return; }
+        done({}, *data);
+    });
+    connect(p, &QProcess::errorOccurred, this, [p, done](QProcess::ProcessError pe) {
+        if (pe != QProcess::FailedToStart) return;
+        p->deleteLater();
+        done(Result::fail(500, "internal", QStringLiteral("cannot start nucleo-launch: %1").arg(p->errorString())), {});
+    });
+    p->start();
+    timer->start(60000);
 }
 
 QJsonObject Engine::status() const

@@ -1,0 +1,25 @@
+# The job folder
+
+Every job's folder holds the same files; the list with who writes each (Nucleo or the tools program) is `design.md` §6.2, the logging rule §6.3. In short:
+
+| File | Written by | Content |
+|---|---|---|
+| `job.json` | Nucleo | the job record, the truth (state, parents, execution, run id) |
+| `params.json` | Nucleo | the parameters as validated (defaults filled in) |
+| `inputs.json` | Nucleo | the parents: job, task, state, folder, their `outputs.json` |
+| `command.txt`, `rerun.sh` | Nucleo | the exact command; a script to run it again by hand |
+| `slurm_script.sh`, `slurm.out`, `slurm.err` | Nucleo / SLURM | SLURM jobs only |
+| `stdout.log`, `stderr.log` | `nucleo-run` | terminal output, time-stamped per line |
+| `task.log` | tools (`ctx.log()`) | the normal log, for the user |
+| `debug.log` | tools (`ctx.debug()`) | always full, for the developer |
+| `events.jsonl` | Nucleo | every state change with time and cause |
+| `environment.txt` | tools | machine, user, versions, environment |
+| `timing.json`, `resources.json` | Nucleo | times and phases; CPU, memory, disk |
+| `progress.json` | tools (`ctx.progress`) | fraction and message |
+| `live.jsonl` | tools (`ctx.live`) | the window's live data, `{time, type, data}` per line |
+| `outputs.json` | tools | output files and result values (at the end) |
+| `table_<name>.jsonl` | tools (`ctx.addTableRow`) | app table rows |
+| `exit_code` | `nucleo-run` | the tools program's exit code |
+| `attempts/<n>/` | Nucleo | the previous attempt's files after a re-run |
+
+The app's own files (results, plots, session state written by quick requests) sit beside these. Times inside JSON files are ISO 8601 UTC; times shown to people are `dd/MM/yyyy`.
