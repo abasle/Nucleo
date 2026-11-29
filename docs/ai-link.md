@@ -305,7 +305,7 @@ Nucleo's side is built in this repository; mff-ai's endpoint and job lane are bu
 
 ```ini
 [ai]
-endpoint=http://127.0.0.1:<MFF backend port><API base path>/ai/internal   ; from mff-core / master
+endpoint=http://127.0.0.1:5000/api/ai/internal   ; production MFF backend on nusbf, port 5000 (master, 29/11/2026)
 token_file=/etc/nucleo/ai.token          ; 0600 nucleo:nucleo, issued by MFF's admin
 allowed_hosts=127.0.0.1                  ; the endpoint's host must be listed
 max_jobs=2                               ; AI jobs at once (Q5)
@@ -324,6 +324,6 @@ and the `ai` app's registration (`<prefix>/share/nucleo/apps-available/ai.json`,
 - Context sources built: `project`, `jobs`, `job_files`, `job_logs`, `skill_files`. Not built yet: `registration` (`methods_text`, `citations`), `instrument`.
 - Not built yet: audio (Whisper), recorded and live video, stream jobs, uploads (images are paths the user can read), skill drafts and `skill-builder`, skill version history, `nucleo ai test`, AI commands to instruments (Q9: read commands only, later).
 
-**Open:** the `user` sent to mff-ai is the Unix (domain) name the job runs as; core looks it up as an MFF username, so a call fails with `403 forbidden` where the two differ (mff-core put the question to master). The endpoint URL (MFF backend port) and the token are needed before the AI link can be switched on in production.
+**Open:** the `user` sent to mff-ai is the Unix (domain) name the job runs as; core looks it up as an MFF username, so a call fails with `403 forbidden` where the two differ (mff-core put the question to master). The token is needed (the endpoint is `http://127.0.0.1:5000/api/ai/internal`) before the AI link can be switched on in production.
 
 **Tests:** `tests/ai_link_test.py` (57 checks) against the dev service and `tests/ai_fake_endpoint.py`, a fake of mff-ai's endpoint built from the contract: status and skills, refusals, a text skill end to end (context, call files, the exact body sent, records, no text outside the job folder), guard refusal, busy and retry, the number check, 12 images in two calls with resizing, the JSON retry, no vision model (Q4), the job limit, the API refusing AI jobs made another way, edited inputs or skill refused, re-run, check-and-repair. `tst_core` checks the skill format. Not tested against the real mff-ai: its endpoint is not deployed yet.
