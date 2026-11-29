@@ -20,6 +20,7 @@ Every job's folder holds the same files; the list with who writes each (Nucleo o
 | `outputs.json` | tools | output files and result values (at the end) |
 | `table_<name>.jsonl` | tools (`ctx.addTableRow`) | app table rows |
 | `exit_code` | `nucleo-run` | the tools program's exit code |
+| `io.json` | `nucleo-run` | bytes read and written by the tools program and everything it started (`read_bytes`/`write_bytes`: all reads and writes, also network storage; `storage_*`: local block devices), and the rates over the last interval; every 5 s and at the end, copied into `resources.json` (`io`). Sampled every second, so up to the last second of I/O before the program ends may be missing |
 | `attempts/<n>/` | Nucleo | the previous attempt's files after a re-run |
 
 The app's own files (results, plots, session state written by quick requests) sit beside these. Times inside JSON files are ISO 8601 UTC; times shown to people are `dd/MM/yyyy`.

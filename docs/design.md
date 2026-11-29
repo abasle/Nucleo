@@ -205,6 +205,7 @@ Who writes each file: **N** = Nucleo service (through the Recorder or a runner),
 | `outputs.json` | T | What the task produced: output files (path, kind) and result values. Written at the end; read by Nucleo in `finishing`. |
 | `table_<name>.jsonl` | T | Optional: rows for an app table (§16 Q2), recorded by Nucleo in `finishing`. |
 | `exit_code` | wrapper | The tools program's exit code, written by `nucleo-run` when it ends (lets recovery after a service restart and SLURM jobs know the result from a file). |
+| `io.json` | wrapper | Bytes read and written by the program and its descendants and the current rates, from `/proc/<pid>/io` sampled every second by `nucleo-run` (as the job's user), written every 5 s and at the end; copied into `resources.json` as `io` (0.5.0, for CREMP's "Selected task" panel). |
 | `attempts/<n>/` | N | Previous attempts after a re-run (§5.1). |
 
 Times inside JSON files are ISO 8601 UTC (internal storage). Times shown to people (log line prefixes, GUI, web) use `dd/MM/yyyy`.

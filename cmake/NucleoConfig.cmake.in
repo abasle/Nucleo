@@ -1,7 +1,10 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 find_dependency(Qt6 @NUCLEO_QT_MIN@ COMPONENTS Core Network Widgets)
-include("${CMAKE_CURRENT_LIST_DIR}/NucleoTargets.cmake")
+# Through the real folder, not a symlink such as .../nucleo/current: the app is then built against this exact
+# version (its paths and RPATH name it), and moving the symlink later changes nothing in an existing build.
+get_filename_component(_nucleo_real_dir "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+include("${_nucleo_real_dir}/NucleoTargets.cmake")
 # Components: Core, Tools, Gui (job programs and windows), Agent, App (instrument programs).
 foreach(_c ${Nucleo_FIND_COMPONENTS})
     if(TARGET Nucleo::${_c})

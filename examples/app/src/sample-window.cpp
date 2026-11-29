@@ -83,9 +83,18 @@ private:
             m_c->post(m_c->jobPath(m_folder, draft) + QStringLiteral("/submit"), {}, [this, draft](const QJsonObject &b, const QString &e2, int status) {
                 check("submitting it is refused: invalid_params for n", status == 400 && b.value("error").toObject().value("details").toObject()
                       .value("errors").toArray().first().toObject().value("param") == QLatin1String("n"), b);
-                m_c->del(m_c->jobPath(m_folder, draft), [this](const QJsonObject &, const QString &e3, int) {
-                    check("the draft deleted", e3.isEmpty(), e3);
-                    mainJob();
+                // A child draft below it: plain delete refused, ?children=delete removes both.
+                m_c->post(m_c->projectPath(m_folder) + QStringLiteral("/jobs"), {{"task", "work"}, {"parents", QJsonArray{draft}}},
+                          [this, draft](const QJsonObject &child, const QString &, int) {
+                    m_c->del(m_c->jobPath(m_folder, draft), [this, draft, child](const QJsonObject &, const QString &, int status) {
+                        check("delete of a job with a child: 409 has_children", status == 409, status);
+                        m_c->del(m_c->jobPath(m_folder, draft) + QStringLiteral("?children=delete"), [this, child](const QJsonObject &, const QString &e3, int) {
+                            m_c->get(m_c->jobPath(m_folder, child.value("job").toString()), [this, e3](const QJsonObject &, const QString &, int status) {
+                                check("?children=delete removed the job and its child", e3.isEmpty() && status == 404, e3);
+                                mainJob();
+                            });
+                        });
+                    });
                 });
             });
         });
@@ -98,7 +107,7 @@ private:
             // Asked again: the same job, not a second one.
             mainjob::findOrCreate(m_c, m_folder, QStringLiteral("main"), {}, [this](const QJsonObject &j2, const QString &e2) {
                 check("main job found again (no second one)", e2.isEmpty() && j2.value("job") == m_main, j2);
-                mainjob::submitChild(m_c, m_folder, m_main, QStringLiteral("work"), {{"n", 4}, {"delay_ms", 150}},
+                mainjob::submitChild(m_c, m_folder, m_main, QStringLiteral("work"), {{"n", 4}, {"delay_ms", 700}, {"write_mb", 2}},
                                      [this](const QJsonObject &w, const QString &e3) {
                     check("job behind the main job submitted with the main job as parent", e3.isEmpty() && w.value("parents").toArray() == QJsonArray{m_main}, w);
                     m_work = w.value("job").toString();
@@ -119,7 +128,14 @@ private:
                 const QJsonObject res = o.value("results").toObject();
                 check("result values (setup script and app configuration seen by the task)", e.isEmpty() && res.value("square").toInt() == 16
                       && res.value("setup") == QLatin1String("sourced") && res.value("greeting").toString().startsWith(QLatin1String("hello")), o);
-                quickInFolder();
+                m_c->get(m_c->jobPath(m_folder, m_work) + QStringLiteral("/files/resources.json"), [this](const QJsonObject &r, const QString &e2, int) {
+                    // 4 steps of 2 MB, 0.7 s apart; I/O in the last second before the end may be missed (sampled every second).
+                    const double written = r.value("io").toObject().value("write_bytes").toDouble();
+                    check(QStringLiteral("resources.json io: %1 MB of 8 written seen").arg(written / 1048576.0, 0, 'f', 1),
+                          e2.isEmpty() && written >= 4 * 1048576.0 && written <= 8 * 1048576.0 + 65536
+                              && r.value("io").toObject().value("peak_write_rate_bps").toDouble() > 0, r);
+                    quickInFolder();
+                });
             });
         });
     }

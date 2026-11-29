@@ -81,6 +81,7 @@ QString slurmScript(const Job &job, const Registration &reg, const QString &dir,
     if (!ex.partition.isEmpty()) s += QStringLiteral("#SBATCH --partition=%1\n").arg(shellQuote(ex.partition));
     if (!ex.account.isEmpty()) s += QStringLiteral("#SBATCH --account=%1\n").arg(shellQuote(ex.account));
     if (!ex.qos.isEmpty()) s += QStringLiteral("#SBATCH --qos=%1\n").arg(shellQuote(ex.qos));
+    if (!ex.nodelist.isEmpty()) s += QStringLiteral("#SBATCH --nodelist=%1\n").arg(shellQuote(ex.nodelist));
     s += QStringLiteral("#SBATCH --ntasks=1\n#SBATCH --cpus-per-task=%1\n").arg(ex.cpus);
     if (ex.memMb > 0) s += QStringLiteral("#SBATCH --mem=%1M\n").arg(ex.memMb);
     if (ex.gpus > 0) s += QStringLiteral("#SBATCH --gres=gpu:%1%2\n").arg(ex.gpuType.isEmpty() ? QString() : shellQuote(ex.gpuType) + QLatin1Char(':')).arg(ex.gpus);

@@ -18,6 +18,7 @@ struct Execution {
     QString timeLimit; // HH:MM:SS
     QString account;
     QString qos;
+    QString nodelist;  // SLURM: pin the job to these nodes (sbatch --nodelist), e.g. "gpu5"
     QString slurmJobId;
     QString slurmState;
 

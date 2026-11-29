@@ -9,6 +9,7 @@
   "params": [
     {"id": "n", "type": "integer", "label": "Steps", "default": 5, "min": 1, "max": 1000, "required": true},
     {"id": "delay_ms", "type": "integer", "label": "Delay per step (ms)", "default": 100, "min": 0, "max": 10000},
+    {"id": "write_mb", "type": "integer", "label": "MB written per step", "default": 0, "min": 0, "max": 100},
     {"id": "pick", "type": "checklist", "label": "Jobs to look at", "options_from": {"quick": "options", "args": {}}}
   ]
 }

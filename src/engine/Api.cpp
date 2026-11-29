@@ -602,7 +602,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         if (DEL) {
-            if (Result res = m_engine->deleteJob(app, user, folder, jobName); !res.ok()) { replyResult(res); return; }
+            // ?children=delete: the jobs below it go too.
+            const bool withChildren = query.queryItemValue("children") == QLatin1String("delete");
+            if (Result res = m_engine->deleteJob(app, user, folder, jobName, withChildren); !res.ok()) { replyResult(res); return; }
             reply(200, {{"deleted", jobName}});
             return;
         }

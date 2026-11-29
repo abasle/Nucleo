@@ -6,6 +6,8 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTimer>
+#include <csignal>
+#include <sys/prctl.h>
 
 namespace nucleo::gui {
 
@@ -92,6 +94,8 @@ void Connection::start()
     m_local = new QProcess(this);
     m_local->setProcessChannelMode(QProcess::SeparateChannels);
     m_local->setProgram(m_options.nucleo);
+    // The local Nucleo stops with the window however the window ends (also SIGTERM or a crash).
+    m_local->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
     m_local->setArguments({QStringLiteral("--local"), QStringLiteral("--storage"), m_options.storage, QStringLiteral("--apps"),
                            m_options.apps, QStringLiteral("--port"), QStringLiteral("0")});
     auto timer = new QTimer(this);

@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.4.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.5.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
@@ -115,6 +115,7 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - Keys: `id`, `type`, `label`, `tooltip`, `default`, `default_from_prefs`, `required`, `min`, `max`, `decimals`, `options` (`[{label,value}]`), `options_from` (`{quick, args}`; `${id}` in args takes another field's value), `job_types`, `status_filter`, `filter`, `dialog_start_dir_from_prefs`, `group`, `visible_if`, `enabled_if`.
 - `job_picker`: the picked job becomes a parent; the task finds its folder in `ctx.inputs()`. Parents must be in the same project.
 - `options_from`: the window runs the quick request **in the project's folder** (`QuickContext::dir` = the project folder), so it can read the picked job's files (`dir + "/" + job`). It answers `{"options":[{label,value}]}` and is asked again when the arguments change. Works for `combobox` and `checklist`.
+- `execution.slurm` keys: `partition`, `cpus`, `mem_mb`, `gpus`, `gpu_type`, `time_limit`, `account`, `qos`, `nodelist` (pins the job to nodes, e.g. CREMP's old `slurm:<node>:<partition>` run mode).
 - SLURM resources come from `execution.slurm`; a request may override them within the allowed modes. CREMP's `supports_local/supports_slurm/forced_mode` become `modes` and `default`.
 - Preferences (`<root>/<user>/.nucleo/preferences-<app>.json`, `GET/PUT /apps/<app>/preferences`) reach a task only as parameters, through `default_from_prefs`: tasks never read the preferences file.
 

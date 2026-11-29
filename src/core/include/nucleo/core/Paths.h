@@ -53,6 +53,7 @@ inline constexpr char kProgress[] = "progress.json";
 inline constexpr char kLive[] = "live.jsonl";
 inline constexpr char kOutputs[] = "outputs.json";
 inline constexpr char kExitCode[] = "exit_code";
+inline constexpr char kIo[] = "io.json";
 inline constexpr char kAttempts[] = "attempts";
 }
 

@@ -1,3 +1,4 @@
+#include "nucleo/core/Commands.h"
 #include "nucleo/core/Job.h"
 #include "nucleo/core/Paths.h"
 #include "nucleo/core/Skill.h"
@@ -84,6 +85,14 @@ private slots:
         QCOMPARE(ex.partition, QStringLiteral("cpu"));
         QCOMPARE(ex.cpus, 4);
         QVERIFY(!s.resolveExecution({{"mode", "cloud"}}, &ex, &e));
+        QVERIFY(s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5"}}, &ex, &e));
+        QCOMPARE(ex.nodelist, QStringLiteral("gpu5"));
+        Job sj;
+        sj.app = "a"; sj.project = "P1_x_010126"; sj.name = "J1"; sj.execution = ex;
+        Registration reg;
+        reg.toolsProgram = "/bin/true";
+        QVERIFY(slurmScript(sj, reg, "/tmp/j", "/bin/nucleo-run").contains("#SBATCH --nodelist=gpu5\n"));
+        QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5; rm -rf /"}}, &ex, &e)); // node names only
         QJsonObject badType = o;
         QJsonArray ps = badType["params"].toArray();
         ps.append(QJsonObject{{"id", "f"}, {"type", "float"}});

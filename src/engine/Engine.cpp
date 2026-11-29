@@ -617,23 +617,40 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
     return {};
 }
 
-Result Engine::deleteJob(const QString &app, const QString &user, const QString &folder, const QString &name)
+Result Engine::deleteJob(const QString &app, const QString &user, const QString &folder, const QString &name, bool withChildren)
 {
     Job job;
     if (Result r = findJob(app, user, folder, name, &job); !r.ok()) return r;
     Project project;
     loadProject(app, user, folder, &project);
     if (Result r = lock(project); !r.ok()) return r;
-    if (job.state != JobState::Draft && !isTerminal(job.state))
-        return Result::fail(409, "invalid_transition", QStringLiteral("%1 is %2; cancel it first").arg(name, toString(job.state)));
-    const QStringList children = childrenOf(job);
-    if (!children.isEmpty())
-        return Result::fail(409, "has_children", QStringLiteral("%1 is a parent of %2").arg(name, children.join(", ")),
-                            {{"children", QJsonArray::fromStringList(children)}});
-    if (!QDir(dirOf(job)).removeRecursively())
-        return Result::fail(500, "internal", QStringLiteral("cannot remove %1").arg(dirOf(job)));
-    m_recorder.removeJob(job);
-    qInfo().noquote() << key(job) << "deleted by" << user;
+    // The jobs to delete: this one, and with withChildren every job below it, deepest first.
+    QList<Job> order{job};
+    QStringList seen{name};
+    for (int i = 0; withChildren && i < order.size(); ++i)
+        for (const QString &c : childrenOf(order[i])) {
+            if (seen.contains(c)) continue;
+            Job cj;
+            if (!findJob(app, user, folder, c, &cj).ok()) continue;
+            seen << c;
+            order << cj;
+        }
+    for (const Job &j : std::as_const(order))
+        if (j.state != JobState::Draft && !isTerminal(j.state))
+            return Result::fail(409, "invalid_transition", QStringLiteral("%1 is %2; cancel it first").arg(j.name, toString(j.state)));
+    if (!withChildren) {
+        const QStringList children = childrenOf(job);
+        if (!children.isEmpty())
+            return Result::fail(409, "has_children", QStringLiteral("%1 is a parent of %2 (delete with ?children=delete to remove them too)")
+                                                         .arg(name, children.join(", ")),
+                                {{"children", QJsonArray::fromStringList(children)}});
+    }
+    for (auto it = order.crbegin(); it != order.crend(); ++it) {
+        if (!QDir(dirOf(*it)).removeRecursively())
+            return Result::fail(500, "internal", QStringLiteral("cannot remove %1").arg(dirOf(*it)));
+        m_recorder.removeJob(*it);
+        qInfo().noquote() << key(*it) << "deleted by" << user << (it->name == name ? QString() : QStringLiteral("(below %1)").arg(name));
+    }
     return {};
 }
 

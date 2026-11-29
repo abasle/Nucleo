@@ -176,6 +176,12 @@ bool TaskSpec::resolveExecution(const QJsonObject &req, Execution *out, QString 
         e.timeLimit = pick("time_limit").toString();
         e.account = pick("account").toString();
         e.qos = pick("qos").toString();
+        e.nodelist = pick("nodelist").toString();
+        static const QRegularExpression nodes(QStringLiteral("^[A-Za-z0-9,\\[\\]_.-]*$"));
+        if (!nodes.match(e.nodelist).hasMatch()) {
+            if (error) *error = QStringLiteral("nodelist: node names only (letters, digits, , [ ] - _ .)");
+            return false;
+        }
     }
     if (e.cpus < 1 || e.memMb < 0 || e.gpus < 0) {
         if (error) *error = QStringLiteral("invalid resources");

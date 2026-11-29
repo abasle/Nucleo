@@ -2,6 +2,17 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.5.0 (29/11/2026)
+
+Added (asked by cremp for the exact copy of the old window):
+- I/O of every job: `nucleo-run` (as the job's user, local and SLURM) samples `/proc/<pid>/io` of the program and everything it started every second and writes `io.json` every 5 s and at the end (bytes read and written, rates, peak rates); `resources.json` and the resource records get it as `io`.
+- `execution.nodelist` pins a SLURM job to nodes (`#SBATCH --nodelist`); the old run mode `slurm:<node>:<partition>` is `{"mode":"slurm","partition":…,"nodelist":…}`.
+- `DELETE .../jobs/{j}?children=delete` deletes the job and every job below it (none may be active); without it, a job with children still answers `409 has_children`.
+
+Fixed:
+- Building through `/home/linuxhomes/software/nucleo/current`: `find_package` now resolves the link, so a build names the exact version (paths and RPATH) and keeps working when `current` moves to a newer version. A build folder configured through `current` before 0.5.0 needs `cmake` configure run once more (found by guida-mx and crystaleye).
+- A window ended by SIGTERM or a crash no longer leaves its `nucleo --local` running (found by crystaleye).
+
 ## 0.4.0 (29/11/2026)
 
 Changed (asked by cremp for the old CREMP window, and by master for `nucleo --local`):

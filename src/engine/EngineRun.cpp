@@ -470,6 +470,9 @@ QJsonObject Engine::resourcesFor(Active *a) const
             r.insert("exit_code", double(slurmNumber(a->sacct.value("exit_code").toObject().value("return_code"))));
         }
     }
+    // I/O measured by nucleo-run as the job's user (io.json), local and SLURM alike.
+    QJsonObject io;
+    if (readJsonObject(jf(dirOf(job), jobfile::kIo), &io, nullptr)) r.insert("io", io);
     if (m_resourcesExtra) {
         const QJsonObject extra = m_resourcesExtra(job);
         for (auto it = extra.begin(); it != extra.end(); ++it) r.insert(it.key(), it.value());

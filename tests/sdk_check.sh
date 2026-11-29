@@ -22,3 +22,10 @@ QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --selftest
 # A local Nucleo does not use MariaDB and says so once, with no warning.
 grep -h 'MariaDB is not used by a local Nucleo' "$WORK"/storage/.nucleo/logs/nucleo-*.log | head -1 >/dev/null && echo "PASS local Nucleo: records job.json and SQLite (INFO line)" || echo "FAIL no INFO line about MariaDB"
 if grep -h 'WARNING' "$WORK"/storage/.nucleo/logs/nucleo-*.log; then echo "FAIL warnings in the local Nucleo's log"; else echo "PASS no warning in the local Nucleo's log"; fi
+# A window ended by SIGTERM takes its local Nucleo with it.
+rm -rf "$WORK/storage3"
+QT_QPA_PLATFORM=offscreen "$WORK/build/sample" --local --apps "$WORK/build/apps" --storage "$WORK/storage3" >/dev/null 2>&1 &
+WPID=$!
+for i in $(seq 1 50); do NPID=$(pgrep -P $WPID -f 'nucleo --local' || true); [ -n "$NPID" ] && break; sleep 0.2; done
+kill -TERM $WPID; sleep 2
+if [ -n "$NPID" ] && ! kill -0 "$NPID" 2>/dev/null; then echo "PASS local Nucleo stopped with the window (SIGTERM)"; else echo "FAIL local Nucleo left running"; [ -n "$NPID" ] && kill "$NPID"; fi

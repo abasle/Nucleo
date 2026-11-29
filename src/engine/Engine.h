@@ -75,7 +75,8 @@ public:
     // action: submit, hold, cancel, pause, resume, rerun, copy
     Result jobAction(const QString &app, const QString &user, const QString &folder, const QString &job,
                      const QString &action, const SubmittedBy &by, Job *out);
-    Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job);
+    // withChildren: also every job below it (children first); none of them may be active.
+    Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job, bool withChildren = false);
 
     using QuickDone = std::function<void(const Result &, const QJsonObject &)>;
     // folder/job (optional): the quick request runs in that project or job folder (cwd and --dir) and may write app files there.

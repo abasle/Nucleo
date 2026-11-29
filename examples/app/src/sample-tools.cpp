@@ -41,6 +41,10 @@ public:
         for (int i = 1; i <= n; ++i) {
             if (TaskContext::isCancelRequested()) return 1;
             QThread::msleep(ulong(ctx.paramInt("delay_ms")));
+            if (const int mb = ctx.paramInt("write_mb"); mb > 0) { // I/O, measured by nucleo-run into io.json
+                QFile data(ctx.jobDir() + QStringLiteral("/data.bin"));
+                if (data.open(QIODevice::Append)) { data.write(QByteArray(mb * 1024 * 1024, 'x')); data.flush(); }
+            }
             ctx.live(QStringLiteral("point"), {{"x", i}, {"y", i * i}});
             ctx.progress(double(i) / n, QStringLiteral("step %1/%2").arg(i).arg(n));
         }
