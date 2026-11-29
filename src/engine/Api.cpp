@@ -529,6 +529,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             Project pr;
             if (Result res = m_engine->createProject(app, user, body.value("name").toString(), &pr); !res.ok()) { replyResult(res); return; }
             log->insert("project", pr.folder);
+            // {"name", "info"}: the app's own fields go with the new project.
+            if (body.contains("info"))
+                if (Result res = m_engine->updateProject(app, user, pr.folder, {{"info", body.value("info")}}, &pr); !res.ok()) { replyResult(res); return; }
             reply(201, projectJson(pr));
             return;
         }

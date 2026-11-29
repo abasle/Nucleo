@@ -77,6 +77,8 @@ private slots:
         QCOMPARE(errors.size(), 4); // range, option, unknown, job name
         errors = s.validate({}, nullptr);
         QCOMPARE(errors.size(), 1); // m required; x hidden so not required
+        QCOMPARE(s.validate({}, nullptr, false).size(), 0); // a draft may leave required parameters empty
+        QCOMPARE(s.validate({{"n", 9}}, nullptr, false).size(), 1); // ranges are still checked
         Execution ex;
         QVERIFY(s.resolveExecution({{"mode", "slurm"}, {"cpus", 4}}, &ex, &e));
         QCOMPARE(ex.partition, QStringLiteral("cpu"));

@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.2. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.4.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
@@ -110,6 +110,7 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
  "follow_up": [{"on": "succeeded", "task": "report", "params": {"source_job": "${job}"}, "submit": false}]}
 ```
 
+- `required` is enforced when the job is submitted: a draft may be saved without it.
 - Types: `checkbox`, `integer`, `real`, `text`, `combobox`, `checklist`, `stringlist`, `file`, `folder`, `folder_list`, `job_picker`. Any other type is refused.
 - Keys: `id`, `type`, `label`, `tooltip`, `default`, `default_from_prefs`, `required`, `min`, `max`, `decimals`, `options` (`[{label,value}]`), `options_from` (`{quick, args}`; `${id}` in args takes another field's value), `job_types`, `status_filter`, `filter`, `dialog_start_dir_from_prefs`, `group`, `visible_if`, `enabled_if`.
 - `job_picker`: the picked job becomes a parent; the task finds its folder in `ctx.inputs()`. Parents must be in the same project.
@@ -156,6 +157,6 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - By hand: `<app>-tools try --task count --params p.json --dir /tmp/t1`, then read `/tmp/t1/task.log` and `outputs.json`.
 - With a local Nucleo (no root, no sudo, runs as you): put your registration in a folder of its own and run
   `/home/linuxhomes/software/nucleo/current/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
-  (it prints `port N`), or start the window with `--local --apps <folder>` (`nucleo-gui` `Connection` starts it). The local Nucleo writes SQLite records; it has no MariaDB.
+  (it prints `port N`), or start the window with `--local --apps <folder>` (`nucleo-gui` `Connection` starts it). The local Nucleo's records are `job.json` and SQLite; it does not use MariaDB.
   Every `*.json` in that folder is read as a registration: keep the app's `config` file and anything else elsewhere (a sibling folder).
 - `examples/app/`: `cmake`, build, then `build/sample --local --apps build/apps --storage /tmp/s` (or `--selftest`).

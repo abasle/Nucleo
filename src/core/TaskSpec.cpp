@@ -88,7 +88,7 @@ const ParamSpec *TaskSpec::param(const QString &id) const
     return nullptr;
 }
 
-QList<ParamError> TaskSpec::validate(const QJsonObject &input, QJsonObject *withDefaults) const
+QList<ParamError> TaskSpec::validate(const QJsonObject &input, QJsonObject *withDefaults, bool requireAll) const
 {
     QList<ParamError> errors;
     QJsonObject values = input;
@@ -109,7 +109,7 @@ QList<ParamError> TaskSpec::validate(const QJsonObject &input, QJsonObject *with
         const bool empty = v.isUndefined() || v.isNull()
             || (v.isString() && v.toString().isEmpty()) || (v.isArray() && v.toArray().isEmpty());
         if (empty) {
-            if (p.required)
+            if (p.required && requireAll)
                 errors << ParamError{p.id, QStringLiteral("required")};
             continue;
         }

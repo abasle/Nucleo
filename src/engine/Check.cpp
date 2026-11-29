@@ -87,7 +87,7 @@ QJsonObject Engine::check(const QString &appFilter, const QString &userFilter, c
                 if (sq) { sq->projectShas(user, &sqProj, &e); sq->jobShas(user, folder, &sqJobs, &e); }
                 else issue({}, QStringLiteral("sqlite"), QStringLiteral("cannot open"), false, e);
                 if (maria) maria->jobShas(user, folder, &maJobs, &maErr);
-                else issue({}, QStringLiteral("mariadb"), QStringLiteral("cannot open"), false, maErr);
+                else if (m_recorder.mariaUsed()) issue({}, QStringLiteral("mariadb"), QStringLiteral("cannot open"), false, maErr);
                 const bool projBehind = (sq && sqProj.value(folder) != psha) || (maria && mariaProjects.value(folder) != psha);
                 if (projBehind) {
                     const bool fixed = canRepair && m_recorder.rebuildProject(project, &e);

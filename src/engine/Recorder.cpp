@@ -45,8 +45,14 @@ RecordDb *Recorder::sqlite(const QString &user, const QString &app, const QStrin
     return m_sqlite.insert(path, std::shared_ptr<RecordDb>(std::move(db)))->get();
 }
 
+bool Recorder::mariaUsed() const { return !m_config.localMode; }
+
 RecordDb *Recorder::mariadb(const QString &app, QString *error)
 {
+    if (!mariaUsed()) {
+        if (error) *error = QStringLiteral("MariaDB is not used by a local Nucleo");
+        return nullptr;
+    }
     auto it = m_maria.find(app);
     if (it != m_maria.end())
         return it->get();
@@ -87,8 +93,10 @@ bool Recorder::rebuildProject(const Project &p, QString *error)
     RecordDb *s = sqlite(p.user, p.app, p.folder, &e);
     if (!s || !s->upsertProject(p, sha, &e)) errors << e;
     e.clear();
-    RecordDb *m = mariadb(p.app, &e);
-    if (!m || !m->upsertProject(p, sha, &e)) errors << e;
+    if (mariaUsed()) {
+        RecordDb *m = mariadb(p.app, &e);
+        if (!m || !m->upsertProject(p, sha, &e)) errors << e;
+    }
     if (error) *error = errors.join(QStringLiteral("; "));
     return errors.isEmpty();
 }
@@ -163,9 +171,11 @@ void Recorder::writeSql(const Job &job, int seq, const QJsonObject &event)
     if (!s || !s->upsertJob(job, params, sha, &e) || (seq > 0 && !s->upsertEvent(job, seq, event, &e)))
         errors << e;
     e.clear();
-    RecordDb *m = mariadb(job.app, &e);
-    if (!m || !m->upsertJob(job, params, sha, &e) || (seq > 0 && !m->upsertEvent(job, seq, event, &e)))
-        errors << e;
+    if (mariaUsed()) {
+        RecordDb *m = mariadb(job.app, &e);
+        if (!m || !m->upsertJob(job, params, sha, &e) || (seq > 0 && !m->upsertEvent(job, seq, event, &e)))
+            errors << e;
+    }
     if (!errors.isEmpty()) {
         if (!m_behind.contains(key(job))) // once per job until it is caught up
             qWarning().noquote() << "record behind for" << key(job) << ":" << errors.join(QStringLiteral("; "));
@@ -189,8 +199,10 @@ void Recorder::recordResults(const Job &job, const QJsonArray &files, const QJso
     RecordDb *s = sqlite(job.user, job.app, job.project, &e);
     if (!s || !s->replaceOutputs(job, files, &e) || !s->upsertResources(job, resources, &e)) errors << e;
     e.clear();
-    RecordDb *m = mariadb(job.app, &e);
-    if (!m || !m->replaceOutputs(job, files, &e) || !m->upsertResources(job, resources, &e)) errors << e;
+    if (mariaUsed()) {
+        RecordDb *m = mariadb(job.app, &e);
+        if (!m || !m->replaceOutputs(job, files, &e) || !m->upsertResources(job, resources, &e)) errors << e;
+    }
     if (!errors.isEmpty()) {
         m_behind.insert(key(job), job);
         qWarning().noquote() << "record behind for" << key(job) << ":" << errors.join(QStringLiteral("; "));
@@ -201,10 +213,12 @@ void Recorder::removeJob(const Job &job)
 {
     QString e;
     if (RecordDb *s = sqlite(job.user, job.app, job.project, &e)) s->deleteJob(job, &e);
-    if (RecordDb *m = mariadb(job.app, &e)) {
-        if (!m->deleteJob(job, &e)) qWarning().noquote() << "cannot delete MariaDB rows of" << key(job) << ":" << e;
-    } else {
-        qWarning().noquote() << "cannot delete MariaDB rows of" << key(job) << ":" << e << "(check-and-repair removes them)";
+    if (mariaUsed()) {
+        if (RecordDb *m = mariadb(job.app, &e)) {
+            if (!m->deleteJob(job, &e)) qWarning().noquote() << "cannot delete MariaDB rows of" << key(job) << ":" << e;
+        } else {
+            qWarning().noquote() << "cannot delete MariaDB rows of" << key(job) << ":" << e << "(check-and-repair removes them)";
+        }
     }
     m_behind.remove(key(job));
 }
@@ -220,7 +234,7 @@ bool Recorder::rebuildJob(const Job &job, QString *error)
     const bool hasResources = readJsonObject(file(dir, jobfile::kResources), &resources, nullptr);
     const QList<QJsonObject> events = readEvents(file(dir, jobfile::kEvents));
     QStringList errors;
-    for (int which = 0; which < 2; ++which) {
+    for (int which = 0; which < (mariaUsed() ? 2 : 1); ++which) {
         QString e;
         RecordDb *db = which == 0 ? sqlite(job.user, job.app, job.project, &e) : mariadb(job.app, &e);
         bool ok = db && db->upsertJob(job, params, sha, &e) && db->replaceEvents(job, events, &e)

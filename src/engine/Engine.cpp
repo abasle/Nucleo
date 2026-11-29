@@ -90,9 +90,11 @@ bool Engine::start(QString *error)
         return false;
     qInfo().noquote() << "Nucleo" << NUCLEO_VERSION << "instance" << m_instance << "as" << serviceUser()
                       << "storage" << m_config.storageRoot;
+    if (!m_recorder.mariaUsed())
+        qInfo().noquote() << "records: job.json and SQLite; MariaDB is not used by a local Nucleo";
     for (const auto &app : std::as_const(m_apps)) {
         QString e;
-        if (!m_recorder.mariadb(app.app, &e))
+        if (m_recorder.mariaUsed() && !m_recorder.mariadb(app.app, &e))
             qWarning().noquote() << "MariaDB record unavailable for" << app.app << ":" << e;
     }
     recover();
@@ -250,6 +252,11 @@ Result Engine::updateProject(const QString &app, const QString &user, const QStr
     if (Result r = lock(p); !r.ok()) return r;
     if (patch.contains("name")) p.name = patch.value("name").toString().trimmed();
     if (patch.contains("archived")) p.archived = patch.value("archived").toBool();
+    if (patch.contains("info")) {
+        if (!patch.value("info").isObject() || QJsonDocument(patch.value("info").toObject()).toJson(QJsonDocument::Compact).size() > 64 * 1024)
+            return Result::fail(400, "bad_request", QStringLiteral("info must be a JSON object of at most 64 KiB"));
+        p.info = patch.value("info").toObject();
+    }
     p.updated = isoNow();
     QString e;
     if (!m_recorder.writeProject(p, &e))
@@ -381,7 +388,8 @@ Result Engine::createJob(const QString &app, const QString &user, const QString 
 
     QJsonObject params;
     QJsonArray errs;
-    for (const auto &pe : spec->validate(req.value("params").toObject(), &params)) errs.append(pe.toJson());
+    // A draft may be incomplete (required parameters are checked at submit).
+    for (const auto &pe : spec->validate(req.value("params").toObject(), &params, req.value("submit").toBool())) errs.append(pe.toJson());
     QStringList parents = spec->jobPickerValues(params);
     for (const auto &p : req.value("parents").toArray())
         if (!parents.contains(p.toString())) parents << p.toString();
@@ -452,7 +460,7 @@ Result Engine::updateJob(const QString &app, const QString &user, const QString 
         QJsonObject requested = patch.contains("params") ? patch.value("params").toObject() : current;
         QJsonObject params;
         QJsonArray errs;
-        for (const auto &pe : spec.validate(requested, &params)) errs.append(pe.toJson());
+        for (const auto &pe : spec.validate(requested, &params, false)) errs.append(pe.toJson()); // draft: may be incomplete
         QStringList parents = spec.jobPickerValues(params);
         for (const auto &p : patch.value("parents").toArray())
             if (!parents.contains(p.toString())) parents << p.toString();
@@ -506,6 +514,15 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
 
     if (action == QLatin1String("submit")) {
         if (job.state != JobState::Draft) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        // The parameters must be complete now (a draft may have been saved without them).
+        if (const auto it = m_apps.constFind(job.app); it != m_apps.constEnd()) {
+            QJsonObject params;
+            readJsonObject(jf(dirOf(job), jobfile::kParams), &params, nullptr);
+            QJsonArray errs;
+            for (const auto &pe : it->tasks.value(job.task).validate(params, nullptr, true)) errs.append(pe.toJson());
+            if (!errs.isEmpty())
+                return Result::fail(400, "invalid_params", QStringLiteral("%1 cannot be submitted: parameters are missing or invalid").arg(name), {{"errors", errs}});
+        }
         if (!commit(job, JobState::Waiting, QStringLiteral("submit"), by.user, &r)) return r;
     } else if (action == QLatin1String("hold")) {
         const bool localQueued = job.state == JobState::Queued && job.execution.mode == QLatin1String("local")

@@ -647,7 +647,7 @@ Alternatives considered: running the service as root (too much power in an HTTP 
 
 Other points found while writing this design, decided the same way:
 
-- **Q7.** Should jobs run by a "local" Nucleo on a workstation also be written to the server's MariaDB — **decided: yes**, so the web sees them.
+- **Q7.** Should jobs run by a "local" Nucleo on a workstation also be written to the server's MariaDB — **decided: yes**, so the web sees them. **Not built (29/11/2026):** MariaDB has one account, the service's (`'nucleo'@'localhost'`, Q1), so a local Nucleo running as a person cannot write it; since 0.4.0 a local Nucleo does not try (records: `job.json` and SQLite, one INFO line at start). Reaching the server's MariaDB from a local run needs a way the user decides (for example sending the records to the server Nucleo).
 - **Q8.** Per-user limits on local jobs — **decided: none in version 1**; the global CPU budget only.
 - **Q9.** Qt HTTP Server must be installed into Qt 6.11.1 with the maintenance tool (§14): the user is adding it (27/11/2026).
 - **Q9b.** Qt 6.11.1's MySQL driver links `libmysqlclient.so.21`, which this Debian 13 machine does not have (it has `libmariadb.so.3`); and MariaDB has no account for Nucleo yet. Both are asked of `master`.

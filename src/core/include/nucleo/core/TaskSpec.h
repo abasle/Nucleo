@@ -53,7 +53,8 @@ struct TaskSpec {
 
     // Checks types, ranges, options and required (only for visible parameters).
     // Unknown parameter ids are errors. Missing optional values get their defaults in *withDefaults.
-    QList<ParamError> validate(const QJsonObject &params, QJsonObject *withDefaults) const;
+    // requireAll false: a draft may leave required parameters empty (they are required at submit).
+    QList<ParamError> validate(const QJsonObject &params, QJsonObject *withDefaults, bool requireAll = true) const;
     // Values of job_picker parameters: these jobs are parents.
     QStringList jobPickerValues(const QJsonObject &params) const;
     // Execution block for a mode: task defaults, then the request's overrides.

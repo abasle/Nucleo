@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.3.1)
+# Nucleo web API (version 0.4.0)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 
@@ -25,15 +25,15 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 | GET | `/apps/{app}/config` | the app's facility settings (§7.1 `config`), read-only |
 | GET, PUT | `/apps/{app}/preferences` | the user's preferences for this app (used by `default_from_prefs`) |
 | GET | `/apps/{app}/projects` | the user's projects (`?user=` for admins) |
-| POST | `/apps/{app}/projects` | create: `{"name":…}` → project |
+| POST | `/apps/{app}/projects` | create: `{"name":…, "info":{…}}` → project (`info`: the app's own fields, a JSON object up to 64 KiB) |
 | GET | `/apps/{app}/projects/{p}` | project + job summaries |
-| PATCH | `/apps/{app}/projects/{p}` | rename (display name only), archive |
+| PATCH | `/apps/{app}/projects/{p}` | rename (display name only), archive, `info` |
 | GET | `/apps/{app}/projects/{p}/jobs` | job summaries (`?state=`, `?since=<iso>` for polling) |
-| POST | `/apps/{app}/projects/{p}/jobs` | create a `draft`: `{"task":…,"title":…,"params":{…},"parents":[…],"execution":{…},"submit":false}` |
+| POST | `/apps/{app}/projects/{p}/jobs` | create a `draft` (required parameters may be missing until submit): `{"task":…,"title":…,"params":{…},"parents":[…],"execution":{…},"submit":false}` |
 | GET | `/apps/{app}/projects/{p}/jobs/{j}` | full `job.json` + `progress.json` |
 | PATCH | `/apps/{app}/projects/{p}/jobs/{j}` | edit params/title/execution/parents (only in `draft`); `notes` in any state |
 | DELETE | `/apps/{app}/projects/{p}/jobs/{j}` | delete (§5.1 rules) |
-| POST | `/apps/{app}/projects/{p}/jobs/{j}/submit` | `draft` → `waiting` |
+| POST | `/apps/{app}/projects/{p}/jobs/{j}/submit` | `draft` → `waiting`; `400 invalid_params` while required parameters are missing |
 | POST | `/apps/{app}/projects/{p}/jobs/{j}/hold` | `waiting` / local `queued` → `draft` |
 | POST | `/apps/{app}/projects/{p}/jobs/{j}/pause`, `/resume` | local jobs only |
 | POST | `/apps/{app}/projects/{p}/jobs/{j}/cancel` | cancel |

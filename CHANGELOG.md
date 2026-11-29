@@ -2,6 +2,15 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.4.0 (29/11/2026)
+
+Changed (asked by cremp for the old CREMP window, and by master for `nucleo --local`):
+- A draft may be incomplete: `POST .../jobs` without `"submit": true` and `PATCH` of a draft accept missing required parameters (types, ranges and options are still checked). They are required at submit: `POST .../submit` (or creating with `"submit": true`) answers `400 invalid_params` with the list.
+- Projects keep the app's own fields: `"info": {...}` (any JSON object up to 64 KiB) on `POST /apps/{app}/projects` and `PATCH .../projects/{p}`, returned with the project (CREMP's owner name and notes).
+- A local Nucleo (`nucleo --local`) does not use MariaDB: its records are `job.json` and SQLite, said in one INFO line at start; no warning. (MariaDB has the service's account only; design §16 Q7 notes what is not built.)
+
+Breaking: none for code; a client that relied on `400` for an incomplete draft gets it at submit now.
+
 ## 0.3.2 (29/11/2026)
 
 Fixed (found by cremp): a `ConnectionOptions` filled by hand gets the defaults of `fromArguments()` for every empty field (the nucleo program was left empty). tools-guide.md §9: the `--apps` folder of a local Nucleo holds registrations only.

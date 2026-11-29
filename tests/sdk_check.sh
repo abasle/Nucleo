@@ -19,3 +19,6 @@ QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --local --
 # The same with ConnectionOptions filled by hand (the installed nucleo program by default).
 rm -rf "$WORK/storage2"
 QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --selftest-manual-options --local --apps "$WORK/build/apps" --storage "$WORK/storage2" | tail -1
+# A local Nucleo does not use MariaDB and says so once, with no warning.
+grep -h 'MariaDB is not used by a local Nucleo' "$WORK"/storage/.nucleo/logs/nucleo-*.log | head -1 >/dev/null && echo "PASS local Nucleo: records job.json and SQLite (INFO line)" || echo "FAIL no INFO line about MariaDB"
+if grep -h 'WARNING' "$WORK"/storage/.nucleo/logs/nucleo-*.log; then echo "FAIL warnings in the local Nucleo's log"; else echo "PASS no warning in the local Nucleo's log"; fi

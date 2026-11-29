@@ -63,25 +63,44 @@ public:
             check("quick without a folder runs in the temporary folder", e.isEmpty() && o.value("dir").toString().isEmpty(), e);
             check("environment.source was sourced for the quick request", o.value("setup") == QLatin1String("sourced"), o);
             check("NUCLEO_APP_CONFIG reaches the tools program", o.value("config").toString().endsWith(QLatin1String("/config.json")), o);
-            m_c->post(m_c->appPath() + QStringLiteral("/projects"), {{"name", "selftest"}}, [this](const QJsonObject &p, const QString &e, int) {
-                check("project created", e.isEmpty(), e);
+            m_c->post(m_c->appPath() + QStringLiteral("/projects"), {{"name", "selftest"}, {"info", QJsonObject{{"owner", "A. Person"}, {"notes", "n"}}}},
+                      [this](const QJsonObject &p, const QString &e, int) {
+                check("project created with the app's own info fields", e.isEmpty() && p.value("info").toObject().value("owner") == QLatin1String("A. Person"), p);
                 m_folder = p.value("folder").toString();
-                mainJob();
+                drafts();
             });
         });
     }
 
 private:
+    // An incomplete draft is accepted; submitting it is refused until the required parameter is set.
+    void drafts()
+    {
+        m_c->post(m_c->projectPath(m_folder) + QStringLiteral("/jobs"), {{"task", "work"}, {"params", QJsonObject{{"n", QJsonValue()}}}},
+                  [this](const QJsonObject &d, const QString &e, int) {
+            check("empty draft accepted (required n missing)", e.isEmpty() && d.value("state") == QLatin1String("draft"), e);
+            const QString draft = d.value("job").toString();
+            m_c->post(m_c->jobPath(m_folder, draft) + QStringLiteral("/submit"), {}, [this, draft](const QJsonObject &b, const QString &e2, int status) {
+                check("submitting it is refused: invalid_params for n", status == 400 && b.value("error").toObject().value("details").toObject()
+                      .value("errors").toArray().first().toObject().value("param") == QLatin1String("n"), b);
+                m_c->del(m_c->jobPath(m_folder, draft), [this](const QJsonObject &, const QString &e3, int) {
+                    check("the draft deleted", e3.isEmpty(), e3);
+                    mainJob();
+                });
+            });
+        });
+    }
     void mainJob()
     {
         mainjob::findOrCreate(m_c, m_folder, QStringLiteral("main"), {{"label", "first"}}, [this](const QJsonObject &j, const QString &e) {
-            check("main job created and submitted", e.isEmpty() && j.value("job") == QLatin1String("J1"), e);
+            m_main = j.value("job").toString();
+            check("main job created and submitted", e.isEmpty() && !m_main.isEmpty() && j.value("parents").toArray().isEmpty(), e);
             // Asked again: the same job, not a second one.
             mainjob::findOrCreate(m_c, m_folder, QStringLiteral("main"), {}, [this](const QJsonObject &j2, const QString &e2) {
-                check("main job found again (no second one)", e2.isEmpty() && j2.value("job") == QLatin1String("J1"), j2);
-                mainjob::submitChild(m_c, m_folder, QStringLiteral("J1"), QStringLiteral("work"), {{"n", 4}, {"delay_ms", 150}},
+                check("main job found again (no second one)", e2.isEmpty() && j2.value("job") == m_main, j2);
+                mainjob::submitChild(m_c, m_folder, m_main, QStringLiteral("work"), {{"n", 4}, {"delay_ms", 150}},
                                      [this](const QJsonObject &w, const QString &e3) {
-                    check("job behind the main job submitted with parent J1", e3.isEmpty() && w.value("parents").toArray() == QJsonArray{"J1"}, w);
+                    check("job behind the main job submitted with the main job as parent", e3.isEmpty() && w.value("parents").toArray() == QJsonArray{m_main}, w);
                     m_work = w.value("job").toString();
                     connect(&m_watch, &JobWatcher::live, this, [this](const QString &type, const QJsonObject &) { if (type == QLatin1String("point")) ++m_points; });
                     connect(&m_watch, &JobWatcher::finished, this, [this](const QString &state) { finished(state); });
@@ -107,9 +126,9 @@ private:
     void quickInFolder()
     {
         m_c->quick(QStringLiteral("where"), {{"note", "kept"}}, [this](const QJsonObject &o, const QString &e, int) {
-            check("quick with project and job runs in the job folder", e.isEmpty() && o.value("dir").toString().endsWith(m_folder + QStringLiteral("/J1"))
+            check("quick with project and job runs in the job folder", e.isEmpty() && o.value("dir").toString().endsWith(m_folder + QLatin1Char('/') + m_main)
                   && o.value("cwd") == o.value("dir"), o);
-            m_c->getBytes(m_c->jobPath(m_folder, QStringLiteral("J1")) + QStringLiteral("/files/sample-note.json"),
+            m_c->getBytes(m_c->jobPath(m_folder, m_main) + QStringLiteral("/files/sample-note.json"),
                           [this](const QByteArray &d, const QString &, const QString &e2, int) {
                 check("the quick request wrote its app file into the main job's folder", e2.isEmpty() && d.contains("kept"), e2);
                 m_c->quick(QStringLiteral("options"), {}, [this](const QJsonObject &o, const QString &e3, int) {
@@ -121,16 +140,16 @@ private:
                         // Large arguments (an app's saved table): 3 MiB through stdin.
                         const QString big(3 * 1024 * 1024, QLatin1Char('x'));
                         m_c->quick(QStringLiteral("where"), {{"note", big}}, [this](const QJsonObject &, const QString &e5, int) {
-                            m_c->getBytes(m_c->jobPath(m_folder, QStringLiteral("J1")) + QStringLiteral("/files/sample-note.json"),
+                            m_c->getBytes(m_c->jobPath(m_folder, m_main) + QStringLiteral("/files/sample-note.json"),
                                           [this, e5](const QByteArray &d, const QString &, const QString &e6, int) {
                                 check("quick request with 3 MiB of arguments", e5.isEmpty() && e6.isEmpty() && d.size() > 3 * 1024 * 1024, e5 + e6);
                                 appFile();
                             });
-                        }, m_folder, QStringLiteral("J1"));
+                        }, m_folder, m_main);
                     });
                 }, m_folder);
             });
-        }, m_folder, QStringLiteral("J1"));
+        }, m_folder, m_main);
     }
     void appFile()
     {
@@ -204,7 +223,7 @@ private:
     }
     NucleoClient *m_c;
     JobWatcher m_watch;
-    QString m_folder, m_work;
+    QString m_folder, m_work, m_main;
     int m_points = 0, m_pass = 0, m_fail = 0;
     bool m_boardSeen = false;
 };

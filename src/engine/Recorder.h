@@ -45,6 +45,9 @@ public:
     // Records, opened on demand (nullptr with *error when they cannot be opened).
     RecordDb *sqlite(const QString &user, const QString &app, const QString &folder, QString *error);
     RecordDb *mariadb(const QString &app, QString *error);
+    // False for a local Nucleo (nucleo --local, a user's own run): its records are job.json and SQLite only.
+    // MariaDB has one account, the service's (design §16 Q1), so a local run never tries it.
+    bool mariaUsed() const;
 
     QString jobDir(const Job &j) const { return m_layout.jobDir(j.user, j.project, j.name); }
 

@@ -16,6 +16,7 @@ struct Project {
     QString updated;
     bool archived = false;
     int nextJob = 1; // job numbers are never reused
+    QJsonObject info; // the app's own fields (e.g. CREMP's owner name and notes), kept as given
 
     QJsonObject toJson() const;
     static bool fromJson(const QJsonObject &o, Project *out, QString *error);

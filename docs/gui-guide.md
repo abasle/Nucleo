@@ -1,6 +1,6 @@
 # Writing an app's window on Nucleo (nucleo-gui)
 
-For the app sessions. Version 0.3.2. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
+For the app sessions. Version 0.4.0. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
 
 ## 0. Keeping the app's own window (the user's rule, 29/11/2026)
 
