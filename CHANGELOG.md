@@ -2,6 +2,12 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.3.1 (29/11/2026)
+
+Installed at `/home/linuxhomes/software/nucleo/0.3.1`; `/home/linuxhomes/software/nucleo/current` points to the newest version.
+
+Fixed: quick request arguments are passed on stdin (`<tools> quick <name> --args-stdin`), not as one command-line argument, which Linux limits to 128 KiB; the API takes quick request bodies up to 32 MiB (guida-MX saves its results table this way). `--args <json>` stays for running a quick request by hand.
+
 ## 0.3.0 (29/11/2026)
 
 Development install: `/home/linuxhomes/software/nucleo/0.3.0` (0.2.0 stays installed).

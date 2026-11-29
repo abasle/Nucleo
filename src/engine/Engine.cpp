@@ -631,8 +631,9 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     }
     QString e;
     if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
-    QStringList launchArgs{QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name,
-                           QStringLiteral("--args"), QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact))};
+    // The arguments go on stdin: a command-line argument is limited to 128 KiB on Linux.
+    QStringList launchArgs{QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name};
+    const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
     if (!folder.isEmpty()) {
         Project project;
         if (Result r = loadProject(app, user, folder, &project); !r.ok()) { done(r, {}); return; }
@@ -675,6 +676,8 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
         done(Result::fail(502, "tools_failed", QStringLiteral("cannot start %1: %2").arg(reg->toolsProgram, p->errorString())), {});
     });
     p->start();
+    p->write(argsJson);
+    p->closeWriteChannel();
     timer->start(30000);
 }
 

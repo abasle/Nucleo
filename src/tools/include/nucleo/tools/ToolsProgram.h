@@ -26,7 +26,7 @@ using TaskFactory = std::function<std::unique_ptr<Task>()>;
 // main() of every app's tools program (design §7.3):
 //   <app>-tools run --job-dir <dir>
 //   <app>-tools validate --task <t> --params <file> [--inputs <file>]
-//   <app>-tools quick <name> --args <json> [--dir <project or job folder>]
+//   <app>-tools quick <name> (--args <json> | --args-stdin) [--dir <project or job folder>]
 //   <app>-tools try --task <t> --params <file> --dir <new folder> [--inputs <file>]   (by hand, without Nucleo)
 //   <app>-tools describe
 //   <app>-tools --version

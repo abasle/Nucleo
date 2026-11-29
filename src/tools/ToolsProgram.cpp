@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -110,14 +111,22 @@ int ToolsProgram::exec(int argc, char **argv)
         return runJob(option("--job-dir"));
     if (cmd == QLatin1String("validate") && !option("--task").isEmpty())
         return validate(option("--task"), option("--params"), option("--inputs"));
-    if (cmd == QLatin1String("quick") && a.size() > 2)
-        return quick(a.at(2), option("--args"), option("--dir"));
+    if (cmd == QLatin1String("quick") && a.size() > 2) {
+        // Nucleo sends the arguments on stdin (no size limit); --args <json> is for running it by hand.
+        QString argsJson = option("--args");
+        if (a.contains(QStringLiteral("--args-stdin"))) {
+            QFile in;
+            if (!in.open(stdin, QIODevice::ReadOnly)) { printJson({{"error", "cannot read stdin"}}); return InternalError; }
+            argsJson = QString::fromUtf8(in.readAll());
+        }
+        return quick(a.at(2), argsJson, option("--dir"));
+    }
     if (cmd == QLatin1String("try") && !option("--task").isEmpty() && !option("--dir").isEmpty())
         return tryTask(option("--task"), option("--params"), option("--dir"), option("--inputs"));
     if (cmd == QLatin1String("describe"))
         return describe();
     QTextStream(stderr) << "usage: " << m_app << "-tools run --job-dir <dir> | validate --task <t> --params <file> [--inputs <file>]"
-                        << " | quick <name> --args <json> [--dir <folder>] | try --task <t> --params <file> --dir <new folder> [--inputs <file>]"
+                        << " | quick <name> (--args <json> | --args-stdin) [--dir <folder>] | try --task <t> --params <file> --dir <new folder> [--inputs <file>]"
                         << " | describe | --version\n";
     return InternalError;
 }

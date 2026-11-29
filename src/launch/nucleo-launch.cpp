@@ -9,7 +9,7 @@
 //   sbatch    --job-dir <dir>                  writes slurm_script.sh, then sbatch --parsable
 //   scancel   --job-dir <dir>                  scancel <the job's SLURM id>
 //   signal    --job-dir <dir> --sig TERM|KILL|STOP|CONT   to the job's process group
-//   quick     --app <a> --name <n> --args <json> [--dir <project or job folder>]
+//   quick     --app <a> --name <n> [--dir <project or job folder>]    (the arguments, JSON, on stdin)
 //   read-file --app <a> --root <name> --path <relative path>   a file under one of the app's file_roots, to stdout
 // Exit code 126: refused (reason on stderr).
 #include "Config.h"
@@ -176,7 +176,7 @@ int main(int argc, char **argv)
         const QString appId = option(a, QStringLiteral("--app")), name = option(a, QStringLiteral("--name"));
         const Registration reg = loadApp(appId);
         if (!reg.quickRequests.contains(name)) refuse(QStringLiteral("%1 has no quick request %2").arg(appId, name));
-        QStringList args{QStringLiteral("quick"), name, QStringLiteral("--args"), option(a, QStringLiteral("--args"))};
+        QStringList args{QStringLiteral("quick"), name, QStringLiteral("--args-stdin")}; // stdin goes through exec
         QString workDir = QDir::tempPath();
         if (const QString dir = option(a, QStringLiteral("--dir")); !dir.isEmpty()) {
             // A project or job folder of this user: the quick request runs there and may write app files.

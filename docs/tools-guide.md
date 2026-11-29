@@ -1,10 +1,10 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.1. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
-Nucleo is installed once; apps never copy it. Development install: `/home/linuxhomes/software/nucleo/0.3.0`. Qt: `/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64`. C++17, CMake ≥ 3.21, Ninja.
+Nucleo is installed once; apps never copy it. Development install: `/home/linuxhomes/software/nucleo/current`. Qt: `/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64`. C++17, CMake ≥ 3.21, Ninja.
 
 ```cmake
 find_package(Nucleo 0.3 REQUIRED COMPONENTS Tools Gui)
@@ -15,7 +15,7 @@ target_link_libraries(myapp PRIVATE Nucleo::Gui)
 ```
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64;/home/linuxhomes/software/nucleo/0.3.0"
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64;/home/linuxhomes/software/nucleo/current"
 ```
 
 `find_package(Nucleo 0.3)` refuses an older Nucleo at configure time. Headers: `<nucleo/tools/...>`, `<nucleo/gui/...>`, `<nucleo/core/...>`.
@@ -64,7 +64,7 @@ Command line (`ToolsProgram` provides it; Nucleo calls it):
 |---|---|
 | `run --job-dir D` | runs the task named in `D/job.json` with `D/params.json`; cwd = D |
 | `validate --task T --params F [--inputs F]` | prints `{"ok":bool,"errors":[{"param","message"}]}` |
-| `quick NAME --args JSON [--dir D]` | prints one JSON object on stdout (exit 0), or `{"error":...}` (exit 1) |
+| `quick NAME (--args JSON \| --args-stdin) [--dir D]` | prints one JSON object on stdout (exit 0), or `{"error":...}` (exit 1); Nucleo sends the arguments on stdin |
 | `try --task T --params F --dir NEW [--inputs F]` | runs a task by hand in a new folder, without Nucleo (debugging, tests) |
 | `describe [--check-software]` | tasks, quick requests, and where each required program was found |
 | `--version` | |
@@ -141,7 +141,7 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 ## 7. Quick requests
 
 - From the window: `NucleoClient::quick(name, args, done[, project[, job]])`; from the web: `POST /api/v1/apps/<app>/quick/<name>[?project=<folder>[&job=J<n>]]`, body = args.
-- Runs `<tools> quick <name> --args <json>` as the asking user; time limit 30 s; the answer is the JSON object printed on stdout (one line; large answers are fine, a 0.5 MB answer is tested). A new process per call (no kept-warm process; tell nucleo when a call the window waits on takes over ~300 ms of start-up).
+- Runs `<tools> quick <name> --args-stdin` as the asking user, with the arguments (JSON) on stdin, so they may be large (up to 32 MiB through the API; a 3 MiB request is tested). By hand: `<tools> quick <name> --args '<json>'`. Time limit 30 s; the answer is the JSON object printed on stdout (one line; large answers are fine, a 0.5 MB answer is tested). A new process per call (no kept-warm process; tell nucleo when a call the window waits on takes over ~300 ms of start-up).
 - No project needed. With `?project=` (and `&job=`), the request runs with cwd = that project (or job) folder and `QuickContext::dir` = it, and may write the app's own files there (an editable results table, a session state). Never `job.json`, `params.json` or any other file of `job-folder.md`.
 - Errors: `502 tools_failed` with the tools program's `error` text.
 
@@ -155,6 +155,6 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 
 - By hand: `<app>-tools try --task count --params p.json --dir /tmp/t1`, then read `/tmp/t1/task.log` and `outputs.json`.
 - With a local Nucleo (no root, no sudo, runs as you): put your registration in a folder and run
-  `/home/linuxhomes/software/nucleo/0.3.0/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
+  `/home/linuxhomes/software/nucleo/current/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
   (it prints `port N`), or start the window with `--local --apps <folder>` (`nucleo-gui` `Connection` starts it). The local Nucleo writes SQLite records; it has no MariaDB.
 - `examples/app/`: `cmake`, build, then `build/sample --local --apps build/apps --storage /tmp/s` (or `--selftest`).

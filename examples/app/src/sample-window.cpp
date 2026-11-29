@@ -118,7 +118,15 @@ private:
                         const QByteArray size = QJsonDocument(o).toJson(QJsonDocument::Compact);
                         check(QStringLiteral("dotted quick name with a %1 kB answer").arg(size.size() / 1024), e4.isEmpty()
                               && o.value("rows").toArray().size() == 10000 && size.size() > 500 * 1024, e4);
-                        appFile();
+                        // Large arguments (an app's saved table): 3 MiB through stdin.
+                        const QString big(3 * 1024 * 1024, QLatin1Char('x'));
+                        m_c->quick(QStringLiteral("where"), {{"note", big}}, [this](const QJsonObject &, const QString &e5, int) {
+                            m_c->getBytes(m_c->jobPath(m_folder, QStringLiteral("J1")) + QStringLiteral("/files/sample-note.json"),
+                                          [this, e5](const QByteArray &d, const QString &, const QString &e6, int) {
+                                check("quick request with 3 MiB of arguments", e5.isEmpty() && e6.isEmpty() && d.size() > 3 * 1024 * 1024, e5 + e6);
+                                appFile();
+                            });
+                        }, m_folder, QStringLiteral("J1"));
                     });
                 }, m_folder);
             });
