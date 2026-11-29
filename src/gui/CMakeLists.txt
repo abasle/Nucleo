@@ -1,4 +1,4 @@
-set(NUCLEO_GUI_CLASSES NucleoClient Theme ParameterForm JobCard JobView ProjectList JobBoard NewJobDialog Connection JobWatcher)
+set(NUCLEO_GUI_CLASSES NucleoClient Theme ParameterForm JobCard JobView ProjectList JobBoard NewJobDialog Connection JobWatcher ProjectWatcher)
 set(NUCLEO_GUI_SOURCES)
 foreach(c ${NUCLEO_GUI_CLASSES})
     # Headers listed so that AUTOMOC sees them (they are not beside the sources).

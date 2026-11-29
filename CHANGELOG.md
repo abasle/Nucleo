@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.3.0 (29/11/2026)
+
+Development install: `/home/linuxhomes/software/nucleo/0.3.0` (0.2.0 stays installed).
+
+Added: `ProjectWatcher` (a project's jobs) and `LogTail` (a job's log), widget-free, so an app keeping its old windows (the user's rule: the new windows are exact copies of the old ones) can feed them from Nucleo; gui-guide.md §0 says which parts of nucleo-gui are plumbing and which draw.
+
+Breaking: none.
+
 ## 0.2.0 (29/11/2026)
 
 Development install: `/home/linuxhomes/software/nucleo/0.2.0`. Documentation: `<prefix>/share/doc/nucleo/` (tools-guide.md, gui-guide.md, api.md, job-folder.md, design.md); example app: `<prefix>/share/doc/nucleo/examples/app`.

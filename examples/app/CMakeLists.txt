@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Nucleo 0.2 REQUIRED COMPONENTS Tools Gui)
+find_package(Nucleo 0.3 REQUIRED COMPONENTS Tools Gui)
 
 add_executable(sample-tools src/sample-tools.cpp)
 target_link_libraries(sample-tools PRIVATE Nucleo::Tools)

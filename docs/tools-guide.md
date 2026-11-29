@@ -1,13 +1,13 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.2.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
-Nucleo is installed once; apps never copy it. Development install: `/home/linuxhomes/software/nucleo/0.2.0`. Qt: `/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64`. C++17, CMake ≥ 3.21, Ninja.
+Nucleo is installed once; apps never copy it. Development install: `/home/linuxhomes/software/nucleo/0.3.0`. Qt: `/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64`. C++17, CMake ≥ 3.21, Ninja.
 
 ```cmake
-find_package(Nucleo 0.2 REQUIRED COMPONENTS Tools Gui)
+find_package(Nucleo 0.3 REQUIRED COMPONENTS Tools Gui)
 add_executable(myapp-tools src/tools.cpp)
 target_link_libraries(myapp-tools PRIVATE Nucleo::Tools)   # Nucleo::Core comes with it
 add_executable(myapp src/window.cpp)
@@ -15,10 +15,10 @@ target_link_libraries(myapp PRIVATE Nucleo::Gui)
 ```
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64;/home/linuxhomes/software/nucleo/0.2.0"
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64;/home/linuxhomes/software/nucleo/0.3.0"
 ```
 
-`find_package(Nucleo 0.2)` refuses an older Nucleo at configure time. Headers: `<nucleo/tools/...>`, `<nucleo/gui/...>`, `<nucleo/core/...>`.
+`find_package(Nucleo 0.3)` refuses an older Nucleo at configure time. Headers: `<nucleo/tools/...>`, `<nucleo/gui/...>`, `<nucleo/core/...>`.
 
 ## 2. The parts of an app
 
@@ -155,6 +155,6 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 
 - By hand: `<app>-tools try --task count --params p.json --dir /tmp/t1`, then read `/tmp/t1/task.log` and `outputs.json`.
 - With a local Nucleo (no root, no sudo, runs as you): put your registration in a folder and run
-  `/home/linuxhomes/software/nucleo/0.2.0/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
+  `/home/linuxhomes/software/nucleo/0.3.0/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
   (it prints `port N`), or start the window with `--local --apps <folder>` (`nucleo-gui` `Connection` starts it). The local Nucleo writes SQLite records; it has no MariaDB.
 - `examples/app/`: `cmake`, build, then `build/sample --local --apps build/apps --storage /tmp/s` (or `--selftest`).

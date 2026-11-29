@@ -3,7 +3,7 @@
   "app": "sample",
   "name": "Sample",
   "version": "@PROJECT_VERSION@",
-  "nucleo_min_version": "0.2.0",
+  "nucleo_min_version": "0.3.0",
   "tools_program": "$<TARGET_FILE:sample-tools>",
   "tasks_dir": "@SAMPLE_SHARE@/tasks",
   "project_model": "main_job",

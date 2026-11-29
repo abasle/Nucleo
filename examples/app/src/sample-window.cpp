@@ -11,6 +11,7 @@
 #include <nucleo/gui/JobWatcher.h>
 #include <nucleo/gui/NucleoClient.h>
 #include <nucleo/gui/ProjectList.h>
+#include <nucleo/gui/ProjectWatcher.h>
 #include <nucleo/gui/Theme.h>
 
 #include <QApplication>
@@ -132,10 +133,29 @@ private:
                 check("app file root: .. gives nothing", !e2.isEmpty() && (status == 400 || status == 404), status);
                 m_c->appFile(QStringLiteral("nope"), QStringLiteral("x"), [this](const QByteArray &, const QString &, const QString &e3, int status) {
                     check("unknown file root: 404", !e3.isEmpty() && status == 404, status);
-                    board();
+                    plumbing();
                 });
             });
         });
+    }
+    // Data only, for apps that keep their own windows: the project's jobs and a job's log.
+    void plumbing()
+    {
+        auto *pw = new ProjectWatcher(m_c, this);
+        auto *tail = new LogTail(m_c, this);
+        auto text = std::make_shared<QString>();
+        connect(tail, &LogTail::appended, this, [text](const QString &t) { *text += t; });
+        connect(pw, &ProjectWatcher::jobsChanged, this, [this, pw, tail, text](const QJsonArray &jobs) {
+            check("ProjectWatcher gives the project's two jobs", jobs.size() == 2, jobs);
+            pw->stop();
+            tail->follow(m_folder, m_work, QStringLiteral("task"), 300);
+            QTimer::singleShot(1200, this, [this, tail, text] {
+                tail->stop();
+                check("LogTail gives the job's task.log", text->contains(QLatin1String("SAMPLE_SETUP=sourced")) && text->contains(QLatin1String("succeeded")), *text);
+                board();
+            });
+        });
+        pw->watch(m_folder);
     }
     void board()
     {

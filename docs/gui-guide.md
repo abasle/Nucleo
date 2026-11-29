@@ -1,6 +1,15 @@
 # Writing an app's window on Nucleo (nucleo-gui)
 
-For the app sessions. Version 0.2.0. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
+For the app sessions. Version 0.3.0. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
+
+## 0. Keeping the app's own window (the user's rule, 29/11/2026)
+
+The new CREMP, guida-MX and CrystalEye windows are exact copies of the old ones (branch `frozen`): not one detail of their GUI changes. nucleo-gui is therefore two separate things, and an app may use only the first:
+
+- **Plumbing (no widget, no look, no global effect):** `ConnectionOptions`/`Connection`, `NucleoClient` (every API call, `quick`, `getBytes`, `appFile`), `JobWatcher` (one job: state, progress, `live.jsonl`), `ProjectWatcher` (a project's jobs: added, changed, removed), `LogTail` (new text of a job's log), `mainjob::findOrCreate` / `submitChild`, `displayTime`. Feed the app's old widgets from these.
+- **Ready-made widgets (optional):** `ProjectList`, `JobBoard`, `JobCard`, `JobView`, `ParameterForm`, `NewJobDialog`, and `Theme`. Only these draw anything, and only when the app creates them. `Theme::apply` is the only call that touches the whole application (Fusion style, palette, style sheet): an app that keeps its old look never calls it.
+
+Nothing in nucleo-gui runs by itself: linking it changes nothing until the app creates an object. `ConnectionOptions` is a plain struct: an app whose old command line differs fills it itself instead of calling `fromArguments`. When an old window needs something nucleo-gui does not give, ask nucleo: the answer is new plumbing, never a change to the app's look.
 
 ## 1. Connecting: server or local
 
@@ -39,6 +48,8 @@ Every request carries a fresh MUNGE credential (`munge -n`): the service knows t
 | `ParameterForm` | the parameter form built from a task JSON (every type, groups, `visible_if`/`enabled_if`, `job_picker`, `options_from`, `default_from_prefs`); `setProject(folder)` before `setTask(...)` so `options_from` runs in the project folder |
 | `NewJobDialog` | task, title, parameters, execution mode; "Save draft" or "Submit" |
 | `JobWatcher` | follows one job for the app's own views: signals `changed(job)`, `stateChanged`, `finished(state)`, `live(type, data, time)` (new lines of `live.jsonl`) |
+| `ProjectWatcher` | follows a project's jobs (no widget): `jobsChanged(jobs)`, `jobAdded`, `jobChanged`, `jobRemoved`; `refresh()` after the app changed something |
+| `LogTail` | follows one log of a job (no widget): `appended(text)` with the new text (`stdout`, `stderr`, `task`, `debug`, `live`, `slurm.out`, `slurm.err`) |
 | `mainjob::findOrCreate`, `mainjob::submitChild` | the main job of a `main_job` project, and the jobs behind it (§3) |
 
 ## 3. The two project models
