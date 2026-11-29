@@ -16,3 +16,6 @@ NUCLEO_APP=sample "$WORK/build/sample-tools" try --task work --params "$WORK/p.j
 grep -q '"square": 9' "$WORK/try/outputs.json" && echo "PASS try: work ran by hand without Nucleo" || { echo "FAIL try"; exit 1; }
 QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --local --apps "$WORK/build/apps" --storage "$WORK/storage" \
     --nucleo "$PREFIX/bin/nucleo"
+# The same with ConnectionOptions filled by hand (the installed nucleo program by default).
+rm -rf "$WORK/storage2"
+QT_QPA_PLATFORM=offscreen timeout 120 "$WORK/build/sample" --selftest --selftest-manual-options --local --apps "$WORK/build/apps" --storage "$WORK/storage2" | tail -1

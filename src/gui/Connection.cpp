@@ -44,7 +44,15 @@ QString ConnectionOptions::usage()
 }
 
 Connection::Connection(ConnectionOptions options, QString app, QObject *parent)
-    : QObject(parent), m_options(std::move(options)), m_app(std::move(app)) {}
+    : QObject(parent), m_options(std::move(options)), m_app(std::move(app))
+{
+    // Options filled by hand: what is left empty gets the same default as fromArguments() gives.
+    const ConnectionOptions d = ConnectionOptions::fromArguments({});
+    if (m_options.server.isEmpty()) m_options.server = d.server;
+    if (m_options.storage.isEmpty()) m_options.storage = d.storage;
+    if (m_options.apps.isEmpty()) m_options.apps = d.apps;
+    if (m_options.nucleo.isEmpty()) m_options.nucleo = d.nucleo;
+}
 
 Connection::~Connection()
 {

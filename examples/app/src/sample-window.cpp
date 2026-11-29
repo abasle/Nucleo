@@ -217,7 +217,16 @@ int main(int argc, char **argv)
         QTextStream(stdout) << "sample [options]\n" << ConnectionOptions::usage() << "  --selftest           run the SDK check\n";
         return 0;
     }
-    Connection connection(ConnectionOptions::fromArguments(args), QStringLiteral("sample"));
+    // --selftest-manual-options: the options filled by hand (only local, apps, storage set; the rest default).
+    ConnectionOptions options = ConnectionOptions::fromArguments(args);
+    if (args.contains(QStringLiteral("--selftest-manual-options"))) {
+        ConnectionOptions manual;
+        manual.local = options.local;
+        manual.apps = options.apps;
+        manual.storage = options.storage;
+        options = manual;
+    }
+    Connection connection(options, QStringLiteral("sample"));
     QMainWindow w;
     std::unique_ptr<SelfTest> test;
     QObject::connect(&connection, &Connection::failed, &app, [&](const QString &e) {

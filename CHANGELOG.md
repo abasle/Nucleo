@@ -2,6 +2,10 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.3.2 (29/11/2026)
+
+Fixed (found by cremp): a `ConnectionOptions` filled by hand gets the defaults of `fromArguments()` for every empty field (the nucleo program was left empty). tools-guide.md §9: the `--apps` folder of a local Nucleo holds registrations only.
+
 ## 0.3.1 (29/11/2026)
 
 Installed at `/home/linuxhomes/software/nucleo/0.3.1`; `/home/linuxhomes/software/nucleo/current` points to the newest version.

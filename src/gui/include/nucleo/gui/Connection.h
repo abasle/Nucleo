@@ -12,6 +12,7 @@ class NucleoClient;
 
 // Where a window's Nucleo is (design §12.1): the service on the server (default), or a "local" Nucleo
 // that the window starts on the workstation as the logged-in user.
+// Fields left empty get the defaults of fromArguments() when a Connection is made from them.
 struct ConnectionOptions {
     QUrl server;          // used when local is false
     bool local = false;

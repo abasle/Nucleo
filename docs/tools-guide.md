@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.1. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.3.2. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
@@ -154,7 +154,8 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 ## 9. Testing without a server
 
 - By hand: `<app>-tools try --task count --params p.json --dir /tmp/t1`, then read `/tmp/t1/task.log` and `outputs.json`.
-- With a local Nucleo (no root, no sudo, runs as you): put your registration in a folder and run
+- With a local Nucleo (no root, no sudo, runs as you): put your registration in a folder of its own and run
   `/home/linuxhomes/software/nucleo/current/bin/nucleo --local --storage ~/nucleo-local/storage --apps <folder> --port 0`
   (it prints `port N`), or start the window with `--local --apps <folder>` (`nucleo-gui` `Connection` starts it). The local Nucleo writes SQLite records; it has no MariaDB.
+  Every `*.json` in that folder is read as a registration: keep the app's `config` file and anything else elsewhere (a sibling folder).
 - `examples/app/`: `cmake`, build, then `build/sample --local --apps build/apps --storage /tmp/s` (or `--selftest`).

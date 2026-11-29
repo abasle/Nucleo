@@ -1,6 +1,6 @@
 # Writing an app's window on Nucleo (nucleo-gui)
 
-For the app sessions. Version 0.3.1. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
+For the app sessions. Version 0.3.2. Link `Nucleo::Gui` (Qt Widgets, Qt Network). Headers `<nucleo/gui/...>`. A complete window is `examples/app/src/sample-window.cpp` beside this file. The window is a client only: it talks to Nucleo through the web API (`api.md`) and never writes into a job folder.
 
 ## 0. Keeping the app's own window (the user's rule, 29/11/2026)
 
@@ -31,7 +31,7 @@ Every window takes the same options (`ConnectionOptions::usage()`):
 | `--apps <dir>` | local: folder with the registration file(s) (default `~/nucleo-local/apps`) |
 | `--nucleo <program>` | local: the `nucleo` program (default: the one installed with nucleo-gui) |
 
-The local Nucleo is stopped when the `Connection` object is destroyed. `connection.describe()` says which one is used (for the status bar).
+A `ConnectionOptions` filled by hand gets the same defaults for every field left empty. The local Nucleo is stopped when the `Connection` object is destroyed. `connection.describe()` says which one is used (for the status bar).
 
 Every request carries a fresh MUNGE credential (`munge -n`): the service knows the logged-in user. Dates shown to people: `displayTime(iso)` gives `dd/MM/yyyy HH:mm`.
 
