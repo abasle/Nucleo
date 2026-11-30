@@ -69,6 +69,11 @@ public:
     QString tableInputPath(const QString &table) const;
     // Calls f for each row until it returns false. False with *error when the file is missing or a line is not JSON.
     bool readTableInput(const QString &table, const std::function<bool(const QJsonObject &)> &f, QString *error = nullptr) const;
+    // A fresh read while the task runs (e.g. the excluded places, before each piece of disc work): the service reads
+    // the table now and the rows go to f. False with *error when the read failed, timed out, or the job was cancelled:
+    // then the task must not go on as if it had the rows. Only for a job Nucleo runs (not `try`).
+    bool readTableNow(const QString &table, const QStringList &columns, const QJsonObject &where,
+                      const std::function<bool(const QJsonObject &)> &f, QString *error = nullptr, int timeoutS = 120);
 
     // Set when the tools program receives SIGTERM (cancel). Tasks check it and stop.
     static bool isCancelRequested();
@@ -91,6 +96,7 @@ private:
     QString m_phaseName;
     QString m_phaseStart;
     std::unique_ptr<QFile> m_tables;
+    int m_tableRequests = 0;
     void tableLine(const QJsonObject &line);
 };
 

@@ -6,7 +6,10 @@
 
 #include <QDir>
 #include <QJsonDocument>
+#include <QElapsedTimer>
+#include <QJsonArray>
 #include <QProcess>
+#include <QThread>
 #include <atomic>
 #include <cstdio>
 
@@ -86,6 +89,54 @@ void TaskContext::closeTables()
 {
     if (m_tables && m_tables->isOpen()) m_tables->flush();
     m_tables.reset();
+}
+
+bool TaskContext::readTableNow(const QString &table, const QStringList &columns, const QJsonObject &where,
+                               const std::function<bool(const QJsonObject &)> &f, QString *error, int timeoutS)
+{
+    const int n = ++m_tableRequests;
+    const QString request = m_jobDir + QStringLiteral("/table_request_%1.json").arg(n);
+    const QString reply = m_jobDir + QStringLiteral("/table_reply_%1").arg(n);
+    QFile::remove(reply + QStringLiteral(".json"));
+    QFile::remove(reply + QStringLiteral(".jsonl"));
+    QString e;
+    if (!writeJsonAtomic(request, {{"table", table}, {"columns", QJsonArray::fromStringList(columns)}, {"where", where},
+                                   {"run_id", m_runId}, {"time", isoNow()}}, &e)) {
+        if (error) *error = e;
+        return false;
+    }
+    QElapsedTimer t;
+    t.start();
+    QJsonObject status;
+    while (!readJsonObject(reply + QStringLiteral(".json"), &status, nullptr)) {
+        if (isCancelRequested() || t.elapsed() > qint64(timeoutS) * 1000) {
+            if (error) *error = isCancelRequested() ? QStringLiteral("cancelled") : QStringLiteral("read of %1: no answer within %2 s").arg(table).arg(timeoutS);
+            QFile::remove(request);
+            return false;
+        }
+        QThread::msleep(100);
+    }
+    bool ok = status.value("ok").toBool();
+    if (!ok) {
+        if (error) *error = QStringLiteral("read of %1: %2").arg(table, status.value("error").toString());
+    } else {
+        QFile in(reply + QStringLiteral(".jsonl"));
+        ok = in.open(QIODevice::ReadOnly);
+        if (!ok && error) *error = QStringLiteral("read of %1: %2").arg(table, in.errorString());
+        while (ok && !in.atEnd()) {
+            const QByteArray line = in.readLine();
+            if (line.trimmed().isEmpty()) continue;
+            const QJsonDocument d = QJsonDocument::fromJson(line);
+            if (!d.isObject()) { ok = false; if (error) *error = QStringLiteral("read of %1: a line is not a JSON object").arg(table); break; }
+            if (!f(d.object())) break;
+        }
+    }
+    m_debug.d(QStringLiteral("readTableNow %1 #%2: %3 in %4 ms").arg(table).arg(n).arg(ok ? QStringLiteral("ok") : QStringLiteral("failed")).arg(t.elapsed()));
+    // Done with: the folder does not fill up with one file pair per read.
+    QFile::remove(request);
+    QFile::remove(reply + QStringLiteral(".json"));
+    QFile::remove(reply + QStringLiteral(".jsonl"));
+    return ok;
 }
 
 QString TaskContext::tableInputPath(const QString &table) const

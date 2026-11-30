@@ -264,6 +264,7 @@ void FolderWatch::step()
         }
         const Registration reg = m_engine->apps().value(m_config.app);
         for (qsizetype i = 0; i < m_pending.size();) {
+            if (m_config.maxRunning > 0 && m_activeJob.size() >= m_config.maxRunning) break;
             const Pending p = m_pending.at(i);
             const QString server = fileServerOf(p.path);
             if (busyServers().value(server) > 0) { ++i; continue; }
@@ -296,7 +297,7 @@ QJsonObject FolderWatch::status() const
     for (auto it = m_activeJob.cbegin(); it != m_activeJob.cend(); ++it)
         active.insert(QString::number(it.key()), QJsonObject{{"job", it.value()}, {"server", m_activeServer.value(it.key())}});
     return {{"app", m_config.app}, {"user", m_config.user}, {"project", m_projectFolder}, {"interval_s", m_config.intervalS},
-            {"nightly", m_config.nightly.isEmpty() ? QStringLiteral("off") : m_config.nightly}, {"pending", int(m_pending.size())},
+            {"nightly", m_config.nightly.isEmpty() ? QStringLiteral("off") : m_config.nightly}, {"max_running", m_config.maxRunning}, {"pending", int(m_pending.size())},
             {"active", active}, {"failed_waiting", int(m_failedAt.size())}, {"last_poll", m_lastPoll},
             {"last_error", m_lastError.isEmpty() ? QJsonValue() : QJsonValue(m_lastError)}};
 }

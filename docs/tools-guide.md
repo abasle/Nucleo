@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.7.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.8.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
@@ -89,6 +89,7 @@ Environment: a clean one, built by Nucleo: `PATH=/usr/local/bin:/usr/bin:/bin`, 
 | `addOutputFile(path, kind)`, `setResult(key, value)` | `outputs.json`: files and result values, read by Nucleo when the job ends and by child jobs |
 | `tableUpsert(table, row)`, `tableUpdate(table, set, where)`, `tableCommit()`, `ref(table, key)`, `now()` | app tables: `tables.jsonl`, applied by the service while the job runs (`app-tables.md`) |
 | `readTableInput(table, f)`, `tableInputPath(table)` | rows the service read before the start (`table_inputs` of the task JSON) |
+| `readTableNow(table, columns, where, f, &error)` | a fresh read while the task runs; false when it failed |
 | `appConfig()`, `appConfigPath()` | the registration's `config` file (facility settings). Served read-only by `GET /apps/<app>/config` too: **no secrets in it** |
 | `userAppDir()` | `$HOME/.config/nucleo/<app>`: the user's own settings and secrets (see §8) |
 | `isCancelRequested()` | set on SIGTERM (cancel): stop and return 1 |

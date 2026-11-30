@@ -150,6 +150,7 @@ private:
     void startAfterInputs(Active *a);
     bool writesTables(const QString &app) const;
     void tablesTick();
+    void tableRequestsTick(); // running tasks' readTableNow requests, every second
     // Runs work in its own thread (one per job at a time); done runs in the engine's thread.
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
     TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
@@ -184,7 +185,8 @@ private:
     QHash<QString, QThread *> m_tableWorkers;  // by job key
     QHash<QString, qint64> m_tablesSeenSize;   // tables.jsonl size at the last apply while running
     QHash<QString, qint64> m_tablesRetryAt;    // target not reachable: next try (epoch s)
-    QHash<QString, QString> m_tablesError;     // an apply failed while running: the job fails at its end
+    QHash<QString, QString> m_tablesError;
+    QSet<QString> m_tableReads; // "<job key>#<n>" being read     // an apply failed while running: the job fails at its end
     std::function<QJsonObject(const Job &)> m_resourcesExtra;
 };
 

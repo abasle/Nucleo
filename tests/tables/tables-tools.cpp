@@ -52,6 +52,20 @@ public:
                             {{"dir_id", dir}, {"gone_at", QJsonValue()}, {"name", QJsonObject{{"not_in", names}}}});
             if (mode == QLatin1String("bad_column"))
                 ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "bad"}, {"nosuch", 1}});
+            if (mode == QLatin1String("fresh_read")) {
+                // A fresh read, and the files of this folder's directory through a sub-select.
+                int folders = 0, files = 0;
+                QString e1, e2, e3;
+                const bool r1 = ctx.readTableNow(QStringLiteral("folders"), {QStringLiteral("id"), QStringLiteral("path")}, {{"enabled", 1}},
+                                                 [&](const QJsonObject &) { ++folders; return true; }, &e1);
+                const bool r2 = ctx.readTableNow(QStringLiteral("files"), {QStringLiteral("name")},
+                                                 {{"dir_id", QJsonObject{{"in_table", QJsonObject{{"table", "dirs"}, {"column", "id"},
+                                                                                                   {"where", QJsonObject{{"path", path}}}}}}}},
+                                                 [&](const QJsonObject &) { ++files; return true; }, &e2);
+                const bool r3 = ctx.readTableNow(QStringLiteral("nowhere"), {QStringLiteral("x")}, {}, [](const QJsonObject &) { return true; }, &e3);
+                ctx.setResult(QStringLiteral("fresh"), QJsonObject{{"ok1", r1}, {"folders", folders}, {"ok2", r2}, {"files", files},
+                                                                   {"ok3", r3}, {"error3", e3}, {"e1", e1}, {"e2", e2}});
+            }
             if (mode == QLatin1String("slow")) {
                 ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "slow-marker"}});
                 ctx.tableCommit();

@@ -2,6 +2,13 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.8.0 (30/11/2026)
+
+Added (asked by cremp; `docs/app-tables.md`):
+- `TaskContext::readTableNow(table, columns, where, f, &error)`: a fresh read while the task runs. The service answers within about a second; the call returns false when the read fails or times out, never an empty answer. For CREMP's rule that excluded places are read again before every piece of disc work.
+- `where` conditions `in_table` / `not_in_table`: a sub-select on another readable table of the same target.
+- `[folder_watch.<app>] max_running`: scans of an app at once (CREMP: one).
+
 ## 0.7.0 (30/11/2026)
 
 Added (the user's decision through master: scans are started by Nucleo, never by MFF; `docs/app-tables.md` §8):

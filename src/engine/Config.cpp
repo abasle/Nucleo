@@ -114,6 +114,7 @@ bool Config::loadTableTargets(const QString &path, Config *c, QString *error)
         w.intervalS = s.value(g + QStringLiteral("/interval_s"), w.intervalS).toInt();
         w.retryAfterS = s.value(g + QStringLiteral("/retry_after_s"), w.retryAfterS).toInt();
         w.nightly = s.value(g + QStringLiteral("/nightly")).toString().trimmed();
+        w.maxRunning = s.value(g + QStringLiteral("/max_running"), 0).toInt();
         if (w.nightly == QLatin1String("off")) w.nightly.clear();
         if (w.app.isEmpty() || w.user.isEmpty() || w.intervalS < 1
             || (!w.nightly.isEmpty() && !QTime::fromString(w.nightly, QStringLiteral("HH:mm")).isValid())) {

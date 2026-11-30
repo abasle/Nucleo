@@ -116,7 +116,7 @@ private slots:
                                "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
                                "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n"
                                "[table_target.scratch]\nlogin_file=%7\napps=tabletest\n"
-                               "[folder_watch.tabletest]\nuser=%5\ninterval_s=1\nnightly=off\n")
+                               "[folder_watch.tabletest]\nuser=%5\ninterval_s=1\nnightly=off\nmax_running=1\n")
                     .arg(m_dir.path(), QStringLiteral(TABLES_APPS_DIR), QStringLiteral(NUCLEO_RUN), QStringLiteral(NUCLEO_LAUNCH), user,
                          QStringLiteral(PLUGIN_DIR), login).toUtf8());
         f.close();
@@ -232,6 +232,23 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(sql("SELECT COUNT(*) FROM t_files WHERE name = 'slow-marker'"), QString("1"), 10000);
         QCOMPARE(toString(job(j.name).state), QString("running"));
         waitState(j.name, "succeeded");
+    }
+
+    void freshReadWhileRunning()
+    {
+        const Job j = run("scan", {{"mode", "fresh_read"}}, "succeeded");
+        QJsonObject out;
+        QVERIFY(readJsonObject(m_engine->jobPath(job(j.name)) + "/outputs.json", &out, nullptr));
+        const QJsonObject r = out.value("results").toObject().value("fresh").toObject();
+        QVERIFY2(r.value("ok1").toBool() && r.value("ok2").toBool(), qPrintable(r.value("e1").toString() + r.value("e2").toString()));
+        QCOMPARE(r.value("folders").toInt(), 2);  // every enabled folder, read now
+        // This folder's files, through in_table on dirs (earlier checks added rows: count them in the database).
+        QCOMPARE(QString::number(r.value("files").toInt()),
+                 sql("SELECT COUNT(*) FROM t_files f JOIN t_dirs d ON f.dir_id = d.id WHERE d.path = '" + m_scanDir + "'"));
+        QVERIFY(r.value("files").toInt() >= 601);
+        QVERIFY(!r.value("ok3").toBool());        // a target that is not configured: false, never an empty answer
+        QVERIFY2(r.value("error3").toString().contains("not configured"), qPrintable(r.value("error3").toString()));
+        QVERIFY(QDir(m_engine->jobPath(job(j.name))).entryList({"table_request_*", "table_reply_*"}).isEmpty());
     }
 
     void uncommittedTailOfAFailedJobIsDropped()
@@ -357,6 +374,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(scans().size(), 5, 30000);
         QTRY_VERIFY_WITH_TIMEOUT(isTerminal(scans().at(4).state) && isTerminal(scans().at(3).state), 30000);
         QCOMPARE(m_engine->status().value("folder_watch").toArray().first().toObject().value("pending").toInt(), 0);
+        // max_running=1: never two scans at once.
+        const QList<Job> all = scans();
+        for (int i = 1; i < all.size(); ++i) QVERIFY(all.at(i).started >= all.at(i - 1).ended);
     }
 
     void cleanupTestCase() { if (m_engine) m_engine->stop(); }

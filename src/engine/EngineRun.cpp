@@ -10,6 +10,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSysInfo>
 #include <QUuid>
@@ -65,6 +66,7 @@ QJsonObject parseJsonOutput(const QByteArray &out)
 
 void Engine::tick()
 {
+    tableRequestsTick();
     // Copy: commits change m_active.
     QList<std::shared_ptr<Active>> list = m_active.values();
     std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) {
@@ -676,6 +678,40 @@ void Engine::tablesTick()
                 m_tablesError.insert(k, o.error);
             }
         });
+    }
+}
+
+void Engine::tableRequestsTick()
+{
+    static const QRegularExpression re(QStringLiteral("^table_request_(\\d+)\\.json$"));
+    for (const auto &sp : std::as_const(m_active)) {
+        const Job &job = sp->job;
+        if (job.state != JobState::Running && job.state != JobState::Paused) continue;
+        const Registration &reg = m_apps.value(job.app);
+        bool reads = false;
+        for (const AppTable &t : reg.appTables) reads = reads || t.read;
+        if (!reads) continue;
+        const QString dir = dirOf(job);
+        for (const QString &f : QDir(dir).entryList({QStringLiteral("table_request_*.json")}, QDir::Files)) {
+            const auto m = re.match(f);
+            if (!m.hasMatch()) continue;
+            const int n = m.captured(1).toInt();
+            const QString k = key(job) + QLatin1Char('#') + QString::number(n);
+            if (m_tableReads.contains(k) || QFileInfo::exists(dir + QStringLiteral("/table_reply_%1.json").arg(n))) continue;
+            m_tableReads.insert(k);
+            TableReadNow r;
+            r.app = job.app;
+            r.jobDir = dir;
+            r.number = n;
+            r.tables = reg.appTables;
+            r.config = m_config;
+            QThread *t = QThread::create([r] {
+                const TablesOutcome o = readTableNow(r);
+                if (!o.error.isEmpty()) qWarning().noquote() << r.jobDir << "table read" << r.number << ":" << o.error;
+            });
+            connect(t, &QThread::finished, this, [this, t, k] { m_tableReads.remove(k); t->deleteLater(); });
+            t->start();
+        }
     }
 }
 

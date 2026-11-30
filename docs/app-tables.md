@@ -1,6 +1,6 @@
 # App tables: databases an app reads and writes through Nucleo
 
-Version 0.7.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
+Version 0.8.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
 
 The user's rule stays: **a tools program never opens a database** (design §1, §9.2). An app that needs rows from a facility database, or writes rows into one, declares those tables in its registration. Then:
 
@@ -91,6 +91,20 @@ In the task:
 ctx.readTableInput("folders", [&](const QJsonObject &row) { ...; return true; });
 ```
 
+**A fresh read while the task runs** (CREMP's rule: the excluded places are read again before every piece of disc work, and nothing is looked at if that read fails):
+
+```cpp
+QString error;
+if (!ctx.readTableNow("places", {"kind", "path"}, {{"removed_at", QJsonValue()}}, [&](const QJsonObject &row) { ...; return true; }, &error))
+    return 1; // no rows to trust: stop
+```
+
+- The task writes `table_request_<n>.json`.
+- The service sees it within about a second, reads the table, and writes `table_reply_<n>.jsonl` and then `table_reply_<n>.json`.
+- The call returns false when the read failed, when it timed out (`timeoutS`, 120 by default), or when the job was cancelled. It never gives an empty answer in place of a failed read.
+- The files are removed afterwards. Only tables declared `"read": true`.
+- This works only for a job the service runs, not for `try`.
+
 ## 4. Writing (TaskContext)
 
 | Call | Line in `tables.jsonl` |
@@ -128,6 +142,9 @@ One entry per column:
 | `{"ne": v}`, `{"lt": v}`, `{"le": v}`, `{"gt": v}`, `{"ge": v}` | `<>`, `<`, `<=`, `>`, `>=` (text compared as bytes). These never match NULL. |
 | `{"in": [...]}` | the value is in the list. An empty list matches no row. |
 | `{"not_in": [...]}` | the value is not in the list, or is NULL. An empty list matches every row. |
+| `{"in_table": {"table": "dirs", "column": "id", "where": {...}}}` | `IN (SELECT column FROM table WHERE ...)`: another `"read": true` table of the same target (e.g. the files of some datasets' directories) |
+| `{"not_in_table": {...}}` | the opposite (NULL included) |
+| `{"after": "<column>"}` | set, and later than that column (or that column not set) |
 
 `in` and `not_in` take text and integer columns.
 - Up to 500 values go inline.
@@ -209,6 +226,7 @@ project=Folder scans     ; that user's project the scan jobs go into (created wh
 interval_s=300           ; how often the folder table is read
 retry_after_s=3600       ; a folder whose scan failed waits this long before it is due again
 nightly=off              ; or HH:MM (local time): every folder is scanned again once a night
+max_running=1            ; scans of this app at once (0, the default: no limit beyond one per file server)
 ```
 
 **Behaviour:**
@@ -222,4 +240,4 @@ nightly=off              ; or HH:MM (local time): every folder is scanned again 
 
 **For the apps:**
 - mff-mx's contract has `scan_state` = `never` for a new folder, but no column for "rescan asked". MFF needs one it writes (for example `rescan_requested_at DATETIME`), with the `after` rule above.
-- A scan that died without writing its final state leaves `running`. Adding `{"scan_state": "running"}` to `due` rescans it after `retry_after_s`, since Nucleo knows no job is running for it.
+- **A scan that is killed or whose node dies:** the job ends `failed` or `cancelled`. What it committed stays, and the uncommitted tail is dropped (§6). The folder row keeps whatever the task last committed, usually `running`. The watcher records the failure, and the folder is due again only if a `due` rule matches it and `retry_after_s` has passed. So add `{"scan_state": "running"}` to `due` for a retry: Nucleo never starts a second scan of a folder while one of its scans is queued or running.

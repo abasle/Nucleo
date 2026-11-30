@@ -124,6 +124,17 @@ struct TableInputsRequest {
 };
 TablesOutcome readTableInputs(const TableInputsRequest &request);
 
+// A running task's request for a fresh read (TaskContext::readTableNow): table_request_<n>.json in the job folder.
+// Writes table_reply_<n>.jsonl (the rows) and then table_reply_<n>.json ({"ok", "rows"} or {"ok": false, "error"}).
+struct TableReadNow {
+    QString app;
+    QString jobDir;
+    int number = 0;
+    QList<AppTable> tables;
+    Config config;
+};
+TablesOutcome readTableNow(const TableReadNow &request);
+
 // Datetime values: "YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH:MM)" in, "YYYY-MM-DDTHH:MM:SS.ffffffZ" (UTC) out.
 bool sqlDatetime(const QString &iso, QString *sql);
 

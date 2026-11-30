@@ -409,7 +409,7 @@ bool TableSession::where(const AppTable &t, const QJsonObject &w, QString *sql, 
         if (spec.isObject() && !isRef(spec) && !isNow(spec)) {
             const QJsonObject o = spec.toObject();
             if (o.size() != 1) {
-                if (error) *error = QStringLiteral("%1.%2: one operator per column (ne, lt, le, gt, ge, in, not_in, is_null, after)").arg(t.name, col);
+                if (error) *error = QStringLiteral("%1.%2: one operator per column (ne, lt, le, gt, ge, in, not_in, in_table, not_in_table, is_null, after)").arg(t.name, col);
                 return false;
             }
             const QString op = o.begin().key();
@@ -428,6 +428,30 @@ bool TableSession::where(const AppTable &t, const QJsonObject &w, QString *sql, 
                 conds << QStringLiteral("%1 %2 %3").arg(text ? QStringLiteral("CAST(%1 AS BINARY)").arg(q(col)) : q(col), cmp.value(op),
                                                         text ? QStringLiteral("CAST(? AS BINARY)") : QStringLiteral("?"));
                 *binds << v;
+            } else if (op == QLatin1String("in_table") || op == QLatin1String("not_in_table")) {
+                // A sub-select in the same target: e.g. the files of the directories of some datasets.
+                const QJsonObject sub = arg.toObject();
+                const AppTable *t2 = table(sub.value("table").toString(), error);
+                if (!t2) return false;
+                if (!t2->read) {
+                    if (error) *error = QStringLiteral("%1.%2: %3 is not declared \"read\": true").arg(t.name, col, t2->name);
+                    return false;
+                }
+                const QString subCol = sub.value("column").toString();
+                if (typeOf(*t2, subCol).isEmpty()) {
+                    if (error) *error = QStringLiteral("%1.%2: %3.%4 is not declared").arg(t.name, col, t2->name, subCol);
+                    return false;
+                }
+                QString subCond;
+                QVariantList subBinds;
+                if (!where(*t2, sub.value("where").toObject(), &subCond, &subBinds, error)) return false;
+                const QString select = QStringLiteral("SELECT %1 FROM %2 WHERE %1 IS NOT NULL%3")
+                                           .arg(q(t2->table) + QLatin1Char('.') + q(subCol), q(t2->table),
+                                                subCond.isEmpty() ? QString() : QStringLiteral(" AND ") + subCond);
+                const QString c = q(t.table) + QLatin1Char('.') + q(col);
+                conds << (op == QLatin1String("in_table") ? QStringLiteral("%1 IN (%2)").arg(c, select)
+                                                          : QStringLiteral("(%1 IS NULL OR %1 NOT IN (%2))").arg(c, select));
+                *binds << subBinds;
             } else if (op == QLatin1String("after")) {
                 // Set and later than another column (or that one not set): e.g. a rescan asked after the last scan started.
                 const QString other = arg.toString();
@@ -799,6 +823,46 @@ TablesOutcome readTableInputs(const TableInputsRequest &r)
             return out;
         }
     }
+    return out;
+}
+
+TablesOutcome readTableNow(const TableReadNow &r)
+{
+    TablesOutcome out;
+    const QString reply = r.jobDir + QStringLiteral("/table_reply_%1").arg(r.number);
+    QJsonObject req;
+    QString error;
+    const AppTable *t = nullptr;
+    if (!readJsonObject(r.jobDir + QStringLiteral("/table_request_%1.json").arg(r.number), &req, &error)) {
+        out.error = error;
+    } else {
+        for (const AppTable &x : r.tables)
+            if (x.name == req.value("table").toString()) t = &x;
+        QStringList columns;
+        for (const auto &c : req.value("columns").toArray()) columns << c.toString();
+        if (!t) out.error = QStringLiteral("%1 is not an app table").arg(req.value("table").toString());
+        else if (!t->read) out.error = QStringLiteral("%1 is not declared \"read\": true").arg(t->name);
+        else if (columns.isEmpty()) out.error = QStringLiteral("no columns asked");
+        else {
+            for (const QString &c : std::as_const(columns))
+                if (!t->hasColumn(c) && c != t->idColumn) out.error = QStringLiteral("%1.%2 is not declared").arg(t->name, c);
+        }
+        if (out.error.isEmpty()) out.error = tableTargetProblem(r.config, r.app, t->target);
+        if (out.error.isEmpty()) {
+            TableSession s(r.config.tableTargets.value(t->target), r.tables);
+            qint64 rows = 0;
+            if (!s.open(&out.error) || !s.readInput(*t, columns, req.value("where").toObject(), reply + QStringLiteral(".jsonl"),
+                                                     r.config.tableInputMaxMb * 1024 * 1024, &rows, &out.error))
+                out.connectionError = s.connectionError();
+            else
+                out.offset = rows;
+        }
+    }
+    // The task waits for this file: written last, after the rows.
+    writeJsonAtomic(reply + QStringLiteral(".json"),
+                    out.error.isEmpty() ? QJsonObject{{"ok", true}, {"rows", double(out.offset)}, {"time", isoNow()}}
+                                        : QJsonObject{{"ok", false}, {"error", out.error}, {"time", isoNow()}},
+                    nullptr);
     return out;
 }
 

@@ -13,6 +13,7 @@ struct FolderWatchConfig {
     int intervalS = 300;     // reading the folder table
     int retryAfterS = 3600;  // a folder whose scan failed waits this long before it is due again
     QString nightly;         // HH:MM: every folder is scanned again each night; empty: off
+    int maxRunning = 0;      // scans of this app at once (0: no limit beyond one per file server)
 };
 
 // [table_target.<name>]: a database the service reads and writes app tables in (docs/app-tables.md).
