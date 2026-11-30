@@ -19,6 +19,7 @@ struct Execution {
     QString account;
     QString qos;
     QString nodelist;  // SLURM: pin the job to these nodes (sbatch --nodelist), e.g. "gpu5"
+    QString scriptTemplate; // SLURM: the user's own sbatch script with {{TOKENS}} (slurmTemplateTokens()); empty: Nucleo's
     QString slurmJobId;
     QString slurmState;
 

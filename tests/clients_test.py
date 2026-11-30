@@ -29,9 +29,9 @@ OTHER = "o" * 40
 clients = os.path.join(work, "clients.json")
 with open(clients, "w") as f:
     json.dump({"clients": [
-        {"name": "mff", "token": TOKEN, "user": USER, "apps": {"demo": ["count"]}, "project": "MFF scans"},
-        {"name": "far", "token": OTHER, "user": USER, "apps": {"demo": ["*"]}, "networks": ["10.255.255.254/32"]},
-        {"name": "bad", "token": "short", "user": USER, "apps": {"demo": ["*"]}}]}, f)
+        {"name": "mff", "token": TOKEN, "users": [USER], "apps": {"demo": ["count"]}, "project": "MFF scans"},
+        {"name": "far", "token": OTHER, "users": [USER], "apps": {"demo": ["*"]}, "networks": ["10.255.255.254/32"]},
+        {"name": "bad", "token": "short", "users": [USER], "apps": {"demo": ["*"]}}]}, f)
 os.chmod(clients, 0o600)
 conf = os.path.join(work, "nucleo.conf")
 with open(conf, "w") as f:
@@ -68,7 +68,7 @@ svc = subprocess.Popen([f"{BUILD}/src/service/nucleo", "--config", conf, "serve"
 BASE = f"http://127.0.0.1:{port}/api/v1"
 
 
-def call(method, path, body=None, token=TOKEN, behalf="alice@mff", user=None, munge=False):
+def call(method, path, body=None, token=TOKEN, behalf=USER, user=None, munge=False):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
@@ -104,6 +104,8 @@ try:
     check("a client with a short token is not loaded: 401", st == 401, o)
     st, o = call("GET", "/apps", behalf=None)
     check("no X-Nucleo-On-Behalf-Of: 401", st == 401 and "On-Behalf-Of" in o["error"]["message"], o)
+    st, o = call("GET", "/apps", behalf="root")
+    check("acting for a user not in the client's users: 401", st == 401 and "may not act for root" in o["error"]["message"], o)
     st, o = call("GET", "/apps", user="root")
     check("X-Nucleo-User with a token: 401 (the account is the client's)", st == 401 and "X-Nucleo-User" in o["error"]["message"], o)
     st, o = call("GET", "/apps", token=OTHER)
@@ -117,13 +119,13 @@ try:
     check("submit: 201, a new job", st == 201 and o.get("existing") is False and job.get("state") in ("waiting", "queued"), o)
     project = job.get("project")
     sb = job.get("submitted_by", {})
-    check("the job runs as the client's account; the MFF user and the key are recorded",
-          job.get("user") == USER and sb.get("on_behalf_of") == "alice@mff" and sb.get("key") == "demo:folder:1"
+    check("the job runs as the account named by X-Nucleo-On-Behalf-Of; it and the key are recorded",
+          job.get("user") == USER and sb.get("on_behalf_of") == USER and sb.get("key") == "demo:folder:1"
           and sb.get("client") == "web", sb)
     st, p = call("GET", f"/apps/demo/projects/{project}")
     check("the client's project, made on first submit", st == 200 and p.get("name") == "MFF scans", p)
 
-    st, o2 = call("POST", "/apps/demo/submit", {"task": "count", "params": {"n": 40}, "key": "demo:folder:1"}, behalf="bob@mff")
+    st, o2 = call("POST", "/apps/demo/submit", {"task": "count", "params": {"n": 40}, "key": "demo:folder:1"})
     check("same key while it runs: 200, the same job, no second one",
           st == 200 and o2.get("existing") is True and o2["job"]["job"] == job.get("job"), o2)
 
@@ -182,9 +184,19 @@ try:
     st, o = call("POST", "/apps/demo/submit", {"task": "count", "params": {"n": 1, "delay_ms": 0}, "project": project}, munge=True)
     check("MUNGE caller: submit into a project", st == 201, o)
 
+    tpl = "#!/bin/bash\n{{PARTITION_LINE}}\n{{OUTPUT_LINE}}\n{{ERROR_LINE}}\n# mine\n{{COMMAND}}\n"
+    st, o = call("POST", "/apps/demo/slurm/preview", {"task": "count", "execution": {"script_template": tpl}}, munge=True)
+    check("slurm preview fills the user's template", st == 200 and "#SBATCH --output=" in o.get("script", "") and "# mine\nexec " in o.get("script", "")
+          and "{{" not in o.get("script", ""), o)
+    st, o = call("POST", "/apps/demo/slurm/preview", {"task": "count", "execution": {"script_template": "#!/bin/bash\n{{COMMAND}}\n"}}, munge=True)
+    check("slurm preview refuses a template without {{OUTPUT_LINE}}", st == 400 and "OUTPUT_LINE" in o["error"]["message"], o)
+    st, o = call("POST", "/apps/demo/slurm/preview", {"task": "count"}, munge=True)
+    check("slurm preview without a template: Nucleo's own script", st == 200 and o.get("script", "").startswith("#!/bin/bash\n#SBATCH --job-name="), o)
+    st, o = call("POST", "/apps/demo/slurm/preview", {"task": "count"})
+    check("slurm preview with a service token: 403", st == 403, o)
     lines = [json.loads(l) for p in glob.glob(os.path.join(work, "storage", ".nucleo", "logs", "requests-*.jsonl")) for l in open(p)]
     check("requests.jsonl records the client and on_behalf_of",
-          any(l.get("via") == "token:mff" and l.get("on_behalf_of") == "alice@mff" and l.get("user") == USER for l in lines), lines[-3:])
+          any(l.get("via") == "token:mff" and l.get("on_behalf_of") == USER and l.get("user") == USER for l in lines), lines[-3:])
 finally:
     svc.terminate()
     svc.wait(10)

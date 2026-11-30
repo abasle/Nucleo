@@ -2,6 +2,17 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.10.0 (30/11/2026)
+
+The user's decisions of 30/11/2026, through master.
+
+Changed:
+- **Service clients** now act for the user named by `X-Nucleo-On-Behalf-Of`: the job runs as the Unix account of that name. `clients.json` lists the accounts a client may act for (`"users": [...]`, for now only `namlb`), and any other name is refused. This replaces the single `"user"`. `[table_target] users=` takes the same list.
+
+Added (asked by cremp):
+- **Keep the children:** `DELETE …/jobs/{j}?children=keep` removes only that job; its children stay, still name it, and a waiting child stays waiting. A waiting job whose parent is missing now waits instead of failing.
+- **The user's own sbatch template:** `execution.script_template`, with tokens `{{JOB_NAME}}`, `{{PARTITION_LINE}}`, `{{CPUS}}`, `{{COMMAND}}` and the rest (`api.md` §5). `{{COMMAND}}`, `{{OUTPUT_LINE}}` and `{{ERROR_LINE}}` are required, and unknown tokens are refused. `POST /apps/{app}/slurm/preview` shows the script.
+
 ## 0.9.2 (30/11/2026)
 
 Fixed (found by cremp):

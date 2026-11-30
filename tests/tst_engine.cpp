@@ -232,6 +232,15 @@ private slots:
         QJsonObject res;
         QVERIFY(readJsonObject(dir + "/resources.json", &res, nullptr));
         QCOMPARE(res.value("source").toString(), QStringLiteral("sacct"));
+        // The same with the user's own sbatch template.
+        const QString tpl = "#!/bin/bash\n#SBATCH --job-name={{JOB_NAME}}\n{{PARTITION_LINE}}\n#SBATCH --ntasks=1\n#SBATCH --cpus-per-task={{CPUS}}\n"
+                            "{{CHDIR_LINE}}\n{{OUTPUT_LINE}}\n{{ERROR_LINE}}\n# from the user's template\n{{COMMAND}}\n";
+        const Job t = create({{"task", "count"}, {"params", QJsonObject{{"n", 2}, {"delay_ms", 100}}},
+                              {"execution", QJsonObject{{"mode", "slurm"}, {"script_template", tpl}}}, {"submit", true}});
+        QTRY_COMPARE_WITH_TIMEOUT(toString(job(t.name).state), QStringLiteral("succeeded"), 180000);
+        QFile script(jobDir(t.name) + "/slurm_script.sh");
+        QVERIFY(script.open(QIODevice::ReadOnly));
+        QVERIFY(script.readAll().contains("# from the user's template\nexec "));
     }
 
     void checkAndRepair()
@@ -269,6 +278,22 @@ private slots:
             QCOMPARE(sqliteSha(x.name), sha);
             QCOMPARE(mariaSha(x.name), sha);
         }
+    }
+
+    // ?children=keep: only the job goes; its waiting child stays waiting and still names it (CREMP's old runner).
+    void deleteKeepingChildren()
+    {
+        const Job parent = create({{"task", "count"}, {"params", QJsonObject{{"n", 1}}}});
+        const Job child = create({{"task", "count"}, {"params", QJsonObject{{"n", 1}}}, {"parents", QJsonArray{parent.name}}, {"submit", true}});
+        QCOMPARE(toString(job(child.name).state), QStringLiteral("waiting"));
+        QCOMPARE(m_engine->deleteJob("demo", m_user, m_project, parent.name).code, QStringLiteral("has_children"));
+        QVERIFY(m_engine->deleteJob("demo", m_user, m_project, parent.name, Engine::Children::Keep).ok());
+        QVERIFY(!QFileInfo::exists(m_engine->jobPath(parent)));
+        QTest::qWait(2500); // the scheduler ticks every second
+        QCOMPARE(toString(job(child.name).state), QStringLiteral("waiting"));
+        QCOMPARE(job(child.name).parents, QStringList{parent.name});
+        Job out;
+        QVERIFY(m_engine->jobAction("demo", m_user, m_project, child.name, "cancel", m_by, &out).ok()); // tidy: no waiting job left
     }
 
     void cleanupTestCase() { m_engine->stop(); }

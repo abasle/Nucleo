@@ -13,7 +13,7 @@ QJsonObject Execution::toJson() const
     return {
         {"mode", mode}, {"cpus", cpus}, {"mem_mb", memMb}, {"gpus", gpus},
         {"gpu_type", strOrNull(gpuType)}, {"partition", strOrNull(partition)},
-        {"time_limit", strOrNull(timeLimit)}, {"account", strOrNull(account)}, {"qos", strOrNull(qos)}, {"nodelist", strOrNull(nodelist)},
+        {"time_limit", strOrNull(timeLimit)}, {"account", strOrNull(account)}, {"qos", strOrNull(qos)}, {"nodelist", strOrNull(nodelist)}, {"script_template", strOrNull(scriptTemplate)},
         {"slurm_job_id", strOrNull(slurmJobId)}, {"slurm_state", strOrNull(slurmState)},
     };
 }
@@ -31,6 +31,7 @@ Execution Execution::fromJson(const QJsonObject &o)
     e.account = o.value("account").toString();
     e.qos = o.value("qos").toString();
     e.nodelist = o.value("nodelist").toString();
+    e.scriptTemplate = o.value("script_template").toString();
     e.slurmJobId = o.value("slurm_job_id").toString();
     e.slurmState = o.value("slurm_state").toString();
     return e;

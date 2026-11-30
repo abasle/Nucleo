@@ -15,6 +15,11 @@ struct ParamError {
     QJsonObject toJson() const { return {{"param", param}, {"message", message}}; }
 };
 
+// The tokens of a user's sbatch template (execution.script_template, design §9.2).
+const QStringList &slurmTemplateTokens();
+// Starts with #!, holds {{COMMAND}}, {{OUTPUT_LINE}} and {{ERROR_LINE}}, and no unknown {{TOKEN}}.
+bool checkSlurmTemplate(const QString &scriptTemplate, QString *error);
+
 // One parameter of a task JSON (design §7.2).
 struct ParamSpec {
     QString id;

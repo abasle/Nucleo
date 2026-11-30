@@ -93,6 +93,22 @@ private slots:
         reg.toolsProgram = "/bin/true";
         QVERIFY(slurmScript(sj, reg, "/tmp/j", "/bin/nucleo-run").contains("#SBATCH --nodelist=gpu5\n"));
         QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5; rm -rf /"}}, &ex, &e)); // node names only
+        // The user's own sbatch template: required tokens, no unknown ones, filled by Nucleo.
+        const QString tpl = "#!/bin/bash\n#SBATCH --job-name={{JOB_NAME}}\n{{PARTITION_LINE}}\n{{NODELIST_LINE}}\n#SBATCH --cpus-per-task={{CPUS}}\n"
+                            "#SBATCH --mem={{MEM_MB}}M\n{{GRES_LINE}}\n#SBATCH --time={{WALLTIME}}\n{{CHDIR_LINE}}\n{{OUTPUT_LINE}}\n{{ERROR_LINE}}\n"
+                            "{{MODULES}}\n{{ENV_VARS}}\n# site extra\n{{COMMAND}}\n";
+        QVERIFY2(s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5"}, {"cpus", 3}, {"script_template", tpl}}, &ex, &e), qPrintable(e));
+        sj.execution = ex;
+        const QString filled = slurmScript(sj, reg, "/tmp/j", "/bin/nucleo-run");
+        QVERIFY2(filled.contains("#SBATCH --job-name=a_P1_J1\n") && filled.contains("#SBATCH --partition=cpu\n") && filled.contains("#SBATCH --nodelist=gpu5\n")
+                 && filled.contains("#SBATCH --cpus-per-task=3\n") && filled.contains("#SBATCH --output=/tmp/j/slurm.out\n")
+                 && filled.contains("#SBATCH --error=/tmp/j/slurm.err\n") && filled.contains("# site extra\nexec ") && filled.contains("/bin/nucleo-run")
+                 && !filled.contains("{{"), qPrintable(filled));
+        QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"script_template", QString(tpl).remove("{{COMMAND}}")}}, &ex, &e));
+        QVERIFY(e.contains("{{COMMAND}}"));
+        QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"script_template", tpl + "{{TASK_EXTRA}}\n"}}, &ex, &e));
+        QVERIFY(e.contains("TASK_EXTRA"));
+        QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"script_template", QString(tpl).remove("#!/bin/bash\n")}}, &ex, &e));
         QJsonObject badType = o;
         QJsonArray ps = badType["params"].toArray();
         ps.append(QJsonObject{{"id", "f"}, {"type", "float"}});

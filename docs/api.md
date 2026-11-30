@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.9.0)
+# Nucleo web API (version 0.10.0)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 
@@ -18,13 +18,13 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 
 ```json
 {"clients": [
-  {"name": "mff", "token": "<at least 32 random characters>", "user": "namlb",
+  {"name": "mff", "token": "<at least 32 random characters>", "users": ["namlb"],
    "apps": {"guidamx": ["rawscan"], "cremp": ["<scan task>"]},
    "networks": ["127.0.0.1/32"], "project": "MFF scans"}
 ]}
 ```
 
-- `user`: the Unix account every job of this client runs as. It is a setting, and the client never chooses it.
+- `users`: the Unix accounts this client may act for. A job runs as the account named by `X-Nucleo-On-Behalf-Of`: the MFF user's name is the Unix account's (the user's decision of 30/11/2026). Any other name is refused (401). For now only `namlb`.
 - `apps`: app → the tasks it may submit (`["*"]` for every task).
 - `networks` (optional): where its requests may come from; otherwise the service's `allowed_networks` apply.
 - `project` (optional, default `MFF`): the name of that user's project its jobs go into, one per app, made on first submit.
@@ -33,9 +33,9 @@ A client entry with a missing field is left out, with a warning in the service l
 
 **Headers on every request:**
 - `Authorization: Bearer <token>`.
-- `X-Nucleo-On-Behalf-Of: <the MFF user>`: required, 1 to 128 characters. It is recorded in `job.json` (`submitted_by.on_behalf_of`) and in `requests-<ddMMyyyy>.jsonl`.
+- `X-Nucleo-On-Behalf-Of: <the MFF user>`: required, and one of the client's `users`. The job runs as that Unix account. It is recorded in `job.json` (`submitted_by.on_behalf_of`) and in `requests-<ddMMyyyy>.jsonl`.
 - `X-Nucleo-Client: web` (optional).
-- `X-Nucleo-User` is refused with a token: the account comes from the clients file.
+- `X-Nucleo-User` is refused with a token: the account is the one named by `X-Nucleo-On-Behalf-Of`.
 
 **What a service client may do:**
 - `GET /apps` (only its apps), and any `GET` under its apps;
@@ -120,3 +120,28 @@ Polling: clients poll `GET …/jobs?since=<last updated>` every 2 s while a job 
 **Job states:** `draft`, `waiting` (for its parents), `queued`, `running`, `paused`, `finishing`, and the final ones `succeeded`, `failed`, `cancelled`.
 
 **Errors:** HTTP status + `{"error": {"code", "message", "details"}}`. Codes: `bad_request`, `forbidden`, `not_found`, `invalid_params` (400, with `details.errors`), `invalid_transition` (409), `too_large` (413), `internal` (500).
+
+## 4. Deleting a job that has children (0.10.0)
+
+`DELETE /apps/{app}/projects/{p}/jobs/{j}` refuses a job with children: `409 has_children`, with `details.children`. Two options:
+
+- **`?children=delete`:** the job and every job below it go. None of them may be active.
+- **`?children=keep`:** only this job goes, as CREMP's old runner did. Its children stay, and still name it as their parent. A waiting child stays waiting.
+
+## 5. The user's own sbatch script (0.10.0)
+
+A SLURM job may carry `execution.script_template`: the user's own sbatch script, at most 64 KiB, starting with `#!`. Nucleo fills these tokens:
+
+| Token | Value |
+|---|---|
+| `{{JOB_NAME}}` | `<app>_P<n>_J<n>` |
+| `{{PARTITION_LINE}}`, `{{ACCOUNT_LINE}}`, `{{QOS_LINE}}`, `{{NODELIST_LINE}}`, `{{WALLTIME_LINE}}` | `#SBATCH --…=…`, or an empty line when not set |
+| `{{CPUS}}`, `{{MEM_MB}}`, `{{WALLTIME}}` | the values |
+| `{{GRES_LINE}}` | `#SBATCH --gres=gpu:[type:]N`, or empty |
+| `{{CHDIR_LINE}}`, `{{OUTPUT_LINE}}`, `{{ERROR_LINE}}` | the job folder, `slurm.out`, `slurm.err` |
+| `{{MODULES}}`, `{{ENV_VARS}}` | empty: the registration's modules, scripts and variables are already in the run line and the job's environment |
+| `{{COMMAND}}` | `exec` Nucleo's run line (`nucleo-run`) |
+
+**Required:** `{{COMMAND}}`, `{{OUTPUT_LINE}}` and `{{ERROR_LINE}}`, without which Nucleo cannot follow the job. Any other `{{TOKEN}}` is refused, so an app fills its own parts (such as CREMP's `{{TASK_EXTRA}}`) before sending.
+
+**Preview:** `POST /apps/{app}/slurm/preview` `{"task", "execution": {..., "script_template"}}` gives `{"script", "job_dir"}`: the script an example job `J1` would get. Without a template it shows Nucleo's own script.

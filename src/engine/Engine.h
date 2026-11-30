@@ -77,8 +77,10 @@ public:
     // action: submit, hold, cancel, pause, resume, rerun, copy
     Result jobAction(const QString &app, const QString &user, const QString &folder, const QString &job,
                      const QString &action, const SubmittedBy &by, Job *out);
-    // withChildren: also every job below it (children first); none of them may be active.
-    Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job, bool withChildren = false);
+    // children: Refuse (has_children while it has any), Delete (every job below it too, none active), or Keep
+    // (only this job; its children stay and still name it, and a waiting child stays waiting: CREMP's old runner).
+    enum class Children { Refuse, Delete, Keep };
+    Result deleteJob(const QString &app, const QString &user, const QString &folder, const QString &job, Children children = Children::Refuse);
 
     using QuickDone = std::function<void(const Result &, const QJsonObject &)>;
     // folder/job (optional): the quick request runs in that project or job folder (cwd and --dir) and may write app files there.

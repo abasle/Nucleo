@@ -627,7 +627,7 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
     return {};
 }
 
-Result Engine::deleteJob(const QString &app, const QString &user, const QString &folder, const QString &name, bool withChildren)
+Result Engine::deleteJob(const QString &app, const QString &user, const QString &folder, const QString &name, Children children)
 {
     Job job;
     if (Result r = findJob(app, user, folder, name, &job); !r.ok()) return r;
@@ -637,6 +637,7 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
     // The jobs to delete: this one, and with withChildren every job below it, deepest first.
     QList<Job> order{job};
     QStringList seen{name};
+    const bool withChildren = children == Children::Delete;
     for (int i = 0; withChildren && i < order.size(); ++i)
         for (const QString &c : childrenOf(order[i])) {
             if (seen.contains(c)) continue;
@@ -651,10 +652,10 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
     for (const Job &j : std::as_const(order))
         if (m_tableWorkers.contains(key(j)))
             return Result::fail(409, "invalid_transition", QStringLiteral("%1 is still writing its app-table rows; try again in a moment").arg(j.name));
-    if (!withChildren) {
+    if (children == Children::Refuse) {
         const QStringList children = childrenOf(job);
         if (!children.isEmpty())
-            return Result::fail(409, "has_children", QStringLiteral("%1 is a parent of %2 (delete with ?children=delete to remove them too)")
+            return Result::fail(409, "has_children", QStringLiteral("%1 is a parent of %2 (?children=delete removes them too; ?children=keep deletes only this job)")
                                                          .arg(name, children.join(", ")),
                                 {{"children", QJsonArray::fromStringList(children)}});
     }

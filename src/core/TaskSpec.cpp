@@ -157,6 +157,32 @@ QStringList TaskSpec::jobPickerValues(const QJsonObject &values) const
     return out;
 }
 
+const QStringList &slurmTemplateTokens()
+{
+    static const QStringList t{QStringLiteral("JOB_NAME"), QStringLiteral("PARTITION_LINE"), QStringLiteral("ACCOUNT_LINE"),
+                               QStringLiteral("QOS_LINE"), QStringLiteral("NODELIST_LINE"), QStringLiteral("CPUS"), QStringLiteral("MEM_MB"),
+                               QStringLiteral("GRES_LINE"), QStringLiteral("WALLTIME"), QStringLiteral("WALLTIME_LINE"), QStringLiteral("CHDIR_LINE"),
+                               QStringLiteral("OUTPUT_LINE"), QStringLiteral("ERROR_LINE"), QStringLiteral("MODULES"), QStringLiteral("ENV_VARS"),
+                               QStringLiteral("COMMAND")};
+    return t;
+}
+
+bool checkSlurmTemplate(const QString &t, QString *error)
+{
+    auto fail = [&](const QString &m) { if (error) *error = QStringLiteral("script_template: ") + m; return false; };
+    if (t.size() > 64 * 1024) return fail(QStringLiteral("larger than 64 KiB"));
+    if (!t.startsWith(QLatin1String("#!"))) return fail(QStringLiteral("must start with #! (e.g. #!/bin/bash)"));
+    // Nucleo's run line and its output files: without them the job is not followed.
+    for (const char *needed : {"COMMAND", "OUTPUT_LINE", "ERROR_LINE"})
+        if (!t.contains(QStringLiteral("{{%1}}").arg(QLatin1String(needed)))) return fail(QStringLiteral("{{%1}} is required").arg(QLatin1String(needed)));
+    static const QRegularExpression token(QStringLiteral("\\{\\{([A-Za-z0-9_]+)\\}\\}"));
+    for (auto it = token.globalMatch(t); it.hasNext();) {
+        const QString name = it.next().captured(1);
+        if (!slurmTemplateTokens().contains(name)) return fail(QStringLiteral("unknown token {{%1}} (fill app-specific parts such as {{TASK_EXTRA}} before sending)").arg(name));
+    }
+    return true;
+}
+
 bool TaskSpec::resolveExecution(const QJsonObject &req, Execution *out, QString *error) const
 {
     const QString mode = req.value("mode").toString(defaultMode);
@@ -178,6 +204,8 @@ bool TaskSpec::resolveExecution(const QJsonObject &req, Execution *out, QString 
         e.account = pick("account").toString();
         e.qos = pick("qos").toString();
         e.nodelist = pick("nodelist").toString();
+        e.scriptTemplate = req.value("script_template").toString(); // the user's own; never a task default
+        if (!e.scriptTemplate.isEmpty() && !checkSlurmTemplate(e.scriptTemplate, error)) return false;
         static const QRegularExpression nodes(QStringLiteral("^[A-Za-z0-9,\\[\\]_.-]*$"));
         if (!nodes.match(e.nodelist).hasMatch()) {
             if (error) *error = QStringLiteral("nodelist: node names only (letters, digits, , [ ] - _ .)");

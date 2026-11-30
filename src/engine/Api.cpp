@@ -1,6 +1,7 @@
 #include "Api.h"
 #include "ServiceLog.h"
 
+#include "nucleo/core/Commands.h"
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Paths.h"
 #include "nucleo/core/Time.h"
@@ -89,7 +90,11 @@ void Api::loadClients()
         const QJsonObject c = v.toObject();
         ServiceClient s;
         s.name = c.value("name").toString();
-        s.user = c.value("user").toString();
+        bool usersOk = c.value("users").isArray() && !c.value("users").toArray().isEmpty();
+        for (const auto &u : c.value("users").toArray()) {
+            if (!isSafePathPart(u.toString())) usersOk = false;
+            s.users << u.toString();
+        }
         if (c.contains("project")) s.project = c.value("project").toString();
         const QJsonObject apps = c.value("apps").toObject();
         for (auto it = apps.begin(); it != apps.end(); ++it) {
@@ -107,7 +112,7 @@ void Api::loadClients()
         QString problem;
         if (s.name.isEmpty()) problem = QStringLiteral("no name");
         else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
-        else if (!isSafePathPart(s.user)) problem = QStringLiteral("no \"user\" (the Unix account its jobs run as)");
+        else if (!usersOk) problem = QStringLiteral("no \"users\" (the Unix accounts its jobs may run as)");
         else if (s.apps.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit)");
         else if (!networksOk) problem = QStringLiteral("an invalid network in \"networks\"");
         else if (s.project.isEmpty()) problem = QStringLiteral("an empty \"project\"");
@@ -116,7 +121,7 @@ void Api::loadClients()
             continue;
         }
         m_clients.insert(token, s);
-        qInfo().noquote() << "service client" << s.name << "acts as" << s.user << "for" << QStringList(s.apps.keys()).join(QLatin1Char(','));
+        qInfo().noquote() << "service client" << s.name << "acts for" << s.users.join(QLatin1Char(',')) << "in" << QStringList(s.apps.keys()).join(QLatin1Char(','));
     }
 }
 
@@ -252,13 +257,18 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
             if (error) *error = QStringLiteral("X-Nucleo-User is not used with a service token: the account is set for the client in clients.json");
             return false;
         }
+        // The job runs as the Unix account whose name is the client's user (the user's decision of 30/11/2026),
+        // and only for the accounts listed for the client.
         caller->onBehalfOf = QString::fromUtf8(req.value("x-nucleo-on-behalf-of")).trimmed();
-        static const QRegularExpression ok(QStringLiteral("^[^\\x00-\\x1f]{1,128}$"));
-        if (!ok.match(caller->onBehalfOf).hasMatch()) {
-            if (error) *error = QStringLiteral("X-Nucleo-On-Behalf-Of (the client's own user, 1 to 128 characters) is missing or invalid");
+        if (caller->onBehalfOf.isEmpty()) {
+            if (error) *error = QStringLiteral("X-Nucleo-On-Behalf-Of (the user, whose Unix account runs the job) is missing");
             return false;
         }
-        caller->user = s.user;
+        if (!s.users.contains(caller->onBehalfOf)) {
+            if (error) *error = QStringLiteral("service client %1 may not act for %2 (its \"users\")").arg(s.name, caller->onBehalfOf);
+            return false;
+        }
+        caller->user = caller->onBehalfOf;
         caller->service = &s;
         caller->via = QStringLiteral("token:") + s.name;
         if (caller->client.isEmpty()) caller->client = QStringLiteral("web");
@@ -596,6 +606,25 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         submit(app, user, caller, body, query, POST, reply);
         return;
     }
+    // The sbatch script an example job of this task would get (the user's template filled in, or Nucleo's own).
+    if (section == QLatin1String("slurm") && r.size() == 4 && r[3] == QLatin1String("preview") && POST) {
+        const auto t = reg.tasks.constFind(body.value("task").toString());
+        if (t == reg.tasks.cend()) { fail(404, "not_found", QStringLiteral("no task %1").arg(body.value("task").toString())); return; }
+        QJsonObject ex = body.value("execution").toObject();
+        if (!ex.contains("mode")) ex.insert("mode", QStringLiteral("slurm"));
+        if (ex.value("mode").toString() != QLatin1String("slurm")) { fail(400, "bad_request", QStringLiteral("the preview is for mode slurm")); return; }
+        Job j;
+        j.app = app;
+        j.user = user;
+        j.project = QStringLiteral("P1_example_%1").arg(QDate::currentDate().toString(QStringLiteral("ddMMyy")));
+        j.name = QStringLiteral("J1");
+        j.task = t->task;
+        QString e2;
+        if (!t->resolveExecution(ex, &j.execution, &e2)) { fail(400, "invalid_params", e2); return; }
+        const QString dir = StorageLayout(m_engine->config().storageRoot).jobDir(user, j.project, j.name);
+        reply(200, {{"script", slurmScript(j, reg, dir, m_engine->config().nucleoRun)}, {"job_dir", dir}});
+        return;
+    }
     if (section == QLatin1String("tasks") && GET) {
         if (r.size() == 3) {
             QJsonArray tasks;
@@ -731,9 +760,16 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         if (DEL) {
-            // ?children=delete: the jobs below it go too.
-            const bool withChildren = query.queryItemValue("children", QUrl::FullyDecoded) == QLatin1String("delete");
-            if (Result res = m_engine->deleteJob(app, user, folder, jobName, withChildren); !res.ok()) { replyResult(res); return; }
+            // ?children=delete: the jobs below it go too; ?children=keep: only this job, its children stay.
+            const QString children = query.queryItemValue("children", QUrl::FullyDecoded);
+            if (!children.isEmpty() && children != QLatin1String("delete") && children != QLatin1String("keep")) {
+                fail(400, "bad_request", QStringLiteral("children must be delete or keep"));
+                return;
+            }
+            const Engine::Children mode = children == QLatin1String("delete") ? Engine::Children::Delete
+                                        : children == QLatin1String("keep")   ? Engine::Children::Keep
+                                                                              : Engine::Children::Refuse;
+            if (Result res = m_engine->deleteJob(app, user, folder, jobName, mode); !res.ok()) { replyResult(res); return; }
             reply(200, {{"deleted", jobName}});
             return;
         }

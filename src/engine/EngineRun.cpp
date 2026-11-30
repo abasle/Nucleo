@@ -98,7 +98,8 @@ void Engine::tick()
             bool ready = true;
             for (const QString &p : std::as_const(job.parents)) {
                 Job pj;
-                if (!getJob(job.app, job.user, job.project, p, &pj).ok()) { cause = QStringLiteral("parent_missing:") + p; break; }
+                // A parent deleted with ?children=keep: the child stays waiting (CREMP's old runner did the same).
+                if (!getJob(job.app, job.user, job.project, p, &pj).ok()) { ready = false; continue; }
                 if (pj.state == JobState::Failed) { cause = QStringLiteral("parent_failed:") + p; break; }
                 if (pj.state == JobState::Cancelled) { cause = QStringLiteral("parent_cancelled:") + p; break; }
                 if (pj.state != JobState::Succeeded) ready = false;
