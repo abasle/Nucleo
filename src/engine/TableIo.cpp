@@ -409,7 +409,7 @@ bool TableSession::where(const AppTable &t, const QJsonObject &w, QString *sql, 
         if (spec.isObject() && !isRef(spec) && !isNow(spec)) {
             const QJsonObject o = spec.toObject();
             if (o.size() != 1) {
-                if (error) *error = QStringLiteral("%1.%2: one operator per column (ne, lt, le, gt, ge, in, not_in, is_null)").arg(t.name, col);
+                if (error) *error = QStringLiteral("%1.%2: one operator per column (ne, lt, le, gt, ge, in, not_in, is_null, after)").arg(t.name, col);
                 return false;
             }
             const QString op = o.begin().key();
@@ -428,6 +428,14 @@ bool TableSession::where(const AppTable &t, const QJsonObject &w, QString *sql, 
                 conds << QStringLiteral("%1 %2 %3").arg(text ? QStringLiteral("CAST(%1 AS BINARY)").arg(q(col)) : q(col), cmp.value(op),
                                                         text ? QStringLiteral("CAST(? AS BINARY)") : QStringLiteral("?"));
                 *binds << v;
+            } else if (op == QLatin1String("after")) {
+                // Set and later than another column (or that one not set): e.g. a rescan asked after the last scan started.
+                const QString other = arg.toString();
+                if (typeOf(t, other).isEmpty()) {
+                    if (error) *error = QStringLiteral("%1.%2: after: %3 is not declared").arg(t.name, col, other);
+                    return false;
+                }
+                conds << QStringLiteral("(%1 IS NOT NULL AND (%2 IS NULL OR %1 > %2))").arg(q(col), q(other));
             } else if (op == QLatin1String("is_null")) {
                 conds << q(col) + (arg.toBool() ? QStringLiteral(" IS NULL") : QStringLiteral(" IS NOT NULL"));
             } else if (op == QLatin1String("in") || op == QLatin1String("not_in")) {
@@ -697,6 +705,43 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
     }
     if (!ok) QFile::remove(part);
     if (ok && rows) *rows = n;
+    return ok;
+}
+
+bool TableSession::selectWatched(const AppTable &t, const QString &pathColumn, const QJsonObject &w, const QJsonArray &due,
+                                 QList<WatchRow> *out, QString *error)
+{
+    QStringList alternatives;
+    QVariantList binds;
+    bool ok = true;
+    for (const auto &d : due) {
+        QString c;
+        QVariantList b;
+        if (!(ok = where(t, d.toObject(), &c, &b, error))) break;
+        alternatives << QLatin1Char('(') + (c.isEmpty() ? QStringLiteral("1 = 1") : c) + QLatin1Char(')');
+        binds << b;
+    }
+    QString cond;
+    if (ok && !w.isEmpty()) {
+        QVariantList b;
+        ok = where(t, w, &cond, &b, error);
+        binds << b;
+    }
+    if (!ok) { dropTemporary(); return false; }
+    const QString sql = QStringLiteral("SELECT %1, %2, (%3) FROM %4%5 ORDER BY %1")
+                            .arg(q(t.idColumn), q(pathColumn), alternatives.join(QStringLiteral(" OR ")), q(t.table),
+                                 cond.isEmpty() ? QString() : QStringLiteral(" WHERE ") + cond);
+    QSqlQuery query(QSqlDatabase::database(m_connection, false));
+    query.setForwardOnly(true);
+    ok = query.prepare(sql);
+    for (int i = 0; ok && i < binds.size(); ++i) query.bindValue(i, binds.at(i));
+    if (ok) ok = query.exec();
+    if (!ok) {
+        noteError(query.lastError());
+        if (error) *error = QStringLiteral("read %1: %2").arg(t.name, query.lastError().text());
+    }
+    while (ok && query.next()) out->append({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toLongLong() != 0});
+    dropTemporary();
     return ok;
 }
 

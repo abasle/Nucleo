@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "task": "scan_one",
+  "title": "Scan one folder",
+  "description": "Test task for folder_watch: scans the folder whose id it is given.",
+  "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}},
+  "params": [
+    {"id": "folder_id", "type": "integer", "label": "Folder", "required": true},
+    {"id": "mode", "type": "text", "label": "Mode", "default": "normal"}
+  ],
+  "table_inputs": [
+    {"table": "folders", "columns": ["id", "path", "scan_started_at"], "where": {"id": "${param:folder_id}"}}
+  ]
+}

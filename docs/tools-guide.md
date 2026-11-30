@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.6.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.7.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 

@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.7.0 (30/11/2026)
+
+Added (the user's decision through master: scans are started by Nucleo, never by MFF; `docs/app-tables.md` §8):
+- Folder watch. A registration's `folder_watch` names the folder table, the scan task and its folder-id parameter, the path column, which folders count (`where`) and when one is due (`due`, any of). Nucleo's `[folder_watch.<app>]` switches it on: the Unix user the scans run as, the project, `interval_s`, `retry_after_s`, and `nightly` (off, or HH:MM).
+- Every interval the service reads the folder table and submits a scan job for each due folder, one running scan at a time per file server (the host of an NFS or CIFS mount, from the mount table) across all watchers. A failed scan waits `retry_after_s`. The state is in `<root>/.nucleo/watch/<app>.json`; `GET /admin/status` shows it under `folder_watch`.
+- The `where` condition `{"after": "<column>"}`: set, and later than that column (or that column not set).
+- `tst_tables`: two folders on one file server scanned one after the other, a rescan request, and a rescan of every folder (13 checks).
+
 ## 0.6.0 (30/11/2026)
 
 Added (master's request, for guida-mx's mff-mx raw-data tables and CREMP's mff_module_cryoem tables; `docs/app-tables.md`):

@@ -17,7 +17,9 @@ QString iso(const QDateTime &t) { return t.toUTC().toString(QStringLiteral("yyyy
 
 class ScanTask : public Task {
 public:
-    QString name() const override { return QStringLiteral("scan"); }
+    explicit ScanTask(QString name = QStringLiteral("scan")) : m_name(std::move(name)) {}
+    QString name() const override { return m_name; }
+    QString m_name;
     int run(TaskContext &ctx) override
     {
         const QString mode = ctx.paramString("mode");
@@ -78,5 +80,6 @@ int main(int argc, char **argv)
     ToolsProgram program(QStringLiteral("tabletest"), QStringLiteral("1.0"));
     program.addTask([] { return std::make_unique<ScanTask>(); });
     program.addTask([] { return std::make_unique<MissingTask>(); });
+    program.addTask([] { return std::make_unique<ScanTask>(QStringLiteral("scan_one")); });
     return program.exec(argc, argv);
 }

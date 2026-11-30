@@ -22,6 +22,8 @@
 
 namespace nucleo {
 
+class FolderWatch;
+
 // Outcome of an engine operation; `code` is empty on success (design §11.2 error codes).
 struct Result {
     int http = 200;
@@ -96,6 +98,8 @@ public:
 
     // Jobs of an app that are running now (the AI relay follows its jobs' call files, docs/ai-link.md §5).
     QList<Job> runningJobs(const QString &app) const;
+    // The folder watcher of an app ([folder_watch.<app>]), nullptr when it has none.
+    FolderWatch *folderWatch(const QString &app) const;
     // Extra fields for a job's resources.json and resource records (the AI usage: model, tokens, guard).
     void setResourcesExtra(std::function<QJsonObject(const Job &)> f) { m_resourcesExtra = std::move(f); }
 
@@ -176,6 +180,7 @@ private:
     QTimer m_heartbeat;
     QPointer<QProcess> m_slurmPoll;
     QTimer m_tablesTimer;
+    QHash<QString, FolderWatch *> m_watches;
     QHash<QString, QThread *> m_tableWorkers;  // by job key
     QHash<QString, qint64> m_tablesSeenSize;   // tables.jsonl size at the last apply while running
     QHash<QString, qint64> m_tablesRetryAt;    // target not reachable: next try (epoch s)

@@ -51,6 +51,10 @@ public:
     // Rows of a table_inputs entry; writes outPath through a temporary file (never a short file).
     bool readInput(const AppTable &t, const QStringList &columns, const QJsonObject &where, const QString &outPath, qint64 maxBytes,
                    qint64 *rows, QString *error);
+    // The folder_watch read: every row matching `where`, with whether any `due` condition holds.
+    struct WatchRow { qint64 id = 0; QString path; bool due = false; };
+    bool selectWatched(const AppTable &t, const QString &pathColumn, const QJsonObject &where, const QJsonArray &due,
+                       QList<WatchRow> *out, QString *error);
     qint64 upserted() const { return m_upserted; }
     qint64 updated() const { return m_updated; }
 
