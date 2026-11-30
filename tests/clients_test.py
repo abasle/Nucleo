@@ -8,7 +8,7 @@ app, a clients.json) and checks: refused credentials, the fixed account, X-Nucle
 service client may and may not do, submit with a key (the running job again, not a second one), the job's
 state and progress, cancel, a network-limited client, a token that is never an admin, and the request log.
 """
-import glob, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import glob, json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 BUILD = os.path.abspath(sys.argv[1])
 USER = os.environ["USER"]
@@ -138,6 +138,11 @@ try:
 
     st, k = call("GET", "/apps/demo/submit?key=demo:folder:1")
     check("GET submit?key= finds it", st == 200 and len(k["jobs"]) == 1 and k["jobs"][0]["job"] == job.get("job"), k)
+    st, k = call("GET", "/apps/demo/submit?key=" + urllib.parse.quote("demo:folder:1", safe=""))
+    check("GET submit?key= with the key URL-encoded (%3A) finds it too", st == 200 and len(k["jobs"]) == 1, k)
+    st, o = call("POST", "/apps/demo/submit", {"task": "count", "params": {"n": 1, "delay_ms": 0}, "key": "a/b+c d:e"})
+    st, k = call("GET", "/apps/demo/submit?key=" + urllib.parse.quote("a/b+c d:e", safe=""))
+    check("a key with / + space : round-trips through ?key=", st == 200 and len(k["jobs"]) == 1 and k["jobs"][0]["submitted_by"]["key"] == "a/b+c d:e", k)
 
     st, o = call("POST", "/apps/demo/submit", {"task": "summary", "params": {}})
     check("a task the client may not submit: 403", st == 403, o)

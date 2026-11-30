@@ -131,7 +131,7 @@ void Api::submit(const QString &app, const QString &user, const Caller &caller, 
         return o;
     };
     // The project: the one named, or the service client's own (found by name, made when missing).
-    QString folder = body.contains("project") ? body.value("project").toString() : query.queryItemValue("project");
+    QString folder = body.contains("project") ? body.value("project").toString() : query.queryItemValue("project", QUrl::FullyDecoded);
     if (folder.isEmpty()) {
         if (!caller.service) { fail(400, "bad_request", QStringLiteral("\"project\" (a project folder) is required")); return; }
         QList<Project> list;
@@ -144,7 +144,7 @@ void Api::submit(const QString &app, const QString &user, const Caller &caller, 
             folder = p.folder;
         }
     }
-    const QString key = POST ? body.value("key").toString() : query.queryItemValue("key");
+    const QString key = POST ? body.value("key").toString() : query.queryItemValue("key", QUrl::FullyDecoded);
     if (key.size() > 200) { fail(400, "bad_request", QStringLiteral("\"key\" is longer than 200 characters")); return; }
     QList<Job> jobs;
     if (!folder.isEmpty())
@@ -482,25 +482,25 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         }
         if (r.size() == 3 && sub == QLatin1String("stream") && GET) {
             bool ok = true;
-            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after").toLongLong(&ok) : 0;
+            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after", QUrl::FullyDecoded).toLongLong(&ok) : 0;
             if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
-            inst->readStream(after, query.queryItemValue("wait").toInt(), query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500,
+            inst->readStream(after, query.queryItemValue("wait", QUrl::FullyDecoded).toInt(), query.hasQueryItem("limit") ? query.queryItemValue("limit", QUrl::FullyDecoded).toInt() : 500,
                              [reply](const QJsonObject &o) mutable { reply(200, o); });
             return;
         }
         // Stored log and run sessions (docs/instruments.md §5.1)
         if (r.size() == 3 && sub == QLatin1String("sessions") && GET) {
-            reply(200, inst->logSessions(query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 100, query.queryItemValue("before")));
+            reply(200, inst->logSessions(query.hasQueryItem("limit") ? query.queryItemValue("limit", QUrl::FullyDecoded).toInt() : 100, query.queryItemValue("before", QUrl::FullyDecoded)));
             return;
         }
         if (r.size() == 4 && sub == QLatin1String("sessions") && GET) { answer(inst->logSession(r[3])); return; }
         if (r.size() == 5 && sub == QLatin1String("sessions") && r[4] == QLatin1String("file") && GET) { answer(inst->logSessionFile(r[3])); return; }
         if (r.size() == 3 && sub == QLatin1String("log") && GET) {
             bool ok = true;
-            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after").toLongLong(&ok) : 0;
+            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after", QUrl::FullyDecoded).toLongLong(&ok) : 0;
             if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
-            reply(200, inst->logEntries(query.queryItemValue("session"), query.queryItemValue("kind"), after,
-                                        query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500));
+            reply(200, inst->logEntries(query.queryItemValue("session", QUrl::FullyDecoded), query.queryItemValue("kind", QUrl::FullyDecoded), after,
+                                        query.hasQueryItem("limit") ? query.queryItemValue("limit", QUrl::FullyDecoded).toInt() : 500));
             return;
         }
         if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->simulator(body, caller.user)); return; }
@@ -588,7 +588,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (regIt == m_engine->apps().constEnd()) { fail(404, "not_found", QStringLiteral("no app %1").arg(app)); return; }
     const Registration &reg = regIt.value();
     // Admins may act on another user's projects with ?user=.
-    const QString user = admin && query.hasQueryItem("user") ? query.queryItemValue("user") : caller.user;
+    const QString user = admin && query.hasQueryItem("user") ? query.queryItemValue("user", QUrl::FullyDecoded) : caller.user;
     log->insert("for_user", user);
     const QString section = r.value(2);
 
@@ -612,7 +612,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         // ?project=<folder>[&job=J<n>]: the request runs in that folder and may write app files there.
         m_engine->quick(app, user, r[3], body, [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
             if (res.ok()) reply(200, out); else replyResult(res);
-        }, query.queryItemValue("project"), query.queryItemValue("job"));
+        }, query.queryItemValue("project", QUrl::FullyDecoded), query.queryItemValue("job", QUrl::FullyDecoded));
         return;
     }
     if (section == QLatin1String("files") && r.size() >= 5 && GET) {
@@ -691,8 +691,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (GET) {
             QList<Job> jobs;
             if (Result res = m_engine->listJobs(app, user, folder, &jobs); !res.ok()) { replyResult(res); return; }
-            const QString since = query.queryItemValue("since");
-            const QString state = query.queryItemValue("state");
+            const QString since = query.queryItemValue("since", QUrl::FullyDecoded);
+            const QString state = query.queryItemValue("state", QUrl::FullyDecoded);
             QJsonArray js;
             for (const Job &j : jobs)
                 if ((since.isEmpty() || j.updated > since) && (state.isEmpty() || toString(j.state) == state))
@@ -732,7 +732,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         }
         if (DEL) {
             // ?children=delete: the jobs below it go too.
-            const bool withChildren = query.queryItemValue("children") == QLatin1String("delete");
+            const bool withChildren = query.queryItemValue("children", QUrl::FullyDecoded) == QLatin1String("delete");
             if (Result res = m_engine->deleteJob(app, user, folder, jobName, withChildren); !res.ok()) { replyResult(res); return; }
             reply(200, {{"deleted", jobName}});
             return;
@@ -766,7 +766,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                 {"slurm.err", jobfile::kSlurmErr}};
             if (!logs.contains(r[7])) { fail(404, "not_found", QStringLiteral("no log %1").arg(r[7])); return; }
             QFile f(dir + QLatin1Char('/') + logs.value(r[7]));
-            const qint64 from = query.queryItemValue("from").toLongLong();
+            const qint64 from = query.queryItemValue("from", QUrl::FullyDecoded).toLongLong();
             QByteArray data;
             qint64 next = 0;
             if (f.open(QIODevice::ReadOnly)) {

@@ -2,6 +2,11 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.9.1 (30/11/2026)
+
+Fixed (found by mff-core):
+- Query values kept the escapes of reserved characters (Qt's default `PrettyDecoded`), so `GET /apps/{app}/submit?key=mx%3Afolder%3A12` found nothing. Every query value is now fully decoded. `clients_test.py` checks a key holding `/ + : ` and a space.
+
 ## 0.9.0 (30/11/2026)
 
 The user's decision (30/11/2026, through master): MFF submits the scan jobs through Nucleo's web API when a folder is added or Rescan is pressed; Nucleo does not watch the folder tables.
