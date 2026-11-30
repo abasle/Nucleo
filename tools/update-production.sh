@@ -146,12 +146,14 @@ token = open("/etc/nucleo/mff.token").read().strip()
 users = [u.strip() for u in os.environ["MFF_USERS"].split(",") if u.strip()]
 client = {"name": "mff", "token": token, "users": users,
           "apps": {"guidamx": ["rawscan"], "cremp": ["rawdata_scan"]},
+          "quick": {"crystaleye": ["formats.list", "screens.list", "barcode.check"]},
           "networks": ["127.0.0.1/32"], "project": "MFF scans"}
 fd = os.open("/etc/nucleo/clients.json.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     json.dump({"clients": [client]}, f, indent=1)
 os.replace("/etc/nucleo/clients.json.new", "/etc/nucleo/clients.json")
-print("   /etc/nucleo/clients.json: client mff for users", users, "apps guidamx:rawscan, cremp:rawdata_scan, from 127.0.0.1")
+print("   /etc/nucleo/clients.json: client mff for users", users, "apps guidamx:rawscan, cremp:rawdata_scan,",
+      "quick crystaleye:formats.list,screens.list,barcode.check, from 127.0.0.1")
 EOF
 chown nucleo:nucleo /etc/nucleo/clients.json; chmod 0600 /etc/nucleo/clients.json
 
