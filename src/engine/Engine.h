@@ -150,7 +150,7 @@ private:
     // Runs work in its own thread (one per job at a time); done runs in the engine's thread.
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
     TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
-    void flushTablesAfterEnd(const Job &job);
+    void cancelThroughFinishing(Active *a);
     void runFollowUps(const Job &job);
     void forget(Active *a);
     void failStart(Active *a, const QString &cause, const QString &message);

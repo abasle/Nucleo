@@ -263,6 +263,33 @@ private slots:
         QVERIFY(QDir(m_engine->jobPath(job(j.name))).entryList({"table_request_*", "table_reply_*"}).isEmpty());
     }
 
+    // A cancelled job passes through finishing while its committed rows are applied (app-tables.md §6).
+    void cancelledJobHasItsRowsBeforeItSaysCancelled()
+    {
+        const Job j = run("scan", {{"mode", "wait_cancel"}}, "running");
+        const QString dir = m_engine->jobPath(job(j.name));
+        QTRY_VERIFY_WITH_TIMEOUT(QFile(dir + "/tables.jsonl").open(QIODevice::ReadOnly)
+                                     && QFile(dir + "/tables.jsonl").size() > 0, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT([&] { QFile f(dir + "/tables.jsonl"); f.open(QIODevice::ReadOnly); return f.readAll().contains("{\"op\":\"commit\"}"); }(), 20000);
+        const QString runId = job(j.name).runId;
+        QString atCancel = "not seen";
+        auto c = connect(m_engine.get(), &Engine::jobChanged, this, [&](const nucleo::Job &x) {
+            if (x.name == j.name && x.state == JobState::Cancelled)
+                atCancel = sql("SELECT COUNT(*) FROM t_files WHERE name = 'cancel-marker-" + runId + "'");
+        });
+        Job out;
+        QVERIFY(m_engine->jobAction("tabletest", m_user, m_project, j.name, "cancel", SubmittedBy{m_user, "cli", "test"}, &out).ok());
+        waitState(j.name, "cancelled");
+        disconnect(c);
+        QCOMPARE(atCancel, QString("1"));
+        // Its events: running -> finishing (cancel) -> cancelled (cancel).
+        QFile ev(dir + "/events.jsonl");
+        QVERIFY(ev.open(QIODevice::ReadOnly));
+        const QByteArray all = ev.readAll();
+        QVERIFY(all.contains("\"from\":\"running\",\"time\"") || all.contains("\"to\":\"finishing\""));
+        QVERIFY2(all.contains("\"cause\":\"cancel\",\"from\":\"finishing\""), all.constData());
+    }
+
     void uncommittedTailOfAFailedJobIsDropped()
     {
         const Job j = run("scan", {{"mode", "fail_tail"}}, "failed");

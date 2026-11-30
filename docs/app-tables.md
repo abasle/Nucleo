@@ -170,7 +170,7 @@ The task also upserts the files it saw with `gone_at: null`. A folder that could
 - **At the end:**
   - a job that **succeeded** applies everything left, including lines after the last commit point;
   - a job that **failed** or was **cancelled** (the task killed, the node lost) applies what it committed and drops the rest; `dropped_bytes` records it.
-  - The job reaches its final state only after this.
+  - The job reaches its final state only after this. A cancelled job stays `finishing` meanwhile (0.9.2).
 - **If a batch is refused** (an unknown column, a value of the wrong type, a reference with no row, an SQL error):
   - its transaction is rolled back, and nothing more is applied for the job;
   - a job that would have succeeded fails with cause `tables_not_recorded`;

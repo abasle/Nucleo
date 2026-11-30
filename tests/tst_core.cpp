@@ -23,9 +23,9 @@ private slots:
         QVERIFY(canMove(JobState::Draft, JobState::Waiting));
         QVERIFY(canMove(JobState::Running, JobState::Paused));
         QVERIFY(canMove(JobState::Failed, JobState::Draft));     // rerun
+        QVERIFY(canMove(JobState::Finishing, JobState::Cancelled)); // a cancel waits for its committed rows
         QVERIFY(!canMove(JobState::Draft, JobState::Running));
         QVERIFY(!canMove(JobState::Succeeded, JobState::Failed));
-        QVERIFY(!canMove(JobState::Finishing, JobState::Cancelled));
         QVERIFY(isTerminal(JobState::Cancelled));
         QVERIFY(!isActive(JobState::Draft));
     }

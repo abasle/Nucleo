@@ -66,6 +66,13 @@ public:
                 ctx.setResult(QStringLiteral("fresh"), QJsonObject{{"ok1", r1}, {"folders", folders}, {"ok2", r2}, {"files", files},
                                                                    {"ok3", r3}, {"error3", e3}, {"e1", e1}, {"e2", e2}});
             }
+            if (mode == QLatin1String("wait_cancel")) {
+                // A committed row, then wait to be cancelled: that row must be in the table before the job says cancelled.
+                ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", QStringLiteral("cancel-marker-%1").arg(ctx.runId())}});
+                ctx.tableCommit();
+                for (int i = 0; i < 300 && !TaskContext::isCancelRequested(); ++i) QThread::msleep(100);
+                return false;
+            }
             if (mode == QLatin1String("slow")) {
                 ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "slow-marker"}});
                 ctx.tableCommit();

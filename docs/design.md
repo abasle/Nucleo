@@ -140,8 +140,9 @@ Transitions (the only ones allowed; `JobState::canMove(from, to)` in `nucleo-cor
 | `queued` → `failed` | `validate_failed`, `submit_failed` (sbatch error), `slurm_<STATE>` before start |
 | `running` → `finishing` | `process_exited:<code>` / `slurm_<STATE>` |
 | `finishing` → `succeeded` | `outputs_recorded` |
-| `finishing` → `failed` | `exit_code:<n>`, `outputs_invalid`, `slurm_<STATE>` |
-| `waiting`/`queued`/`running` → `cancelled` | `cancel` by a user (local: SIGTERM, then SIGKILL after 10 s; SLURM: `scancel`) |
+| `finishing` → `failed` | `exit_code:<n>`, `outputs_invalid`, `slurm_<STATE>`, `tables_not_recorded` |
+| `draft`/`waiting`/`queued` (not started) → `cancelled` | `cancel` by a user |
+| `running`/`queued` (started) → `finishing` → `cancelled` | `cancel` by a user (local: SIGTERM, then SIGKILL after 10 s; SLURM: `scancel`). The job is `finishing` while the app-table rows it committed are applied (0.9.2); a paused job goes `running` first. |
 | `succeeded`/`failed`/`cancelled` → `draft` | `rerun` by a user (§5.1) |
 | `running`/`paused`/`queued` → `failed` | `service_restart_lost_process` (recovery, §4), `repair_lost_process` (§10.2) |
 | `queued` → `finishing` | `slurm_<STATE>`: a SLURM job that started and ended between two polls |

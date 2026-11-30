@@ -2,6 +2,11 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.9.2 (30/11/2026)
+
+Fixed (found by cremp):
+- A cancelled job said `cancelled` before the app-table rows it had committed were applied (about a second later), so a page reloading on the final state could read the old rows. A started job that is cancelled now goes `finishing` (cause `cancel`) while those rows are applied, then `cancelled`, as `app-tables.md` §6 says. A paused one goes `running` first. Transition table: `finishing` → `cancelled` is new. After a restart, a job found in `finishing` for a cancel ends `cancelled`. `tst_tables` checks that the committed row is in the table at the moment the job says `cancelled`.
+
 ## 0.9.1 (30/11/2026)
 
 Fixed (found by mff-core):

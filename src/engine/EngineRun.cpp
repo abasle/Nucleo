@@ -22,6 +22,14 @@ namespace nucleo {
 namespace {
 QString jf(const QString &dir, const char *name) { return dir + QLatin1Char('/') + QLatin1String(name); }
 qint64 nowS() { return QDateTime::currentSecsSinceEpoch(); }
+// The cause of a job's last state change (events.jsonl).
+QString lastEventCause(const QString &dir)
+{
+    QFile f(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const QList<QByteArray> lines = f.readAll().trimmed().split('\n');
+    return QJsonDocument::fromJson(lines.last()).object().value("cause").toString();
+}
 
 enum class SlurmGroup { Queued, Running, Ended, Unknown };
 SlurmGroup slurmGroup(const QString &s)
@@ -292,9 +300,7 @@ void Engine::onLocalEnded(Active *a, int processExit)
         m_recorder.recordResults(a->job, {}, resourcesFor(a));
         writeJsonAtomic(jf(dirOf(a->job), jobfile::kResources), resourcesFor(a), nullptr);
         a->job.exitCode = processExit;
-        const Job ended = a->job;
-        commit(a->job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("service"));
-        flushTablesAfterEnd(ended);
+        cancelThroughFinishing(a);
         return;
     }
     if (a->job.state == JobState::Paused) // ended while stopped (killed)
@@ -435,9 +441,7 @@ void Engine::onSlurmEnded(Active *a, const QString &state, const QJsonObject &sa
     if (a->cancelRequested && state == QLatin1String("CANCELLED")) {
         writeJsonAtomic(jf(dirOf(a->job), jobfile::kResources), resourcesFor(a), nullptr);
         m_recorder.recordResults(a->job, {}, resourcesFor(a));
-        const Job ended = a->job;
-        commit(a->job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("slurm"));
-        flushTablesAfterEnd(ended);
+        cancelThroughFinishing(a);
         return;
     }
     if (!commit(a->job, JobState::Finishing, QStringLiteral("slurm_%1").arg(state), QStringLiteral("slurm")))
@@ -576,7 +580,10 @@ void Engine::finishCommit(const QString &k, const QString &causeIn, const QStrin
         job.error = QStringLiteral("app-table rows not recorded: %1 (see tables_state.json)").arg(tableProblem);
         appendText(jf(dirOf(job), jobfile::kTaskLog), displayStampNow() + QStringLiteral(" [ERROR] ") + job.error + QLatin1Char('\n'), nullptr);
     }
-    if (cause.isEmpty()) {
+    if (cause == QLatin1String("cancel")) {
+        if (!tableProblem.isEmpty()) job.error = QStringLiteral("cancelled; app-table rows: ") + tableProblem;
+        commit(job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("service"));
+    } else if (cause.isEmpty()) {
         commit(job, JobState::Succeeded, QStringLiteral("outputs_recorded"), QStringLiteral("service"));
     } else {
         if (cause != QLatin1String("tables_not_recorded"))
@@ -717,19 +724,15 @@ void Engine::tableRequestsTick()
     }
 }
 
-// A cancelled job keeps what it committed: applied after its end, in the background.
-void Engine::flushTablesAfterEnd(const Job &job)
+// A cancelled job keeps what it committed: finishing (cause "cancel") while those rows are applied, then cancelled
+// (app-tables.md §6). A job with no app-table rows passes through finishing at once.
+void Engine::cancelThroughFinishing(Active *a)
 {
-    if (!writesTables(job.app) || !QFileInfo::exists(jf(dirOf(job), jobfile::kTables))) return;
-    const QString k = key(job);
-    m_tablesError.remove(k);
-    m_tablesSeenSize.remove(k);
-    m_tablesRetryAt.remove(k);
-    if (m_tableWorkers.contains(k)) { QTimer::singleShot(500, this, [this, job] { flushTablesAfterEnd(job); }); return; }
-    const TablesApply req = tablesRequest(job, false, true);
-    runTableWorker(k, [req] { return applyTables(req); }, [k](const TablesOutcome &o) {
-        if (!o.error.isEmpty()) qWarning().noquote() << k << "app tables after the end:" << o.error;
-    });
+    if (a->job.state == JobState::Paused && !commit(a->job, JobState::Running, QStringLiteral("cancel"), QStringLiteral("service")))
+        return;
+    if (!commit(a->job, JobState::Finishing, QStringLiteral("cancel"), QStringLiteral("service")))
+        return;
+    finishTables(key(a->job), QStringLiteral("cancel"), nowS());
 }
 
 // follow_up in the task JSON (design §7.2, §16 Q12): jobs the service creates when a job reaches a
@@ -793,7 +796,8 @@ void Engine::recover()
                     if (job.state == JobState::Finishing) {
                         a->finishingSince = QDateTime::currentSecsSinceEpoch();
                         qInfo().noquote() << key(job) << "recovered in finishing; finishing again";
-                        finish(a.get());
+                        if (lastEventCause(dirOf(job)) == QLatin1String("cancel")) finishTables(key(job), QStringLiteral("cancel"), nowS());
+                        else finish(a.get());
                     } else if (local && (job.state == JobState::Running || job.state == JobState::Paused)) {
                         if (job.local.host == QSysInfo::machineHostName() && processAlive(job.local.pid, job.local.pidStartTime)) {
                             a->reattached = true;

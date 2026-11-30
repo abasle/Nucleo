@@ -50,7 +50,7 @@ bool canMove(JobState from, JobState to)
                            || to == S::Finishing; // SLURM job that ended between two polls
     case S::Running:   return to == S::Paused || to == S::Finishing || to == S::Cancelled || to == S::Failed;
     case S::Paused:    return to == S::Running || to == S::Cancelled || to == S::Failed; // failed: process lost
-    case S::Finishing: return to == S::Succeeded || to == S::Failed;
+    case S::Finishing: return to == S::Succeeded || to == S::Failed || to == S::Cancelled; // cancelled: after its committed rows
     case S::Succeeded:
     case S::Failed:
     case S::Cancelled: return to == S::Draft; // rerun
