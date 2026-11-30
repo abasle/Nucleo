@@ -215,4 +215,13 @@ The storage root and `/opt/nucleo` can stay (no process uses them once the servi
 
 ## 9. Update
 
-After a release build and ctest (as namlb): `sudo bash tools/update-production.sh`. It installs the programs into `/opt/nucleo/<version>`, rewrites `nucleo.conf` from `tools/production-config.sh` (keeping a dated backup), registers the shipped instruments if they are missing (an existing registration or key is kept), restarts `nucleo` and shows its health and its instrument lines in the journal.
+After a release build for `/opt/nucleo/<version>` and ctest (as namlb), run `sudo bash tools/update-production.sh` (0.11.1). It:
+
+- installs the programs into `/opt/nucleo/<version>`, root-owned; the old version stays;
+- rewrites `nucleo.conf` from `tools/production-config.sh`, with the table targets `cryoem` and `mx`, `users=namlb`, and `clients_file`;
+- writes the MFF service client: a token made once into `/etc/nucleo/mff.token` (root, 0600) and `/etc/nucleo/clients.json` (nucleo, 0600);
+- points the sudoers rule (checked with `visudo -cf`) and the systemd unit at the new version;
+- registers the apps given in `CREMP_APP` / `GUIDAMX_APP` (`"<app>|<release build>|<installed registration>"`), only when every program, file and library they name is root-owned with root-owned folders above it;
+- restarts and checks: health and version, check-and-repair, the journal, a call with the MFF token, and one with namlb's MUNGE credential.
+
+Everything it changes is first copied to `/etc/nucleo/upgrade-<ddMMyyyy-HHMMSS>/`. `sudo bash tools/update-production.sh --rollback` puts back the latest backup (configuration, sudoers rule, unit, and the registrations it added) and restarts. `/opt/nucleo/<old version>` is still there.

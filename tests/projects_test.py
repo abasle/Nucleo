@@ -160,10 +160,15 @@ try:
     wait_op(o.get("operation", {}).get("id"))
     shutil.move(os.path.join(parents, "A", folder), os.path.join(parents, "C", folder))
     st, gone = call("GET", f"/projects/{folder}")
+    st0, lst = call("GET", "/projects")
+    missing = [x for x in lst.get("projects", []) if x["folder"] == folder]
+    check("a project whose folder was moved by hand is still listed, with folder_missing and its old dir",
+          len(missing) == 1 and missing[0].get("folder_missing") is True and missing[0].get("dir") == os.path.join(parents, "A", folder)
+          and missing[0].get("name") == "placed" and missing[0].get("info", {}).get("owner") == "me", lst)
     st2, p = call("PATCH", f"/projects/{folder}", {"dir": os.path.join(parents, "C", folder)})
     st3, p3 = call("GET", f"/projects/{folder}")
     check("re-point after a move by hand", st == 404 and st2 == 200 and p3.get("dir") == os.path.join(parents, "C", folder)
-          and counts(p3) == 2, (gone, p, p3))
+          and counts(p3) == 2 and "folder_missing" not in p3, (gone, p, p3))
     st, o = call("PATCH", f"/projects/{folder}", {"dir": os.path.join(parents, "B")})
     check("re-point to a folder without its project.json: 400", st == 400, o)
 

@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.11.0)
+# Nucleo web API (version 0.11.1)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 
@@ -8,7 +8,7 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 - Every request names the user (§16 Q1):
   - desktop clients send a MUNGE credential (`Authorization: Munge <cred>`), made by `munge` on the workstation; Nucleo checks it with `unmunge` and takes the uid from it. MUNGE is already running here for SLURM (`AuthType = auth/munge`, checked on nusbf.ncl.ac.uk), so a desktop cannot claim to be someone else;
   - a service client (MFF's backend) sends its token, `Authorization: Bearer <token>`, and `X-Nucleo-On-Behalf-Of: <its own user>` (§1.1);
-  - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user (a service client of `--clients FILE` too, whose `user` must be that user).
+  - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user (a service client of `--clients FILE` too: its `users` and `X-Nucleo-On-Behalf-Of` must be that user).
 - Each request also sends `X-Nucleo-Client: desktop|web|cli` and the client version, recorded in `requests.jsonl` and `job.json.submitted_by`.
 - A user sees and changes only their own projects; `namlb` (configured `admins=` list) can see all.
 
@@ -161,6 +161,7 @@ A local Nucleo accepts any folder the user can write. Without `project_parents`,
 - Its folder is `<location>/P<n>_<name>_<ddMMyy>`.
 - `<root>/<user>/P<n>_…` is a link to that folder. Records, job folders and the API go through the link, so a job runs the same way wherever its project is. A SLURM job needs the location to be visible on the nodes.
 - Every project answer has `dir` (where its folder is) and `location` (the folder it is in).
+- **A placed project whose folder was moved by hand** is still listed by `GET /apps/{app}/projects` (0.11.1), from a copy of its `project.json` that Nucleo keeps in `<root>/<user>/.nucleo/placed/`. It carries `"folder_missing": true`, and `dir` is where its folder was. Other calls on it answer 404 until it is re-pointed with `PATCH {"dir"}`. The copy is made when the project is created or changed, and after every move: a project placed with 0.11.0 and not changed since has none yet.
 
 | Method | Path | Does |
 |---|---|---|

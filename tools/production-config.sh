@@ -1,12 +1,20 @@
 # Production configuration of Nucleo on nusbf (docs/install.md §4), sourced by install-production.sh
-# and update-production.sh (as root). Needs PREFIX, ROOT and STAMP set by the caller.
-# The storage root is the only data location: logs and instrument data go to $ROOT/.nucleo/.
+# and update-production.sh (as root). Needs PREFIX, ROOT and STAMP set by the caller, and the settings below.
+# The storage root is the only location of Nucleo's own data: logs and instrument data go to $ROOT/.nucleo/.
+
+# Folders projects may be placed under besides the root ([storage] project_parents, api.md §6). Empty: projects
+# stay in the root. They must be visible on the SLURM nodes at the same path.
+PROJECT_PARENTS="${PROJECT_PARENTS:-}"
+# The Unix accounts MFF may act for, and whose jobs may write the facility tables (the user's decision of
+# 30/11/2026: for now only namlb).
+MFF_USERS="${MFF_USERS:-namlb}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
     cat > /etc/nucleo/nucleo.conf <<EOF
 [storage]
 root=$ROOT
+${PROJECT_PARENTS:+project_parents=$PROJECT_PARENTS}
 [http]
 listen=0.0.0.0
 port=8740
@@ -31,10 +39,20 @@ dir=/etc/nucleo/instruments
 [access]
 admins=namlb
 users_group=DomainUsers
+clients_file=/etc/nucleo/clients.json
 [paths]
 nucleo_run=$PREFIX/bin/nucleo-run
 nucleo_launch=$PREFIX/libexec/nucleo/nucleo-launch
 plugins=$PREFIX/lib/nucleo/plugins
+; Facility tables the apps' tasks read and write through the service (docs/app-tables.md §1).
+[table_target.cryoem]
+login_file=/etc/nucleo/db/cryoem.login
+apps=cremp
+users=$MFF_USERS
+[table_target.mx]
+login_file=/etc/nucleo/db/mx.login
+apps=guidamx
+users=$MFF_USERS
 EOF
     chown root:root /etc/nucleo/nucleo.conf; chmod 0644 /etc/nucleo/nucleo.conf
 }

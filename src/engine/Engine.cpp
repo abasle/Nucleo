@@ -178,13 +178,20 @@ QList<Project> Engine::allProjects(const QString &user) const
 {
     QList<Project> out;
     const QString dir = m_layout.userDir(user);
-    // Hidden folders (.nucleo) are not listed.
-    for (const QString &f : QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+    // Hidden folders (.nucleo) are not listed. A link that points nowhere (a placed project moved by hand) is
+    // listed from its copy in .nucleo/placed, marked folderMissing.
+    for (const QString &f : QDir(dir).entryList(QDir::Dirs | QDir::System | QDir::NoDotAndDotDot, QDir::Name)) {
         Project p;
         QJsonObject o;
-        if (readJsonObject(dir + QLatin1Char('/') + f + QStringLiteral("/project.json"), &o, nullptr)
-            && Project::fromJson(o, &p, nullptr) && p.folder == f && p.user == user)
+        const QFileInfo fi(dir + QLatin1Char('/') + f);
+        const bool dangling = fi.isSymLink() && !QFileInfo(fi.symLinkTarget()).isDir();
+        const QString file = dangling ? m_layout.userDataDir(user) + QStringLiteral("/placed/") + f + QStringLiteral(".json")
+                                      : fi.filePath() + QStringLiteral("/project.json");
+        if (!fi.isDir() && !dangling) continue;
+        if (readJsonObject(file, &o, nullptr) && Project::fromJson(o, &p, nullptr) && p.folder == f && p.user == user) {
+            p.folderMissing = dangling;
             out.append(p);
+        }
     }
     std::sort(out.begin(), out.end(), [](const Project &a, const Project &b) { return a.number < b.number; });
     return out;
@@ -402,9 +409,21 @@ Result Engine::startProjectOp(const QString &app, const QString &user, const QSt
         x.ended = isoNow();
         if (status == QProcess::NormalExit && code == 0) {
             x.state = QStringLiteral("succeeded");
+            if (x.op == QLatin1String("move")) {
+                // The copy that keeps a placed project listed when its folder is moved by hand.
+                const QString copy = m_layout.userDataDir(user) + QStringLiteral("/placed/") + folder + QStringLiteral(".json");
+                QJsonObject pj;
+                if (QFileInfo(link).isSymLink() && readJsonObject(link + QStringLiteral("/project.json"), &pj, nullptr)) {
+                    QDir().mkpath(QFileInfo(copy).path());
+                    writeJsonAtomic(copy, pj, nullptr);
+                } else {
+                    QFile::remove(copy);
+                }
+            }
             if (x.op == QLatin1String("delete") || x.op == QLatin1String("archive")) {
                 m_recorder.removeProject(user, app, folder);
                 m_locked.remove(link);
+                QFile::remove(m_layout.userDataDir(user) + QStringLiteral("/placed/") + folder + QStringLiteral(".json"));
             }
         } else {
             x.state = QStringLiteral("failed");

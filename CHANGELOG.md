@@ -2,6 +2,21 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.11.1 (30/11/2026)
+
+Fixed (found by cremp):
+- A project placed outside the root whose folder was moved by hand disappeared from the project list, so it could not be selected to re-point it. It is now listed with `"folder_missing": true` and its old `dir`, from a copy of its `project.json` in `<root>/<user>/.nucleo/placed/`.
+
+Production:
+- `tools/update-production.sh` upgrades production to the current release, in one script run as root with backups:
+  - the table targets `cryoem` and `mx` (`users=namlb`);
+  - the MFF service client (a token made once into `/etc/nucleo/mff.token`, and `/etc/nucleo/clients.json`);
+  - the sudoers rule and the systemd unit;
+  - the apps' registrations, each checked to be root-only;
+  - restart and checks.
+  
+  `--rollback` restores the previous version.
+
 ## 0.11.0 (30/11/2026)
 
 Added (asked by cremp; the user's decision of 30/11/2026; `api.md` §6):

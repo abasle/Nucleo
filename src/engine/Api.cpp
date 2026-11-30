@@ -51,6 +51,7 @@ QJsonObject projectJson(const Project &p, const Engine *engine)
     const QString dir = engine->projectFolderPath(p.user, p.folder);
     o.insert("dir", dir);
     o.insert("location", QFileInfo(dir).path());
+    if (p.folderMissing) o.insert("folder_missing", true); // its folder is not at "dir": re-point it (PATCH {"dir"})
     return o;
 }
 

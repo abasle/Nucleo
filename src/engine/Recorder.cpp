@@ -92,6 +92,15 @@ bool Recorder::writeProject(const Project &p, QString *error)
     }
     if (!writeJsonAtomic(path, p.toJson(), error))
         return false;
+    // A project placed outside the root: a copy beside its link, so that it is still listed (to be re-pointed)
+    // when its folder is moved by hand.
+    const QString copy = m_layout.userDataDir(p.user) + QStringLiteral("/placed/") + p.folder + QStringLiteral(".json");
+    if (QFileInfo(dir).isSymLink()) {
+        QDir().mkpath(QFileInfo(copy).path());
+        writeJsonAtomic(copy, p.toJson(), nullptr);
+    } else {
+        QFile::remove(copy);
+    }
     QString e;
     if (!rebuildProject(p, &e))
         qWarning().noquote() << "record behind for project" << p.folder << ":" << e;

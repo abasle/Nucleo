@@ -1,44 +1,208 @@
 #!/bin/bash
-# Update the installed Nucleo on nusbf to the current release build (docs/install.md §9). Run AS ROOT on
-# nusbf, after the release build and ctest (as namlb):
-#   cmake --build /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release && (cd .../build-release && ctest)
+# Upgrade production Nucleo on nusbf to the current release build, and switch to it (docs/install.md §9).
+# Run AS ROOT on nusbf, after the release build and ctest (as namlb):
+#   cmake -S <repo> -B <repo>/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
+#         -DCMAKE_PREFIX_PATH=/home/linuxhomes/software/qt-dynamic-6.8/6.11.1/gcc_64 \
+#         -DCMAKE_INSTALL_PREFIX=/opt/nucleo/<version> -DNUCLEO_BUNDLE_QT=ON -DNUCLEO_INSTALL_DEMO=ON
+#   cmake --build <repo>/build-release && (cd <repo>/build-release && ctest)
 #
-#   sudo bash tools/update-production.sh
+#   sudo bash tools/update-production.sh              install <version> next to the old one and switch to it
+#   sudo bash tools/update-production.sh --rollback   back to the version before the last switch
 #
-# Installs the programs, rewrites /etc/nucleo/nucleo.conf from tools/production-config.sh (a backup is
-# kept), registers the shipped instruments if not registered yet, restarts the service and checks it.
-# Secrets (MariaDB password, instrument keys) are never printed.
+# What it does (each step prints what it did; nothing secret is ever printed):
+#   1. installs /opt/nucleo/<version> (root-owned; the old version stays for rollback)
+#   2. rewrites /etc/nucleo/nucleo.conf (tools/production-config.sh): table targets cryoem and mx, clients_file
+#   3. the MFF service client: a token in /etc/nucleo/mff.token (root only, made once) and /etc/nucleo/clients.json
+#   4. the sudoers rule and the systemd unit point at the new version
+#   5. the apps' registrations listed in APPS below (each checked: every program and file it names root-owned)
+#   6. restart and checks: health and version, check-and-repair, the journal, the MFF token, MUNGE as namlb
+# Backups of everything it changes go to /etc/nucleo/upgrade-<ddMMyyyy-HHMMSS>/; --rollback restores the latest.
 set -euo pipefail
 
-VERSION=0.1.0
 REPO=/home/linuxhomes/namlb/Documents/QT/Nucleo
 BUILD=$REPO/build-release
-PREFIX=/opt/nucleo/$VERSION
 ROOT=/home/local/nusbf/MFF-core/nucleo
 STAMP=$(date +%d%m%Y-%H%M%S)
+URL=http://127.0.0.1:8740/api/v1
+
+# Apps to register: "<app>|<its release build folder>|<its registration file once installed>".
+# Given by the app sessions (cremp, guida-mx); an empty or missing entry leaves the app out (run again later).
+APPS=(
+    ${CREMP_APP:-}
+    ${GUIDAMX_APP:-}
+)
 
 say() { printf '\n== %s\n' "$*"; }
-. "$REPO/tools/production-config.sh"
-[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
-[ -x "$BUILD/src/service/nucleo" ] || { echo "no release build in $BUILD"; exit 1; }
-grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX" "$BUILD/CMakeCache.txt" || { echo "$BUILD is not configured for $PREFIX"; exit 1; }
-grep -q 'NUCLEO_BUNDLE_QT:BOOL=ON' "$BUILD/CMakeCache.txt" || { echo "$BUILD does not bundle Qt"; exit 1; }
+die() { echo "STOP: $*"; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
 
+# ---------------------------------------------------------------------------------------------- rollback
+if [ "${1:-}" = "--rollback" ]; then
+    STATE=$(ls -td /etc/nucleo/upgrade-* 2>/dev/null | head -1) # the newest (names are dd-first)
+    [ -n "$STATE" ] && [ -f "$STATE/nucleo.conf" ] || die "no upgrade backup in /etc/nucleo/upgrade-*"
+    say "Rollback from $STATE (to $(cat "$STATE/previous-version"))"
+    cp -a "$STATE/nucleo.conf" /etc/nucleo/nucleo.conf
+    [ -f "$STATE/sudoers.nucleo" ] && { visudo -cf "$STATE/sudoers.nucleo" >/dev/null && cp -a "$STATE/sudoers.nucleo" /etc/sudoers.d/nucleo; }
+    cp -a "$STATE/nucleo.service" /etc/systemd/system/nucleo.service
+    # Registrations the upgrade added go aside (built for the new version).
+    if [ -f "$STATE/added-apps" ]; then
+        while read -r app; do [ -n "$app" ] && mv "/etc/nucleo/apps/$app.json" "$STATE/$app.json.removed"; done < "$STATE/added-apps"
+    fi
+    systemctl daemon-reload
+    systemctl restart nucleo
+    for i in $(seq 1 40); do curl -sf "$URL/health" >/dev/null && break; sleep 0.5; done
+    systemctl is-active nucleo
+    curl -s "$URL/health"; echo
+    echo "Rolled back. /opt/nucleo/* stays; clients.json and mff.token stay (the old version ignores what it does not use)."
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------------------------- checks
+VERSION=$(sed -n 's/^project(Nucleo VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")
+PREFIX=/opt/nucleo/$VERSION
+. "$REPO/tools/production-config.sh"
+[ -x "$BUILD/src/service/nucleo" ] || die "no release build in $BUILD"
+grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX\$" "$BUILD/CMakeCache.txt" || die "$BUILD is not configured for $PREFIX"
+grep -q 'NUCLEO_BUNDLE_QT:BOOL=ON' "$BUILD/CMakeCache.txt" || die "$BUILD does not bundle Qt"
+CURRENT=$(sed -n 's#^ExecStart=/opt/nucleo/\([0-9.]*\)/bin/nucleo .*#\1#p' /etc/systemd/system/nucleo.service)
+echo "installed: $CURRENT   new: $VERSION"
+STATE=/etc/nucleo/upgrade-$STAMP
+install -d -o root -g root -m 0700 "$STATE"
+echo "$CURRENT" > "$STATE/previous-version"
+cp -a /etc/nucleo/nucleo.conf "$STATE/nucleo.conf"
+cp -a /etc/systemd/system/nucleo.service "$STATE/nucleo.service"
+[ -f /etc/sudoers.d/nucleo ] && cp -a /etc/sudoers.d/nucleo "$STATE/sudoers.nucleo"
+: > "$STATE/added-apps"
+
+# A path, and every folder above it, owned by root and writable by nobody else (docs/install.md §1).
+root_only() {
+    local p
+    p=$(readlink -f "$1") || { echo "   missing: $1"; return 1; }
+    [ -e "$p" ] || { echo "   missing: $1"; return 1; }
+    while :; do
+        [ "$(stat -c %u "$p")" = 0 ] || { echo "   not root-owned: $p"; return 1; }
+        local mode=$((8#$(stat -c %a "$p")))
+        (( mode & 8#022 )) && { echo "   writable by others than root: $p"; return 1; }
+        [ "$p" = / ] && break
+        p=$(dirname "$p")
+    done
+}
+
+# ---------------------------------------------------------------------------------------------- 1
 say "1. Install $PREFIX"
 cmake --install "$BUILD" | tail -1
-chown -R root:root /opt/nucleo
-chmod -R u=rwX,go=rX /opt/nucleo
+chown -R root:root "$PREFIX"
+chmod -R u=rwX,go=rX "$PREFIX"
 "$PREFIX/bin/nucleo" --version
+root_only "$PREFIX/libexec/nucleo/nucleo-launch" || die "$PREFIX is not root-only"
 
+# ---------------------------------------------------------------------------------------------- 2
 say "2. Configuration"
 write_conf
 write_registrations
+for t in cryoem mx; do
+    f=/etc/nucleo/db/$t.login
+    if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
+        echo "   table target $t: $f present (nucleo:nucleo 0600)"
+    else
+        echo "   WARNING table target $t: $f missing or not nucleo:nucleo 0600; jobs writing those tables will fail"
+    fi
+done
 
-say "3. Restart"
+# ---------------------------------------------------------------------------------------------- 3
+say "3. MFF service client"
+if [ ! -s /etc/nucleo/mff.token ]; then
+    (umask 077; openssl rand -hex 32 > /etc/nucleo/mff.token)
+    echo "   made a new token in /etc/nucleo/mff.token"
+else
+    echo "   keeping the token in /etc/nucleo/mff.token"
+fi
+chown root:root /etc/nucleo/mff.token; chmod 0600 /etc/nucleo/mff.token
+[ -f /etc/nucleo/clients.json ] && cp -a /etc/nucleo/clients.json "$STATE/clients.json"
+MFF_USERS="$MFF_USERS" python3 - <<'EOF'
+import json, os
+token = open("/etc/nucleo/mff.token").read().strip()
+users = [u.strip() for u in os.environ["MFF_USERS"].split(",") if u.strip()]
+client = {"name": "mff", "token": token, "users": users,
+          "apps": {"guidamx": ["rawscan"], "cremp": ["rawdata_scan"]},
+          "networks": ["127.0.0.1/32"], "project": "MFF scans"}
+fd = os.open("/etc/nucleo/clients.json.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({"clients": [client]}, f, indent=1)
+os.replace("/etc/nucleo/clients.json.new", "/etc/nucleo/clients.json")
+print("   /etc/nucleo/clients.json: client mff for users", users, "apps guidamx:rawscan, cremp:rawdata_scan, from 127.0.0.1")
+EOF
+chown nucleo:nucleo /etc/nucleo/clients.json; chmod 0600 /etc/nucleo/clients.json
+
+# ---------------------------------------------------------------------------------------------- 4
+say "4. sudoers and systemd point at $VERSION"
+cat > /etc/sudoers.d/nucleo.new <<EOF
+# Nucleo: the service account starts job processes as the asking facility user, only through
+# nucleo-launch, which checks every path and takes programs only from root-owned files.
+Defaults:nucleo !requiretty, !use_pty, !lecture, env_reset
+nucleo ALL=(%DomainUsers) NOPASSWD: $PREFIX/libexec/nucleo/nucleo-launch
+EOF
+chmod 0440 /etc/sudoers.d/nucleo.new
+visudo -cf /etc/sudoers.d/nucleo.new >/dev/null || { rm -f /etc/sudoers.d/nucleo.new; die "sudoers rule does not parse"; }
+mv /etc/sudoers.d/nucleo.new /etc/sudoers.d/nucleo
+grep NOPASSWD /etc/sudoers.d/nucleo | sed 's/^/   /'
+sed -i "s#^ExecStart=/opt/nucleo/[0-9.]*/bin/nucleo #ExecStart=$PREFIX/bin/nucleo #" /etc/systemd/system/nucleo.service
+grep ^ExecStart /etc/systemd/system/nucleo.service | sed 's/^/   /'
+systemctl daemon-reload
+
+# ---------------------------------------------------------------------------------------------- 5
+say "5. App registrations"
+for entry in "${APPS[@]}"; do
+    [ -n "$entry" ] || continue
+    IFS='|' read -r app build reg <<< "$entry"
+    echo " -- $app"
+    prefix=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' "$build/CMakeCache.txt")
+    case "$prefix" in /opt/*) ;; *) echo "   SKIP $app: its install prefix '$prefix' is not under /opt"; continue ;; esac
+    cmake --install "$build" | tail -1
+    chown -R root:root "$prefix"; chmod -R u=rwX,go=rX "$prefix"
+    # Every path the registration names, and every library its tools program loads, must be root-only.
+    ok=1
+    paths=$(python3 -c 'import json,sys
+r=json.load(open(sys.argv[1]))
+for k in ("tools_program","tasks_dir","config"):
+    if r.get(k): print(r[k])
+for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "   SKIP $app: $reg cannot be read"; continue; }
+    for p in $reg $paths; do root_only "$p" || ok=0; done
+    tools=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools_program"])' "$reg")
+    for lib in $(ldd "$tools" | awk '/=> \// {print $3}'); do root_only "$lib" >/dev/null || { echo "   loads a library others can change: $lib"; ok=0; }; done
+    if [ $ok = 1 ]; then
+        [ -f "/etc/nucleo/apps/$app.json" ] && cp -a "/etc/nucleo/apps/$app.json" "$STATE/$app.json" || echo "$app" >> "$STATE/added-apps"
+        install -o root -g root -m 0644 "$reg" "/etc/nucleo/apps/$app.json"
+        echo "   registered $app"
+    else
+        echo "   SKIP $app: not root-only (above); fix its install and run again"
+    fi
+done
+ls -la /etc/nucleo/apps | sed 's/^/   /'
+
+# ---------------------------------------------------------------------------------------------- 6
+say "6. Restart and checks"
 systemctl restart nucleo
-for i in $(seq 1 20); do curl -sf http://127.0.0.1:8740/api/v1/health >/dev/null && break; sleep 0.5; done
+for i in $(seq 1 40); do curl -sf "$URL/health" >/dev/null && break; sleep 0.5; done
 systemctl is-active nucleo
-curl -s http://127.0.0.1:8740/api/v1/health; echo
-journalctl -u nucleo --since "-2 min" --no-pager | grep -E "instrument|web API|cannot|ERROR|WARN" | tail -20
+running=$(curl -s "$URL/health" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+echo "   health: version $running"
+[ "$running" = "$VERSION" ] || echo "   WARNING: the service answers $running, not $VERSION"
+echo "   check-and-repair (report only):"
+sudo -u nucleo "$PREFIX/bin/nucleo" --config /etc/nucleo/nucleo.conf check | python3 -c 'import json,sys; r=json.load(sys.stdin); print("   issues", r.get("issues"), "jobs checked", r.get("jobs_checked"))' || true
+echo "   journal since the restart:"
+journalctl -u nucleo --since "-1 min" --no-pager | grep -E "Nucleo [0-9]|web API|service client|registration|cannot|ERROR|WARN|instrument" | tail -20 | sed 's/^/   /'
+# The MFF token (read from its file, never printed) and MUNGE as namlb.
+hdr=$(mktemp); chmod 600 "$hdr"
+printf 'Authorization: Bearer %s\n' "$(cat /etc/nucleo/mff.token)" > "$hdr"
+echo "   as MFF (token, on behalf of namlb): $(curl -s -H @"$hdr" -H 'X-Nucleo-On-Behalf-Of: namlb' "$URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
+rm -f "$hdr"
+echo "   as namlb (MUNGE): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
 
-say "Done. Backups of the previous configuration: /etc/nucleo/nucleo.conf.bak-$STAMP (and instruments.json.bak-$STAMP if it existed)"
+say "Done: $CURRENT -> $VERSION. Backups in $STATE; to go back: sudo bash $REPO/tools/update-production.sh --rollback"
+cat <<EOF
+
+For production MFF-core (core's App_backend/.env):
+   NUCLEO_URL=http://127.0.0.1:8740        (the API is under /api/v1)
+   NUCLEO_TOKEN=<the contents of /etc/nucleo/mff.token>   (copy it in as root; never into a message)
+EOF
