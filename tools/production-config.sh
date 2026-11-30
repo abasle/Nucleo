@@ -53,6 +53,10 @@ users=$MFF_USERS
 login_file=/etc/nucleo/db/mx.login
 apps=guidamx
 users=$MFF_USERS
+[table_target.crystaleye]
+login_file=/etc/nucleo/db/crystaleye.login
+apps=crystaleye
+users=$MFF_USERS
 EOF
     chown root:root /etc/nucleo/nucleo.conf; chmod 0644 /etc/nucleo/nucleo.conf
 }

@@ -14,7 +14,7 @@
 #
 # What it does (each step prints what it did; nothing secret is ever printed):
 #   1. installs /opt/nucleo/<version> (root-owned; the old version stays for rollback)
-#   2. rewrites /etc/nucleo/nucleo.conf (tools/production-config.sh): table targets cryoem and mx, clients_file
+#   2. rewrites /etc/nucleo/nucleo.conf (tools/production-config.sh): table targets cryoem, mx and crystaleye, clients_file
 #   3. the MFF service client: a token in /etc/nucleo/mff.token (root only, made once) and /etc/nucleo/clients.json
 #   4. the sudoers rule and the systemd unit point at the new version
 #   5. the apps' registrations listed in APPS below (each checked: every program and file it names root-owned)
@@ -120,7 +120,7 @@ root_only "$PREFIX/libexec/nucleo/nucleo-launch" || die "$PREFIX is not root-onl
 say "2. Configuration"
 write_conf
 write_registrations
-for t in cryoem mx; do
+for t in cryoem mx crystaleye; do
     f=/etc/nucleo/db/$t.login
     if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
         echo "   table target $t: $f present (nucleo:nucleo 0600)"
