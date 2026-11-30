@@ -50,11 +50,18 @@ LocalProcess LocalProcess::fromJson(const QJsonObject &o)
     return p;
 }
 
-QJsonObject SubmittedBy::toJson() const { return {{"user", user}, {"client", client}, {"host", host}}; }
+QJsonObject SubmittedBy::toJson() const
+{
+    QJsonObject o{{"user", user}, {"client", client}, {"host", host}};
+    if (!onBehalfOf.isEmpty()) o.insert("on_behalf_of", onBehalfOf);
+    if (!key.isEmpty()) o.insert("key", key);
+    return o;
+}
 
 SubmittedBy SubmittedBy::fromJson(const QJsonObject &o)
 {
-    return {o.value("user").toString(), o.value("client").toString(), o.value("host").toString()};
+    return {o.value("user").toString(), o.value("client").toString(), o.value("host").toString(),
+            o.value("on_behalf_of").toString(), o.value("key").toString()};
 }
 
 QJsonObject Job::toJson() const

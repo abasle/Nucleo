@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.5.0)
+# Nucleo web API (version 0.9.0)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 
@@ -7,10 +7,42 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 - Requests from addresses outside `allowed_networks` are refused (403) before routing.
 - Every request names the user (§16 Q1):
   - desktop clients send a MUNGE credential (`Authorization: Munge <cred>`), made by `munge` on the workstation; Nucleo checks it with `unmunge` and takes the uid from it. MUNGE is already running here for SLURM (`AuthType = auth/munge`, checked on nusbf.ncl.ac.uk), so a desktop cannot claim to be someone else;
-  - MFF's server sends a service token (`Authorization: Bearer <token>`, in `/etc/nucleo/clients.json`) plus `X-Nucleo-User: <username>`; MFF has already authenticated the user;
-  - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user.
+  - a service client (MFF's backend) sends its token, `Authorization: Bearer <token>`, and `X-Nucleo-On-Behalf-Of: <its own user>` (§1.1);
+  - the local Nucleo (§12) accepts only `127.0.0.1` and only its own user (a service client of `--clients FILE` too, whose `user` must be that user).
 - Each request also sends `X-Nucleo-Client: desktop|web|cli` and the client version, recorded in `requests.jsonl` and `job.json.submitted_by`.
 - A user sees and changes only their own projects; `namlb` (configured `admins=` list) can see all.
+
+### 1.1 Service clients (MFF's backend)
+
+**The clients file.** `[access] clients_file` in `nucleo.conf`, for example `/etc/nucleo/clients.json`. It is written by root, mode 0600, owner `nucleo`; a file others may read is refused.
+
+```json
+{"clients": [
+  {"name": "mff", "token": "<at least 32 random characters>", "user": "namlb",
+   "apps": {"guidamx": ["rawscan"], "cremp": ["<scan task>"]},
+   "networks": ["127.0.0.1/32"], "project": "MFF scans"}
+]}
+```
+
+- `user`: the Unix account every job of this client runs as. It is a setting, and the client never chooses it.
+- `apps`: app → the tasks it may submit (`["*"]` for every task).
+- `networks` (optional): where its requests may come from; otherwise the service's `allowed_networks` apply.
+- `project` (optional, default `MFF`): the name of that user's project its jobs go into, one per app, made on first submit.
+
+A client entry with a missing field is left out, with a warning in the service log.
+
+**Headers on every request:**
+- `Authorization: Bearer <token>`.
+- `X-Nucleo-On-Behalf-Of: <the MFF user>`: required, 1 to 128 characters. It is recorded in `job.json` (`submitted_by.on_behalf_of`) and in `requests-<ddMMyyyy>.jsonl`.
+- `X-Nucleo-Client: web` (optional).
+- `X-Nucleo-User` is refused with a token: the account comes from the clients file.
+
+**What a service client may do:**
+- `GET /apps` (only its apps), and any `GET` under its apps;
+- `POST /apps/{app}/submit` (§3);
+- `POST …/jobs/{j}/cancel`.
+
+Anything else is `403`. A token is never an admin, even when its account is one.
 
 ## 2. Endpoints
 
@@ -58,3 +90,33 @@ Polling: clients poll `GET …/jobs?since=<last updated>` every 2 s while a job 
 
 `docs/api.md` (written with the code) holds the full JSON schemas; the MFF module is built from it.
 
+
+## 3. Submit (service clients and desktops)
+
+`POST /apps/{app}/submit` creates and submits a job in one call.
+
+```json
+{"task": "rawscan", "params": {"folder_id": 12}, "title": "/data/visit1", "key": "mx:folder:12"}
+```
+
+- **`project`:** a project folder (`P<n>_…`). It is required with MUNGE. For a service client it defaults to its own project.
+- **`key`** (optional, at most 200 characters):
+  - while a job submitted with the same key is still waiting, queued, running, paused or finishing, the answer is `200 {"job": …, "existing": true}`, and no second job starts;
+  - otherwise the answer is `201 {"job": …, "existing": false}`.
+- **The job object** is that of `GET …/jobs/{j}`:
+  - `state`; `progress` (`{fraction, message, time}`, or `{}`);
+  - `error` (text or null);
+  - `exit_code`;
+  - `project`, `job`;
+  - `submitted_by` (`user`, `client`, `host`, `on_behalf_of`, `key`);
+  - times in ISO 8601 UTC.
+- **`GET /apps/{app}/submit?key=…`** gives `{"jobs": [...]}`: the jobs submitted with that key, latest first (20 at most), in the client's project, or in `?project=`.
+- **Status:** `GET /apps/{app}/projects/{project}/jobs/{job}`.
+- **Cancel:** `POST /apps/{app}/projects/{project}/jobs/{job}/cancel`, which answers `200` with the job.
+  - A waiting or queued job is cancelled at once.
+  - A running job is sent SIGTERM, then SIGKILL after 10 s, and ends `cancelled`.
+  - A job that has already ended answers `409 invalid_transition`.
+
+**Job states:** `draft`, `waiting` (for its parents), `queued`, `running`, `paused`, `finishing`, and the final ones `succeeded`, `failed`, `cancelled`.
+
+**Errors:** HTTP status + `{"error": {"code", "message", "details"}}`. Codes: `bad_request`, `forbidden`, `not_found`, `invalid_params` (400, with `details.errors`), `invalid_transition` (409), `too_large` (413), `internal` (500).

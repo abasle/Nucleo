@@ -30,3 +30,6 @@ target_compile_definitions(tst_tables PRIVATE
     TABLES_APPS_DIR="${CMAKE_BINARY_DIR}/apps-tables"
     TEST_STORAGE_PARENT="${CMAKE_BINARY_DIR}")
 add_test(NAME tables COMMAND tst_tables)
+
+# Service clients (MFF's backend) against a service of this build (docs/api.md §2-3).
+add_test(NAME clients COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/clients_test.py ${CMAKE_BINARY_DIR})

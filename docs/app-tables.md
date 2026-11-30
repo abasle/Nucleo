@@ -1,6 +1,6 @@
 # App tables: databases an app reads and writes through Nucleo
 
-Version 0.8.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
+Version 0.9.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
 
 The user's rule stays: **a tools program never opens a database** (design §1, §9.2). An app that needs rows from a facility database, or writes rows into one, declares those tables in its registration. Then:
 
@@ -18,6 +18,7 @@ The database login is in a file only the `nucleo` service account can read. No u
 [table_target.mx]
 login_file=/etc/nucleo/db/mx.login
 apps=guidamx
+users=namlb            ; only jobs run by these Unix users may read and write through it (0.9.0)
 
 [tables]
 input_max_mb=4096      ; a larger table input fails the job (default 4096)
@@ -28,6 +29,7 @@ The login file has `key=value` lines: `host`, `port`, `socket`, `user`, `passwor
 - Its mode must be 0600; Nucleo refuses a file that its group or others may read or write.
 - It is owned by `nucleo:nucleo`. Nucleo never prints or copies it.
 - `apps` lists the registrations allowed to use the target.
+- `users` (optional) lists the Unix users whose jobs may use it. A job folder belongs to its user, who could write `tables.jsonl` by hand, so set it to the account that runs the app's scans. Empty means every user this Nucleo runs jobs for.
 
 **Rights the MariaDB account needs**, per table:
 
@@ -194,50 +196,3 @@ A window passes the same option through `ConnectionOptions::tableTargets` or `--
 Without it, a local Nucleo has no targets: a task with `table_inputs` fails before it starts, and rows it writes fail the job.
 
 Nucleo's own test is `tests/tst_tables.cpp`. It uses a scratch database shaped like mff-mx's contract: generated hash keys, `utf8mb4_bin`, AUTO_INCREMENT ids.
-
-## 8. Folder watch: Nucleo starts the scans (0.7.0)
-
-The user's decision (30/11/2026, through master): scans are started by Nucleo itself, never by MFF. MFF only writes the folder rows and reads the results.
-
-**Registration** (the app declares what a due folder is):
-
-```json
-"folder_watch": {
-  "table": "folders", "task": "scan", "param": "folder_id", "path_column": "path",
-  "where": {"enabled": 1, "role": "scan"},
-  "due": [{"scan_state": "never"}, {"rescan_requested_at": {"after": "scan_started_at"}}]
-}
-```
-
-| Field | |
-|---|---|
-| `table` | an app table with `"read": true` and an `id` |
-| `task`, `param` | the scan task, and its parameter that gets the folder's id (the task reads its folder with `table_inputs` and `"where": {"id": "${param:folder_id}"}`) |
-| `path_column` | the folder's path: Nucleo finds its file server from the mount table (the host of an NFS or CIFS mount, otherwise the file system type and device) |
-| `where` | the folders that count |
-| `due` | any of these conditions means "scan now". The conditions are those of §5, plus `{"after": "<column>"}`: set, and later than that column (or that column not set). |
-
-**Nucleo's configuration** switches the watcher on. It also takes this section from a local Nucleo's `--table-targets` file.
-
-```ini
-[folder_watch.guidamx]
-user=namlb               ; the Unix user the scans run as (a member of [access] users_group)
-project=Folder scans     ; that user's project the scan jobs go into (created when missing)
-interval_s=300           ; how often the folder table is read
-retry_after_s=3600       ; a folder whose scan failed waits this long before it is due again
-nightly=off              ; or HH:MM (local time): every folder is scanned again once a night
-max_running=1            ; scans of this app at once (0, the default: no limit beyond one per file server)
-```
-
-**Behaviour:**
-- Every `interval_s` the service reads the folder table and queues every due folder. A folder is skipped while it already has a scan queued or running, or while it is waiting after a failed scan.
-- Each queued folder gets one job, `submit: true`, by `service` / `folder_watch`, titled with the folder's name.
-- Only **one scan runs at a time per file server**, across all apps' watchers.
-- A folder that is no longer listed (disabled, removed) leaves the queue.
-- The queue, the running scans and the failure times are kept in `<root>/.nucleo/watch/<app>.json`, so a restart goes on.
-- `GET /admin/status` shows each watcher under `folder_watch`: pending, running, last read and last error.
-- The scan task must update the folder's state (`scan_state` and so on) through `tableUpdate`. Otherwise a folder that is still due after a successful scan is scanned again at the next read.
-
-**For the apps:**
-- mff-mx's contract has `scan_state` = `never` for a new folder, but no column for "rescan asked". MFF needs one it writes (for example `rescan_requested_at DATETIME`), with the `after` rule above.
-- **A scan that is killed or whose node dies:** the job ends `failed` or `cancelled`. What it committed stays, and the uncommitted tail is dropped (§6). The folder row keeps whatever the task last committed, usually `running`. The watcher records the failure, and the folder is due again only if a `due` rule matches it and `retry_after_s` has passed. So add `{"scan_state": "running"}` to `due` for a retry: Nucleo never starts a second scan of a folder while one of its scans is queued or running.

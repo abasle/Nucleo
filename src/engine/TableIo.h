@@ -29,8 +29,8 @@ struct TableLogin {
     static bool load(const QString &path, TableLogin *out, QString *error);
 };
 
-// Error text when the app may not use the target, or the target is not configured on this Nucleo.
-QString tableTargetProblem(const Config &config, const QString &app, const QString &target);
+// Error text when the target is not configured on this Nucleo, or the app or the job's user may not use it.
+QString tableTargetProblem(const Config &config, const QString &app, const QString &target, const QString &user);
 
 // One connection to one target, used from the thread that made it.
 class TableSession {
@@ -51,10 +51,6 @@ public:
     // Rows of a table_inputs entry; writes outPath through a temporary file (never a short file).
     bool readInput(const AppTable &t, const QStringList &columns, const QJsonObject &where, const QString &outPath, qint64 maxBytes,
                    qint64 *rows, QString *error);
-    // The folder_watch read: every row matching `where`, with whether any `due` condition holds.
-    struct WatchRow { qint64 id = 0; QString path; bool due = false; };
-    bool selectWatched(const AppTable &t, const QString &pathColumn, const QJsonObject &where, const QJsonArray &due,
-                       QList<WatchRow> *out, QString *error);
     qint64 upserted() const { return m_upserted; }
     qint64 updated() const { return m_updated; }
 
@@ -98,6 +94,7 @@ private:
 // end when includeTail (a job that succeeded). Each commit group is one transaction per target.
 struct TablesApply {
     QString app;
+    QString user; // the job's user ([table_target] users)
     QString jobDir;
     QList<AppTable> tables;
     Config config;      // targets and the local flag
@@ -128,6 +125,7 @@ TablesOutcome readTableInputs(const TableInputsRequest &request);
 // Writes table_reply_<n>.jsonl (the rows) and then table_reply_<n>.json ({"ok", "rows"} or {"ok": false, "error"}).
 struct TableReadNow {
     QString app;
+    QString user;
     QString jobDir;
     int number = 0;
     QList<AppTable> tables;

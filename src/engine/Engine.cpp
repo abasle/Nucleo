@@ -1,5 +1,4 @@
 #include "Engine.h"
-#include "FolderWatch.h"
 #include "ProjectLock.h"
 #include "ServiceLog.h"
 
@@ -100,15 +99,6 @@ bool Engine::start(QString *error)
             qWarning().noquote() << "MariaDB record unavailable for" << app.app << ":" << e;
     }
     recover();
-    for (const FolderWatchConfig &w : std::as_const(m_config.folderWatches)) {
-        if (!m_apps.value(w.app).folderWatch.enabled()) {
-            qWarning().noquote() << "folder_watch" << w.app << ": the app is not registered or its registration has no folder_watch";
-            continue;
-        }
-        auto *fw = new FolderWatch(this, w, this);
-        m_watches.insert(w.app, fw);
-        fw->start();
-    }
     m_tick.start(1000);
     m_slurmTimer.start(m_config.slurmPollS * 1000);
     m_sampleTimer.start(5000);
@@ -124,7 +114,6 @@ void Engine::stop()
     m_sampleTimer.stop();
     m_tablesTimer.stop();
     m_heartbeat.stop();
-    for (FolderWatch *w : std::as_const(m_watches)) w->stop();
     // A table worker finishes its transaction; its job is finished again after a restart (rows apply twice safely).
     for (QThread *t : std::as_const(m_tableWorkers)) {
         t->disconnect(this);
@@ -780,8 +769,6 @@ void Engine::readAppFile(const QString &app, const QString &user, const QString 
     timer->start(60000);
 }
 
-FolderWatch *Engine::folderWatch(const QString &app) const { return m_watches.value(app); }
-
 QJsonObject Engine::status() const
 {
     QJsonArray jobs;
@@ -794,9 +781,7 @@ QJsonObject Engine::status() const
     }
     QJsonArray apps;
     for (const auto &r : m_apps) apps.append(r.app);
-    QJsonArray watches;
-    for (const FolderWatch *w : m_watches) watches.append(w->status());
-    return {{"folder_watch", watches}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"instance", m_instance}, {"user", serviceUser()},
+    return {{"version", QStringLiteral(NUCLEO_VERSION)}, {"instance", m_instance}, {"user", serviceUser()},
             {"host", QSysInfo::machineHostName()}, {"apps", apps}, {"active_jobs", jobs}, {"local_cpus_used", cpus},
             {"local_cpus_max", m_config.maxCpus}, {"records_behind", QJsonArray::fromStringList(m_recorder.behind())}};
 }

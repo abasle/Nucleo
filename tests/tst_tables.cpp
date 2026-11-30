@@ -4,7 +4,6 @@
 // insert_only, update_columns, not_in over 500 values, a dropped tail, a refused row, a missing target,
 // and applying the same file twice.
 #include "Engine.h"
-#include "FolderWatch.h"
 #include "TableIo.h"
 
 #include "nucleo/core/JsonFile.h"
@@ -73,7 +72,7 @@ private slots:
         QString e;
         sql("CREATE TABLE t_folders (id BIGINT AUTO_INCREMENT PRIMARY KEY, path VARCHAR(1024) NOT NULL, owner VARCHAR(64) NOT NULL, "
             "enabled TINYINT NOT NULL DEFAULT 1, scan_state VARCHAR(32) NULL, scan_started_at DATETIME NULL, scan_finished_at DATETIME NULL, "
-            "watch TINYINT NOT NULL DEFAULT 0, rescan_requested_at DATETIME NULL, "
+            "rescan_requested_at DATETIME NULL, "
             "path_key BINARY(32) AS (UNHEX(SHA2(path, 256))) STORED, UNIQUE KEY uq_path (path_key)) "
             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;"
             "CREATE TABLE t_dirs (id BIGINT AUTO_INCREMENT PRIMARY KEY, folder_id BIGINT NULL, parent_id BIGINT NULL, path TEXT NOT NULL, "
@@ -115,8 +114,7 @@ private slots:
                                "[access]\nusers_group=DomainUsers\n"
                                "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
                                "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n"
-                               "[table_target.scratch]\nlogin_file=%7\napps=tabletest\n"
-                               "[folder_watch.tabletest]\nuser=%5\ninterval_s=1\nnightly=off\nmax_running=1\n")
+                               "[table_target.scratch]\nlogin_file=%7\napps=tabletest\nusers=%5\n")
                     .arg(m_dir.path(), QStringLiteral(TABLES_APPS_DIR), QStringLiteral(NUCLEO_RUN), QStringLiteral(NUCLEO_LAUNCH), user,
                          QStringLiteral(PLUGIN_DIR), login).toUtf8());
         f.close();
@@ -145,6 +143,14 @@ private slots:
         QString e;
         QVERIFY(!TableLogin::load(open, &l, &e));
         QVERIFY2(e.contains("0600"), qPrintable(e));
+    }
+
+    void targetUsers()
+    {
+        // Only the listed users' jobs may read or write through the target.
+        QVERIFY(tableTargetProblem(m_engine->config(), "tabletest", "scratch", m_user).isEmpty());
+        QVERIFY(tableTargetProblem(m_engine->config(), "tabletest", "scratch", "someone_else").contains("users"));
+        QVERIFY(tableTargetProblem(m_engine->config(), "demo", "scratch", m_user).contains("apps"));
     }
 
     void datetimes()
@@ -217,10 +223,16 @@ private slots:
         QVERIFY(QFile::remove(dir + "/tables_state.json")); // as after a crash before the state was written
         TablesApply req;
         req.app = "tabletest";
+        req.user = m_user;
         req.jobDir = dir;
         req.tables = m_engine->apps().value("tabletest").appTables;
         req.config = m_engine->config();
         req.includeTail = true;
+        TablesApply other = req;
+        other.user = "someone_else";
+        const TablesOutcome refused = applyTables(other); // [table_target] users: refused, nothing applied
+        QVERIFY2(refused.error.contains("users"), qPrintable(refused.error));
+        QVERIFY(QFile::remove(dir + "/tables_state.json"));
         const TablesOutcome o = applyTables(req);
         QVERIFY2(o.error.isEmpty(), qPrintable(o.error));
         QCOMPARE(sql("SELECT COUNT(*), SUM(gone_at IS NOT NULL), MIN(first_seen_at), MAX(last_seen_at) FROM t_files"), before);
@@ -304,6 +316,7 @@ private slots:
         out.close();
         TablesApply req;
         req.app = "tabletest";
+        req.user = m_user;
         req.jobDir = dir;
         req.tables = m_engine->apps().value("tabletest").appTables;
         req.config = m_engine->config();
@@ -315,68 +328,6 @@ private slots:
         qInfo().noquote() << QStringLiteral("%1 file rows (%2 MB of tables.jsonl) applied in %3 s: %4 rows/s")
                                  .arg(n).arg(QFileInfo(dir + "/tables.jsonl").size() / 1e6, 0, 'f', 1).arg(s, 0, 'f', 1).arg(n / s, 0, 'f', 0);
         QCOMPARE(sql("SELECT COUNT(*) FROM t_files f JOIN t_dirs d ON f.dir_id = d.id WHERE d.path LIKE '" + root + "%'"), QString::number(n / 100 * 100));
-    }
-
-    // folder_watch: Nucleo starts the scans itself. Two new folders on one file server: scanned one after the
-    // other; a rescan asked after the last scan started: scanned again; "rescan all": every folder again.
-    void folderWatch()
-    {
-        FolderWatch *w = m_engine->folderWatch("tabletest");
-        QVERIFY(w);
-        QStringList paths;
-        for (int d = 1; d <= 2; ++d) {
-            const QString p = m_dir.path() + QStringLiteral("/raw/W%1").arg(d);
-            QDir().mkpath(p);
-            for (int i = 0; i < d + 2; ++i) {
-                QFile f(QStringLiteral("%1/w_%2.cbf").arg(p).arg(i));
-                QVERIFY(f.open(QIODevice::WriteOnly));
-            }
-            paths << p;
-        }
-        QCOMPARE(FolderWatch::fileServerOf(paths.at(0)), FolderWatch::fileServerOf(paths.at(1)));
-        QVERIFY(!FolderWatch::fileServerOf(paths.at(0)).isEmpty());
-        QString e;
-        sql(QStringLiteral("INSERT INTO t_folders (path, owner, enabled, watch) VALUES ('%1', 'x', 1, 1), ('%2', 'x', 1, 1)")
-                .arg(paths.at(0), paths.at(1)), &e);
-        QVERIFY2(e.isEmpty(), qPrintable(e));
-        QTRY_COMPARE_WITH_TIMEOUT(sql("SELECT COUNT(*) FROM t_folders WHERE watch = 1 AND scan_state = 'done'"), QString("2"), 60000);
-        const QString project = w->status().value("project").toString();
-        QVERIFY(!project.isEmpty());
-        auto scans = [&] {
-            QList<Job> jobs, out;
-            m_engine->listJobs("tabletest", m_user, project, &jobs);
-            for (const Job &j : jobs) if (j.task == "scan_one") out << j;
-            return out;
-        };
-        QTRY_COMPARE_WITH_TIMEOUT(scans().size(), 2, 10000);
-        QTRY_VERIFY_WITH_TIMEOUT(isTerminal(scans().at(1).state), 30000);
-        const QList<Job> first = scans();
-        for (const Job &j : first) {
-            QCOMPARE(toString(j.state), QString("succeeded"));
-            QCOMPARE(j.submittedBy.client, QString("service"));
-        }
-        // One file server: the second started after the first ended.
-        QVERIFY2(first.at(1).started >= first.at(0).ended, qPrintable(first.at(0).ended + " / " + first.at(1).started));
-        QCOMPARE(sql("SELECT COUNT(*) FROM t_files f JOIN t_dirs d ON f.dir_id = d.id WHERE d.path LIKE '" + m_dir.path() + "/raw/W%'"),
-                 QString("7"));
-        // A rescan asked after the last scan started.
-        QTest::qWait(1100);
-        sql(QStringLiteral("UPDATE t_folders SET rescan_requested_at = scan_started_at + INTERVAL 1 SECOND WHERE path = '%1'").arg(paths.at(0)), &e);
-        QVERIFY2(e.isEmpty(), qPrintable(e));
-        QTRY_COMPARE_WITH_TIMEOUT(scans().size(), 3, 30000);
-        QTRY_VERIFY_WITH_TIMEOUT(isTerminal(scans().at(2).state), 30000);
-        QCOMPARE(toString(scans().at(2).state), QString("succeeded"));
-        QCOMPARE(scans().at(2).title, QString("W1"));
-        QTest::qWait(3000); // the request is older than the new scan: not due again
-        QCOMPARE(scans().size(), 3);
-        // Every folder again (the nightly rescan).
-        w->rescanAll();
-        QTRY_COMPARE_WITH_TIMEOUT(scans().size(), 5, 30000);
-        QTRY_VERIFY_WITH_TIMEOUT(isTerminal(scans().at(4).state) && isTerminal(scans().at(3).state), 30000);
-        QCOMPARE(m_engine->status().value("folder_watch").toArray().first().toObject().value("pending").toInt(), 0);
-        // max_running=1: never two scans at once.
-        const QList<Job> all = scans();
-        for (int i = 1; i < all.size(); ++i) QVERIFY(all.at(i).started >= all.at(i - 1).ended);
     }
 
     void cleanupTestCase() { if (m_engine) m_engine->stop(); }

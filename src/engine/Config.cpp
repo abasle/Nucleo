@@ -5,7 +5,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
-#include <QTime>
 
 namespace nucleo {
 
@@ -99,29 +98,12 @@ bool Config::loadTableTargets(const QString &path, Config *c, QString *error)
         t.name = g.mid(int(qstrlen("table_target.")));
         t.loginFile = s.value(g + QStringLiteral("/login_file")).toString();
         t.apps = list(s, g + QStringLiteral("/apps"));
+        t.users = list(s, g + QStringLiteral("/users"));
         if (t.name.isEmpty() || t.loginFile.isEmpty() || t.apps.isEmpty()) {
             if (error) *error = QStringLiteral("%1: [%2] needs login_file and apps").arg(path, g);
             return false;
         }
         c->tableTargets.insert(t.name, t);
-    }
-    for (const QString &g : s.childGroups()) {
-        if (!g.startsWith(QLatin1String("folder_watch."))) continue;
-        FolderWatchConfig w;
-        w.app = g.mid(int(qstrlen("folder_watch.")));
-        w.user = s.value(g + QStringLiteral("/user")).toString();
-        w.project = s.value(g + QStringLiteral("/project"), w.project).toString();
-        w.intervalS = s.value(g + QStringLiteral("/interval_s"), w.intervalS).toInt();
-        w.retryAfterS = s.value(g + QStringLiteral("/retry_after_s"), w.retryAfterS).toInt();
-        w.nightly = s.value(g + QStringLiteral("/nightly")).toString().trimmed();
-        w.maxRunning = s.value(g + QStringLiteral("/max_running"), 0).toInt();
-        if (w.nightly == QLatin1String("off")) w.nightly.clear();
-        if (w.app.isEmpty() || w.user.isEmpty() || w.intervalS < 1
-            || (!w.nightly.isEmpty() && !QTime::fromString(w.nightly, QStringLiteral("HH:mm")).isValid())) {
-            if (error) *error = QStringLiteral("%1: [%2] needs user, interval_s >= 1 and nightly HH:MM or off").arg(path, g);
-            return false;
-        }
-        c->folderWatches.insert(w.app, w);
     }
     return true;
 }

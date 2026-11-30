@@ -601,6 +601,7 @@ TablesApply Engine::tablesRequest(const Job &job, bool includeTail, bool final) 
 {
     TablesApply r;
     r.app = job.app;
+    r.user = job.user;
     r.jobDir = dirOf(job);
     r.tables = m_apps.value(job.app).appTables;
     r.config = m_config;
@@ -701,6 +702,7 @@ void Engine::tableRequestsTick()
             m_tableReads.insert(k);
             TableReadNow r;
             r.app = job.app;
+            r.user = job.user;
             r.jobDir = dir;
             r.number = n;
             r.tables = reg.appTables;

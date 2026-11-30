@@ -2,6 +2,26 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.9.0 (30/11/2026)
+
+The user's decision (30/11/2026, through master): MFF submits the scan jobs through Nucleo's web API when a folder is added or Rescan is pressed; Nucleo does not watch the folder tables.
+
+Added:
+- Service clients (`docs/api.md` §1.1). Each entry in `clients.json` (mode 0600) has a token bound to one Unix account (`user`, a setting the client never chooses), the apps and tasks it may submit, optional source `networks`, and its project name.
+  - Requests send `Authorization: Bearer` and `X-Nucleo-On-Behalf-Of` (the MFF user, recorded in `job.json` `submitted_by.on_behalf_of` and in the request log).
+  - A service client may only read, submit and cancel in its apps, and is never an admin.
+  - `nucleo --local --clients FILE` takes service clients too.
+- `POST /apps/{app}/submit` (`docs/api.md` §3): create and submit in one call, in the client's own project. A `key` (e.g. `mx:folder:12`) gives back the job still waiting, queued or running instead of a second one. `GET /apps/{app}/submit?key=` finds the jobs of a key.
+- `[table_target.<name>] users=`: only those Unix users' jobs may read or write through the target.
+- `tests/clients_test.py` (ctest `clients`, 26 checks).
+
+Removed:
+- The folder watch of 0.7.0 (`folder_watch`, `[folder_watch.<app>]`, `max_running`). The `after` condition stays.
+- `X-Nucleo-User` with a service token: the token's account is in `clients.json`.
+
+Fixed:
+- Applying `tables.jsonl` crashed the service when the job's target was not configured or not allowed (0.6.0 to 0.8.0): an empty session was rolled back. Now the job fails with the reason. `tst_tables` checks it.
+
 ## 0.8.0 (30/11/2026)
 
 Added (asked by cremp; `docs/app-tables.md`):

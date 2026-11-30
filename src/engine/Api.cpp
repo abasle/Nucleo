@@ -72,22 +72,113 @@ Api::Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent)
 
 void Api::loadClients()
 {
-    // clients.json: {"clients": [{"name": "mff", "token": "..."}]}
+    // clients.json (docs/api.md §2): {"clients": [{"name", "token", "user", "apps": {app: [tasks]}, "networks", "project"}]}
     const QString f = m_engine->config().clientsFile;
     if (f.isEmpty()) return;
+    if (QFileInfo(f).permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther)) {
+        qWarning().noquote() << "no service clients:" << f << "may be read or written by others than its owner (mode 0600 is required)";
+        return;
+    }
     QJsonObject o;
     QString e;
     if (!readJsonObject(f, &o, &e)) {
-        qWarning().noquote() << "no service tokens:" << e;
+        qWarning().noquote() << "no service clients:" << e;
         return;
     }
     for (const auto &v : o.value("clients").toArray()) {
         const QJsonObject c = v.toObject();
-        if (c.value("token").toString().size() >= 32)
-            m_tokens.insert(c.value("token").toString(), c.value("name").toString());
-        else
-            qWarning().noquote() << "ignoring client" << c.value("name").toString() << ": token shorter than 32 characters";
+        ServiceClient s;
+        s.name = c.value("name").toString();
+        s.user = c.value("user").toString();
+        if (c.contains("project")) s.project = c.value("project").toString();
+        const QJsonObject apps = c.value("apps").toObject();
+        for (auto it = apps.begin(); it != apps.end(); ++it) {
+            QStringList tasks;
+            for (const auto &t : it.value().toArray()) tasks << t.toString();
+            s.apps.insert(it.key(), tasks);
+        }
+        bool networksOk = true;
+        for (const auto &n : c.value("networks").toArray()) {
+            const auto subnet = QHostAddress::parseSubnet(n.toString());
+            if (subnet.first.isNull()) networksOk = false;
+            else s.networks << subnet;
+        }
+        const QString token = c.value("token").toString();
+        QString problem;
+        if (s.name.isEmpty()) problem = QStringLiteral("no name");
+        else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
+        else if (!isSafePathPart(s.user)) problem = QStringLiteral("no \"user\" (the Unix account its jobs run as)");
+        else if (s.apps.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit)");
+        else if (!networksOk) problem = QStringLiteral("an invalid network in \"networks\"");
+        else if (s.project.isEmpty()) problem = QStringLiteral("an empty \"project\"");
+        if (!problem.isEmpty()) {
+            qWarning().noquote() << "ignoring service client" << s.name << ":" << problem;
+            continue;
+        }
+        m_clients.insert(token, s);
+        qInfo().noquote() << "service client" << s.name << "acts as" << s.user << "for" << QStringList(s.apps.keys()).join(QLatin1Char(','));
     }
+}
+
+void Api::submit(const QString &app, const QString &user, const Caller &caller, const QJsonObject &body, const QUrlQuery &query,
+                 bool POST, const std::function<void(int, const QJsonObject &)> &reply)
+{
+    auto fail = [&](int http, const QString &code, const QString &msg) { reply(http, Result::fail(http, code, msg).toJson()); };
+    auto jobJson = [this](const Job &j) {
+        QJsonObject o = j.toJson(), progress;
+        readJsonObject(m_engine->jobPath(j) + QLatin1Char('/') + QLatin1String(jobfile::kProgress), &progress, nullptr);
+        o.insert("progress", progress);
+        return o;
+    };
+    // The project: the one named, or the service client's own (found by name, made when missing).
+    QString folder = body.contains("project") ? body.value("project").toString() : query.queryItemValue("project");
+    if (folder.isEmpty()) {
+        if (!caller.service) { fail(400, "bad_request", QStringLiteral("\"project\" (a project folder) is required")); return; }
+        QList<Project> list;
+        m_engine->listProjects(app, user, &list);
+        for (const Project &p : std::as_const(list))
+            if (p.name == caller.service->project) folder = p.folder;
+        if (folder.isEmpty() && POST) {
+            Project p;
+            if (Result res = m_engine->createProject(app, user, caller.service->project, &p); !res.ok()) { reply(res.http, res.toJson()); return; }
+            folder = p.folder;
+        }
+    }
+    const QString key = POST ? body.value("key").toString() : query.queryItemValue("key");
+    if (key.size() > 200) { fail(400, "bad_request", QStringLiteral("\"key\" is longer than 200 characters")); return; }
+    QList<Job> jobs;
+    if (!folder.isEmpty())
+        if (Result res = m_engine->listJobs(app, user, folder, &jobs); !res.ok()) { reply(res.http, res.toJson()); return; }
+    if (!POST) { // GET ?key=: the jobs submitted with that key, latest first
+        if (key.isEmpty()) { fail(400, "bad_request", QStringLiteral("?key= is required")); return; }
+        QJsonArray out;
+        for (auto it = jobs.crbegin(); it != jobs.crend() && out.size() < 20; ++it)
+            if (it->submittedBy.key == key) out.append(jobJson(*it));
+        reply(200, {{"jobs", out}, {"project", folder}});
+        return;
+    }
+    const QString task = body.value("task").toString();
+    if (caller.service) {
+        const QStringList tasks = caller.service->apps.value(app);
+        if (!tasks.contains(QStringLiteral("*")) && !tasks.contains(task)) {
+            fail(403, "forbidden", QStringLiteral("service client %1 may not submit task %2 of %3").arg(caller.service->name, task, app));
+            return;
+        }
+    }
+    // The same key while a job of it is still waiting, queued or running: that job, not a second one.
+    if (!key.isEmpty())
+        for (auto it = jobs.crbegin(); it != jobs.crend(); ++it)
+            if (it->submittedBy.key == key && it->state != JobState::Draft && !isTerminal(it->state)) {
+                reply(200, {{"job", jobJson(*it)}, {"existing", true}});
+                return;
+            }
+    SubmittedBy by{caller.user, caller.client, caller.host, caller.onBehalfOf, key};
+    QJsonObject req{{"task", task}, {"params", body.value("params").toObject()}, {"submit", true}};
+    if (body.contains("title")) req.insert("title", body.value("title"));
+    if (body.contains("execution")) req.insert("execution", body.value("execution"));
+    Job j;
+    if (Result res = m_engine->createJob(app, user, folder, req, by, &j); !res.ok()) { reply(res.http, res.toJson()); return; }
+    reply(201, {{"job", jobJson(j)}, {"existing", false}});
 }
 
 quint16 Api::listen(QString *error)
@@ -142,22 +233,37 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
         caller->user = QString::fromLocal8Bit(pw->pw_name);
         caller->via = QStringLiteral("munge");
         if (caller->client.isEmpty()) caller->client = QStringLiteral("desktop");
-    } else if (auth.startsWith(QLatin1String("Bearer ")) && !m_engine->config().localMode) {
-        const QString name = m_tokens.value(auth.mid(7).trimmed());
-        if (name.isEmpty()) {
+    } else if (auth.startsWith(QLatin1String("Bearer "))) {
+        const auto it = m_clients.constFind(auth.mid(7).trimmed());
+        if (it == m_clients.cend()) {
             if (error) *error = QStringLiteral("unknown service token");
             return false;
         }
-        caller->user = QString::fromUtf8(req.value("x-nucleo-user"));
-        caller->via = QStringLiteral("token:") + name;
-        if (caller->client.isEmpty()) caller->client = QStringLiteral("web");
-        if (!isSafePathPart(caller->user)) {
-            if (error) *error = QStringLiteral("X-Nucleo-User is missing or invalid");
+        const ServiceClient &s = *it;
+        if (!s.networks.isEmpty()) {
+            bool inside = false;
+            for (const auto &n : s.networks) inside = inside || req.remoteAddress().isInSubnet(n);
+            if (!inside) {
+                if (error) *error = QStringLiteral("service client %1 may not call from %2").arg(s.name, caller->host);
+                return false;
+            }
+        }
+        if (!req.value("x-nucleo-user").isEmpty()) {
+            if (error) *error = QStringLiteral("X-Nucleo-User is not used with a service token: the account is set for the client in clients.json");
             return false;
         }
+        caller->onBehalfOf = QString::fromUtf8(req.value("x-nucleo-on-behalf-of")).trimmed();
+        static const QRegularExpression ok(QStringLiteral("^[^\\x00-\\x1f]{1,128}$"));
+        if (!ok.match(caller->onBehalfOf).hasMatch()) {
+            if (error) *error = QStringLiteral("X-Nucleo-On-Behalf-Of (the client's own user, 1 to 128 characters) is missing or invalid");
+            return false;
+        }
+        caller->user = s.user;
+        caller->service = &s;
+        caller->via = QStringLiteral("token:") + s.name;
+        if (caller->client.isEmpty()) caller->client = QStringLiteral("web");
     } else {
-        if (error) *error = QStringLiteral("no credential (Authorization: Munge <credential>%1)")
-                                .arg(m_engine->config().localMode ? QString() : QStringLiteral(" or Bearer <token> with X-Nucleo-User"));
+        if (error) *error = QStringLiteral("no credential (Authorization: Munge <credential>, or Bearer <service token> with X-Nucleo-On-Behalf-Of)");
         return false;
     }
     if (m_engine->config().localMode && caller->user != m_engine->serviceUser()) {
@@ -301,6 +407,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     log->insert("user", caller.user);
     log->insert("client", caller.client);
     log->insert("via", caller.via);
+    if (caller.service) log->insert("on_behalf_of", caller.onBehalfOf);
 
     QJsonObject body;
     if (!req.body().isEmpty()) {
@@ -312,8 +419,24 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool GET = method == QHttpServerRequest::Method::Get, POST = method == QHttpServerRequest::Method::Post,
                PATCH = method == QHttpServerRequest::Method::Patch, PUT = method == QHttpServerRequest::Method::Put,
                DEL = method == QHttpServerRequest::Method::Delete;
-    const bool admin = m_engine->isAdmin(caller.user);
-    const SubmittedBy by{caller.user, caller.client, caller.host};
+    // A service token is never an admin, even when its account is one.
+    const bool admin = !caller.service && m_engine->isAdmin(caller.user);
+    const SubmittedBy by{caller.user, caller.client, caller.host, caller.onBehalfOf, QString()};
+
+    // A service client reads, submits and cancels in its own apps; nothing else (docs/api.md §2).
+    if (caller.service) {
+        const bool appsList = r.size() == 1 && r[0] == QLatin1String("apps") && GET;
+        const bool ownApp = r.value(0) == QLatin1String("apps") && caller.service->apps.contains(r.value(1));
+        const bool allowed = appsList
+            || (ownApp && GET)
+            || (ownApp && POST && r.size() == 3 && r[2] == QLatin1String("submit"))
+            || (ownApp && POST && r.size() == 7 && r[2] == QLatin1String("projects") && r[4] == QLatin1String("jobs") && r[6] == QLatin1String("cancel"));
+        if (!allowed) {
+            fail(403, "forbidden", QStringLiteral("service client %1 may only read, submit and cancel jobs of %2")
+                                       .arg(caller.service->name, QStringList(caller.service->apps.keys()).join(QStringLiteral(", "))));
+            return;
+        }
+    }
 
     // ---- instruments, controller side (docs/instruments.md §3-5)
     if (r.value(0) == QLatin1String("instruments")) {
@@ -455,7 +578,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (r.size() == 1 && GET) {
         QJsonArray apps;
         for (const auto &reg : m_engine->apps())
-            apps.append(QJsonObject{{"app", reg.app}, {"name", reg.name}, {"version", reg.version},
+            if (!caller.service || caller.service->apps.contains(reg.app)) apps.append(QJsonObject{{"app", reg.app}, {"name", reg.name}, {"version", reg.version},
                                     {"project_model", reg.projectModel}, {"main_task", reg.mainTask}, {"theme", reg.theme}});
         reply(200, {{"apps", apps}});
         return;
@@ -469,6 +592,10 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     log->insert("for_user", user);
     const QString section = r.value(2);
 
+    if (section == QLatin1String("submit") && r.size() == 3 && (POST || GET)) {
+        submit(app, user, caller, body, query, POST, reply);
+        return;
+    }
     if (section == QLatin1String("tasks") && GET) {
         if (r.size() == 3) {
             QJsonArray tasks;

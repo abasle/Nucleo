@@ -102,13 +102,15 @@ bool TableLogin::load(const QString &path, TableLogin *out, QString *error)
     return true;
 }
 
-QString tableTargetProblem(const Config &config, const QString &app, const QString &target)
+QString tableTargetProblem(const Config &config, const QString &app, const QString &target, const QString &user)
 {
     const auto it = config.tableTargets.constFind(target);
     if (it == config.tableTargets.cend())
         return config.localMode ? QStringLiteral("table target %1 is not configured on this local Nucleo (nucleo --local --table-targets FILE)").arg(target)
                                 : QStringLiteral("table target %1 is not configured on this Nucleo ([table_target.%1] in its configuration)").arg(target);
     if (!it->apps.contains(app)) return QStringLiteral("app %1 may not use table target %2 (its \"apps\")").arg(app, target);
+    if (!it->users.isEmpty() && !it->users.contains(user))
+        return QStringLiteral("jobs of %1 may not use table target %2 (its \"users\")").arg(user, target);
     return {};
 }
 
@@ -732,43 +734,6 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
     return ok;
 }
 
-bool TableSession::selectWatched(const AppTable &t, const QString &pathColumn, const QJsonObject &w, const QJsonArray &due,
-                                 QList<WatchRow> *out, QString *error)
-{
-    QStringList alternatives;
-    QVariantList binds;
-    bool ok = true;
-    for (const auto &d : due) {
-        QString c;
-        QVariantList b;
-        if (!(ok = where(t, d.toObject(), &c, &b, error))) break;
-        alternatives << QLatin1Char('(') + (c.isEmpty() ? QStringLiteral("1 = 1") : c) + QLatin1Char(')');
-        binds << b;
-    }
-    QString cond;
-    if (ok && !w.isEmpty()) {
-        QVariantList b;
-        ok = where(t, w, &cond, &b, error);
-        binds << b;
-    }
-    if (!ok) { dropTemporary(); return false; }
-    const QString sql = QStringLiteral("SELECT %1, %2, (%3) FROM %4%5 ORDER BY %1")
-                            .arg(q(t.idColumn), q(pathColumn), alternatives.join(QStringLiteral(" OR ")), q(t.table),
-                                 cond.isEmpty() ? QString() : QStringLiteral(" WHERE ") + cond);
-    QSqlQuery query(QSqlDatabase::database(m_connection, false));
-    query.setForwardOnly(true);
-    ok = query.prepare(sql);
-    for (int i = 0; ok && i < binds.size(); ++i) query.bindValue(i, binds.at(i));
-    if (ok) ok = query.exec();
-    if (!ok) {
-        noteError(query.lastError());
-        if (error) *error = QStringLiteral("read %1: %2").arg(t.name, query.lastError().text());
-    }
-    while (ok && query.next()) out->append({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toLongLong() != 0});
-    dropTemporary();
-    return ok;
-}
-
 namespace {
 QJsonValue substitute(const QJsonValue &v, const TableInputsRequest &r)
 {
@@ -806,7 +771,7 @@ TablesOutcome readTableInputs(const TableInputsRequest &r)
         for (const AppTable &x : r.tables)
             if (x.name == name) t = &x;
         if (!t) { out.error = QStringLiteral("table_inputs: %1 is not an app table").arg(name); return out; }
-        const QString problem = tableTargetProblem(r.config, r.app, t->target);
+        const QString problem = tableTargetProblem(r.config, r.app, t->target, r.user);
         if (!problem.isEmpty()) { out.error = problem; return out; }
         auto &s = sessions[t->target];
         if (!s) {
@@ -847,7 +812,7 @@ TablesOutcome readTableNow(const TableReadNow &r)
             for (const QString &c : std::as_const(columns))
                 if (!t->hasColumn(c) && c != t->idColumn) out.error = QStringLiteral("%1.%2 is not declared").arg(t->name, c);
         }
-        if (out.error.isEmpty()) out.error = tableTargetProblem(r.config, r.app, t->target);
+        if (out.error.isEmpty()) out.error = tableTargetProblem(r.config, r.app, t->target, r.user);
         if (out.error.isEmpty()) {
             TableSession s(r.config.tableTargets.value(t->target), r.tables);
             qint64 rows = 0;
@@ -940,10 +905,13 @@ TablesOutcome applyTables(const TablesApply &r)
         for (const AppTable &x : r.tables)
             if (x.name == tableName) t = &x;
         if (!t) { error = QStringLiteral("tables.jsonl: %1 is not an app table of %2").arg(tableName, r.app); break; }
+        if (!sessions.contains(t->target)) {
+            // Checked before the session is added: the error path rolls back every session in the map.
+            const QString problem = tableTargetProblem(r.config, r.app, t->target, r.user);
+            if (!problem.isEmpty()) { error = problem; break; }
+        }
         auto &s = sessions[t->target];
         if (!s) {
-            const QString problem = tableTargetProblem(r.config, r.app, t->target);
-            if (!problem.isEmpty()) { error = problem; break; }
             s = std::make_shared<TableSession>(r.config.tableTargets.value(t->target), r.tables);
             if (!s->open(&error)) { out.connectionError = s->connectionError(); break; }
         }

@@ -83,7 +83,7 @@ int main(int argc, char **argv)
         config.nucleoLaunch = QCoreApplication::applicationDirPath() + QStringLiteral("/../libexec/nucleo/nucleo-launch");
         config.maxCpus = QThread::idealThreadCount();
         if (config.storageRoot.isEmpty() || config.registrationDirs.first().isEmpty()) {
-            err << "usage: nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE]\n";
+            err << "usage: nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE]\n";
             return 2;
         }
         // App-table targets of a local Nucleo: the user's own databases and login files (docs/app-tables.md §6).
@@ -92,6 +92,9 @@ int main(int argc, char **argv)
             err << "nucleo: " << error << '\n';
             return 2;
         }
+        // Service clients of a local Nucleo (docs/api.md §2): to test a client such as MFF's backend on one machine.
+        // Their "user" must be the user running this Nucleo.
+        config.clientsFile = option(a, QStringLiteral("--clients"));
     } else if (!Config::load(configPath, &config, &error)) {
         err << "nucleo: " << error << '\n';
         return 2;
@@ -141,7 +144,7 @@ int main(int argc, char **argv)
     }
     if (command != QLatin1String("serve")) {
         err << "usage: nucleo [--config FILE] serve | check [--app A] [--user U] [--project P] [--repair]\n"
-               "       nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] | --init [--config FILE] | --version\n";
+               "       nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE] | --init [--config FILE] | --version\n";
         return 2;
     }
 

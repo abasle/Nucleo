@@ -40,6 +40,8 @@ struct SubmittedBy {
     QString user;
     QString client; // desktop | web | cli | service
     QString host;
+    QString onBehalfOf; // a service client's own user (e.g. the MFF user who pressed Rescan), recorded only
+    QString key;        // a service client's key for the job (e.g. "mx:folder:12"): POST /apps/<app>/submit
     QJsonObject toJson() const;
     static SubmittedBy fromJson(const QJsonObject &o);
 };

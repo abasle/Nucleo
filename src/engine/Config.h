@@ -5,22 +5,13 @@
 
 namespace nucleo {
 
-// [folder_watch.<app>]: switches on the registration's folder_watch (docs/app-tables.md §8).
-struct FolderWatchConfig {
-    QString app;
-    QString user;            // the Unix user the scan jobs run as (a member of [access] users_group)
-    QString project = QStringLiteral("Folder scans"); // the project of that user the jobs go into
-    int intervalS = 300;     // reading the folder table
-    int retryAfterS = 3600;  // a folder whose scan failed waits this long before it is due again
-    QString nightly;         // HH:MM: every folder is scanned again each night; empty: off
-    int maxRunning = 0;      // scans of this app at once (0: no limit beyond one per file server)
-};
-
 // [table_target.<name>]: a database the service reads and writes app tables in (docs/app-tables.md).
 struct TableTarget {
     QString name;
     QString loginFile; // INI: host, port, socket, user, password, database; readable by the service account only
     QStringList apps;  // the apps whose registrations may use it
+    QStringList users; // the Unix users whose jobs may read and write through it (a job folder belongs to its user,
+                       // who could write tables.jsonl by hand); empty: every user this Nucleo runs jobs for
 };
 
 // nucleo.conf (INI), design §4.1.
@@ -61,7 +52,6 @@ struct Config {
     QString dbPrefix = QStringLiteral("nucleo_"); // MariaDB database name prefix
     QString sourceFile;
     QHash<QString, TableTarget> tableTargets;
-    QHash<QString, FolderWatchConfig> folderWatches;
     qint64 tableInputMaxMb = 4096; // [tables] input_max_mb: a larger table input fails the job
 
     // [table_target.<name>] sections and [tables] of an INI file (nucleo.conf, or --table-targets for nucleo --local).

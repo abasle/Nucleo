@@ -11,15 +11,28 @@
 #include <QPair>
 #include <QHostAddress>
 #include <QTcpServer>
+#include <QUrlQuery>
+#include <functional>
 
 namespace nucleo {
+
+// A service client of /etc/nucleo/clients.json (docs/api.md §2): MFF's backend, for example.
+struct ServiceClient {
+    QString name;
+    QString user;     // the Unix account its jobs run as (a setting; the client never chooses)
+    QString project = QStringLiteral("MFF"); // that user's project its submitted jobs go into, per app
+    QHash<QString, QStringList> apps;        // app -> tasks it may submit ("*": every task)
+    QList<QPair<QHostAddress, int>> networks; // where its requests may come from (empty: [http] allowed_networks)
+};
 
 // Who is asking (design §11.1).
 struct Caller {
     QString user;
     QString client; // desktop | web | cli
     QString host;
-    QString via;    // munge | token
+    QString via;    // munge | token:<name>
+    QString onBehalfOf;                     // X-Nucleo-On-Behalf-Of (service clients)
+    const ServiceClient *service = nullptr; // set for a service token
 };
 
 // The web API, /api/v1 (design §11.2), on Qt HTTP Server. One dispatcher routes every path.
@@ -37,6 +50,9 @@ private:
     // Agent request signature (docs/instruments.md §6).
     bool verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error);
     void loadClients();
+    // POST/GET /apps/<app>/submit (docs/api.md §3).
+    void submit(const QString &app, const QString &user, const Caller &caller, const QJsonObject &body, const QUrlQuery &query,
+                bool post, const std::function<void(int, const QJsonObject &)> &reply);
 
     Engine *m_engine;
     InstrumentHub *m_instruments;
@@ -44,7 +60,7 @@ private:
     QHttpServer m_server;
     QTcpServer *m_tcp = nullptr;
     QList<QPair<QHostAddress, int>> m_networks;
-    QHash<QString, QString> m_tokens; // token -> client name
+    QHash<QString, ServiceClient> m_clients; // token -> client
 };
 
 }

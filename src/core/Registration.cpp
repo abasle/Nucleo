@@ -165,31 +165,6 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
                     return fail(QStringLiteral("%1: where column %2 is not declared").arg(t->name, it.key()));
         }
     }
-    if (o.contains("folder_watch")) {
-        const QJsonObject w = o.value("folder_watch").toObject();
-        FolderWatchSpec &s = r.folderWatch;
-        s.table = w.value("table").toString();
-        s.task = w.value("task").toString();
-        s.param = w.value("param").toString();
-        s.pathColumn = w.value("path_column").toString();
-        s.where = w.value("where").toObject();
-        s.due = w.value("due").toArray();
-        auto fail = [&](const QString &m) {
-            if (error) *error = QStringLiteral("%1: folder_watch: %2").arg(path, m);
-            return false;
-        };
-        const AppTable *t = r.appTable(s.table);
-        if (!t || !t->read || t->idColumn.isEmpty()) return fail(QStringLiteral("\"table\" must be an app table with \"read\": true and an \"id\""));
-        if (!r.tasks.contains(s.task)) return fail(QStringLiteral("no task %1").arg(s.task));
-        if (!r.tasks.value(s.task).param(s.param)) return fail(QStringLiteral("task %1 has no parameter %2").arg(s.task, s.param));
-        if (!t->hasColumn(s.pathColumn)) return fail(QStringLiteral("\"path_column\" must be a column of %1").arg(t->name));
-        if (s.due.isEmpty()) return fail(QStringLiteral("\"due\" is empty: nothing would ever be scanned"));
-        QJsonArray all{s.where};
-        for (const auto &d : s.due) all.append(d);
-        for (const auto &c : all)
-            for (const QString &col : c.toObject().keys())
-                if (!t->hasColumn(col) && col != t->idColumn) return fail(QStringLiteral("column %1 is not declared in %2").arg(col, t->name));
-    }
     if (r.projectModel == QLatin1String("main_job") && !r.tasks.contains(r.mainTask)) {
         if (error) *error = QStringLiteral("%1: project_model main_job needs main_task naming one of its tasks").arg(path);
         return false;

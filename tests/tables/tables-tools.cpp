@@ -94,6 +94,5 @@ int main(int argc, char **argv)
     ToolsProgram program(QStringLiteral("tabletest"), QStringLiteral("1.0"));
     program.addTask([] { return std::make_unique<ScanTask>(); });
     program.addTask([] { return std::make_unique<MissingTask>(); });
-    program.addTask([] { return std::make_unique<ScanTask>(QStringLiteral("scan_one")); });
     return program.exec(argc, argv);
 }
