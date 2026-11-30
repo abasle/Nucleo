@@ -2,6 +2,16 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.15.1 (30/11/2026)
+
+Fixed (security; found while answering mff-doppio):
+- A user could read any file the service account can read: `/etc/nucleo/mariadb.secret`, `clients.json`, instrument keys, other users' job files. They made a file of their own job folder (for example `stdout.log`) a link to it, then asked for their job's log, events, progress or files through the API. The service read it as `nucleo` and returned it.
+  - Every file the service reads under `<root>/<user>/` now goes through one guard (`openForRead`). It doesn't follow a final symlink. The file actually opened, checked on the open file so nothing can be swapped in between, must be that user's or the service's. Every folder between it and the user's folder must be the user's.
+  - Production 0.12.0 and 0.1.0 had the hole. Production has had no Nucleo user but namlb, who has root.
+- The files route had a narrow race between its path check and the open. It now checks the opened file.
+- The folder of placed projects' copies (`.nucleo/placed`) is created as the user.
+- `tst_core` checks the guard; a link made of a job's `stdout.log` is refused through the API (checked on the dev service).
+
 ## 0.15.0 (30/11/2026)
 
 Added (asked by mff-core and crystaleye: MX's web form uses CrystalEye's live RockMaker lookups):

@@ -3,18 +3,87 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QJsonDocument>
+#include <QDir>
+#include <QFileInfo>
 #include <QSaveFile>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace nucleo {
 
-bool readJsonObject(const QString &path, QJsonObject *out, QString *error)
+namespace {
+QString gGuardRoot; // canonical storage root; empty: no guard
+}
+
+void installUserFolderGuard(const QString &storageRoot)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) {
-        if (error) *error = QStringLiteral("cannot open %1: %2").arg(path, f.errorString());
+    gGuardRoot = QFileInfo(storageRoot).canonicalFilePath();
+}
+
+bool openForRead(const QString &path, QFile *f, QString *error)
+{
+    const QString clean = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString root = gGuardRoot;
+    // The user's part of the path: <root>/<user>/<rest...>. Nucleo's own data (<root>/.nucleo) and paths
+    // outside the root are opened as usual.
+    QString user;
+    int depth = 0; // folders between the user's folder and the file
+    if (!root.isEmpty() && clean.startsWith(root + QLatin1Char('/'))) {
+        const QStringList parts = clean.mid(root.size() + 1).split(QLatin1Char('/'));
+        if (parts.size() >= 2 && !parts.first().startsWith(QLatin1Char('.'))) {
+            user = parts.first();
+            depth = int(parts.size()) - 2;
+        }
+    }
+    if (user.isEmpty()) {
+        f->setFileName(path);
+        if (f->open(QIODevice::ReadOnly)) return true;
+        if (error) *error = QStringLiteral("cannot open %1: %2").arg(path, f->errorString());
         return false;
     }
+    auto refuse = [&](const QString &why) {
+        if (error) *error = QStringLiteral("refused %1: %2").arg(path, why);
+        return false;
+    };
+    const struct passwd *pw = ::getpwnam(user.toLocal8Bit().constData());
+    if (!pw) return refuse(QStringLiteral("no user %1").arg(user));
+    const uid_t uid = pw->pw_uid;
+    // O_NOFOLLOW: the file itself is not a link; then what was opened is checked, not the name (no race).
+    const int fd = ::open(QFile::encodeName(clean).constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (error) *error = QStringLiteral("cannot open %1: %2").arg(path, QString::fromLocal8Bit(strerror(errno)));
+        return false;
+    }
+    struct stat st;
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != uid && st.st_uid != ::getuid())) {
+        ::close(fd);
+        return refuse(QStringLiteral("not a regular file of %1").arg(user));
+    }
+    const QString real = QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(fd)).symLinkTarget();
+    QString dir = QFileInfo(real).path();
+    for (int i = 0; i < depth; ++i) {
+        struct stat ds;
+        if (::lstat(QFile::encodeName(dir).constData(), &ds) != 0 || !S_ISDIR(ds.st_mode) || ds.st_uid != uid) {
+            ::close(fd);
+            return refuse(QStringLiteral("%1 is not a folder of %2").arg(dir, user));
+        }
+        dir = QFileInfo(dir).path();
+    }
+    if (!f->open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return refuse(f->errorString());
+    }
+    return true;
+}
+
+bool readJsonObject(const QString &path, QJsonObject *out, QString *error)
+{
+    QFile f;
+    if (!openForRead(path, &f, error)) return false;
     QJsonParseError pe;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
     if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -67,8 +136,8 @@ bool appendJsonLine(const QString &path, const QJsonObject &obj, QString *error)
 
 QString fileSha1(const QString &path)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    QFile f;
+    if (!openForRead(path, &f, nullptr))
         return {};
     QCryptographicHash h(QCryptographicHash::Sha1);
     h.addData(&f);

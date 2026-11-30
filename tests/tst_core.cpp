@@ -1,5 +1,6 @@
 #include "nucleo/core/Commands.h"
 #include "nucleo/core/Job.h"
+#include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Paths.h"
 #include "nucleo/core/Skill.h"
 #include "nucleo/core/TaskSpec.h"
@@ -15,6 +16,41 @@ using namespace nucleo;
 class TstCore : public QObject {
     Q_OBJECT
 private slots:
+    // The service's read guard: files in a user's folders are read only if they and their folders are the user's.
+    void userFolderGuard()
+    {
+        QTemporaryDir root;
+        const QString user = qEnvironmentVariable("USER");
+        const QString jobDir = root.path() + "/" + user + "/P1_x_010126/J1";
+        QVERIFY(QDir().mkpath(jobDir));
+        QFile log(jobDir + "/stdout.log");
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("mine\n");
+        log.close();
+        QFile own(root.path() + "/secret.json");
+        QVERIFY(own.open(QIODevice::WriteOnly));
+        own.write("{\"secret\": 1}");
+        own.close();
+        installUserFolderGuard(root.path());
+        QFile f;
+        QVERIFY(openForRead(jobDir + "/stdout.log", &f, nullptr));                  // the user's own file
+        QCOMPARE(f.readAll(), QByteArray("mine\n"));
+        f.close();
+        QVERIFY(QFile::link(root.path() + "/secret.json", jobDir + "/stderr.log"));  // a log made a link
+        QString e;
+        QFile g;
+        QVERIFY(!openForRead(jobDir + "/stderr.log", &g, &e));
+        QJsonObject o;
+        QVERIFY(!readJsonObject(jobDir + "/stderr.log", &o, &e));
+        QVERIFY(QFile::link("/etc", root.path() + "/" + user + "/P2_y_010126"));     // a folder made a link to root's
+        QFile h;
+        QVERIFY2(!openForRead(root.path() + "/" + user + "/P2_y_010126/hostname", &h, &e), qPrintable(e));
+        QVERIFY2(e.startsWith("refused"), qPrintable(e)); // root's file, in root's folder
+        QFile n;
+        QVERIFY(openForRead(root.path() + "/secret.json", &n, nullptr));            // outside users' folders: as usual
+        installUserFolderGuard(QString());
+    }
+
     void states()
     {
         QCOMPARE(toString(JobState::Finishing), QStringLiteral("finishing"));

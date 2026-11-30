@@ -25,8 +25,8 @@ qint64 nowS() { return QDateTime::currentSecsSinceEpoch(); }
 // The cause of a job's last state change (events.jsonl).
 QString lastEventCause(const QString &dir)
 {
-    QFile f(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents));
-    if (!f.open(QIODevice::ReadOnly)) return {};
+    QFile f;
+    if (!openForRead(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents), &f, nullptr)) return {};
     const QList<QByteArray> lines = f.readAll().trimmed().split('\n');
     return QJsonDocument::fromJson(lines.last()).object().value("cause").toString();
 }

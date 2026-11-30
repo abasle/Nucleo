@@ -32,6 +32,8 @@ Engine::Engine(Config config, QObject *parent)
     : QObject(parent), m_config(std::move(config)), m_layout(m_config.storageRoot),
       m_recorder(m_config, m_layout), m_launcher(m_config), m_instance(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
+    // Users can change their own folders: what the service reads there must be theirs (JsonFile.h).
+    installUserFolderGuard(m_config.storageRoot);
     connect(&m_tick, &QTimer::timeout, this, &Engine::tick);
     connect(&m_slurmTimer, &QTimer::timeout, this, &Engine::pollSlurm);
     connect(&m_sampleTimer, &QTimer::timeout, this, &Engine::sampleLocal);
@@ -250,6 +252,9 @@ Result Engine::createProject(const QString &app, const QString &user, const QStr
         if (!m_launcher.run(user, {QStringLiteral("project"), QStringLiteral("--op"), QStringLiteral("link"), QStringLiteral("--link"), dir,
                                    QStringLiteral("--dst"), target}, &e))
             return Result::fail(500, "internal", e);
+        // The folder of placed projects' copies belongs to the user, like every folder the service reads there.
+        if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), m_layout.userDataDir(user) + QStringLiteral("/placed")}, &e))
+            return Result::fail(500, "internal", e);
     }
     if (Result r = lock(dir); !r.ok()) return r;
     idx.insert("next_project", next + 1);
@@ -446,7 +451,8 @@ Result Engine::startProjectOp(const QString &app, const QString &user, const QSt
                 const QString copy = m_layout.userDataDir(user) + QStringLiteral("/placed/") + folder + QStringLiteral(".json");
                 QJsonObject pj;
                 if (QFileInfo(link).isSymLink() && readJsonObject(link + QStringLiteral("/project.json"), &pj, nullptr)) {
-                    QDir().mkpath(QFileInfo(copy).path());
+                    QString me;
+                    m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), QFileInfo(copy).path()}, &me);
                     writeJsonAtomic(copy, pj, nullptr);
                 } else {
                     QFile::remove(copy);

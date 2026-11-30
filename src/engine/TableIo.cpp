@@ -959,7 +959,8 @@ TablesOutcome applyTables(const TablesApply &r)
     qint64 commits = qint64(state.value("commits").toDouble()), upserted = qint64(state.value("upserted").toDouble()),
            updated = qint64(state.value("updated").toDouble());
     out.offset = offset;
-    QFile f(r.jobDir + QLatin1Char('/') + QLatin1String(jobfile::kTables));
+    QFile f;
+    const bool tablesOpen = openForRead(r.jobDir + QLatin1Char('/') + QLatin1String(jobfile::kTables), &f, nullptr);
     auto writeState = [&](const QString &error, qint64 dropped) {
         QJsonObject s{{"offset", double(offset)}, {"commits", double(commits)}, {"upserted", double(upserted)},
                       {"updated", double(updated)}, {"time", isoNow()}, {"error", error.isEmpty() ? QJsonValue() : QJsonValue(error)}};
@@ -967,7 +968,7 @@ TablesOutcome applyTables(const TablesApply &r)
         if (dropped > 0) s.insert("dropped_bytes", double(dropped)); // lines after the last commit of a job that did not succeed
         writeJsonAtomic(statePath, s, nullptr);
     };
-    if (!f.open(QIODevice::ReadOnly)) {
+    if (!tablesOpen) {
         if (r.final && !state.isEmpty()) writeState(QString(), 0);
         return out;
     }

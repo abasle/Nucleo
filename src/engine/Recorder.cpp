@@ -17,8 +17,8 @@ QString file(const QString &dir, const char *name) { return dir + QLatin1Char('/
 QList<QJsonObject> readEvents(const QString &path)
 {
     QList<QJsonObject> out;
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    QFile f;
+    if (!openForRead(path, &f, nullptr))
         return out;
     while (!f.atEnd()) {
         const QByteArray line = f.readLine().trimmed();

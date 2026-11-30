@@ -840,9 +840,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (Result res = m_engine->getJob(app, user, folder, jobName, &job); !res.ok()) { replyResult(res); return; }
         const QString dir = m_engine->jobPath(job);
         if (r.size() == 7 && r[6] == QLatin1String("events")) {
-            QFile f(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents));
+            QFile f;
             QJsonArray events;
-            if (f.open(QIODevice::ReadOnly))
+            if (openForRead(dir + QLatin1Char('/') + QLatin1String(jobfile::kEvents), &f, nullptr))
                 while (!f.atEnd()) {
                     const QJsonDocument d = QJsonDocument::fromJson(f.readLine().trimmed());
                     if (d.isObject()) events.append(d.object());
@@ -856,11 +856,11 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                 {"debug", jobfile::kDebugLog}, {"live", jobfile::kLive}, {"slurm.out", jobfile::kSlurmOut},
                 {"slurm.err", jobfile::kSlurmErr}};
             if (!logs.contains(r[7])) { fail(404, "not_found", QStringLiteral("no log %1").arg(r[7])); return; }
-            QFile f(dir + QLatin1Char('/') + logs.value(r[7]));
+            QFile f;
             const qint64 from = query.queryItemValue("from", QUrl::FullyDecoded).toLongLong();
             QByteArray data;
             qint64 next = 0;
-            if (f.open(QIODevice::ReadOnly)) {
+            if (openForRead(dir + QLatin1Char('/') + logs.value(r[7]), &f, nullptr)) {
                 f.seek(std::min(from, f.size()));
                 data = f.readAll();
                 next = f.pos();
@@ -878,13 +878,18 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             // The path must stay inside the job folder (no "..", no symlink escape).
             const QString rel = r.mid(7).join(QLatin1Char('/'));
             const QString canonicalDir = QFileInfo(dir).canonicalFilePath();
-            const QString target = QFileInfo(dir + QLatin1Char('/') + rel).canonicalFilePath();
-            if (rel.isEmpty() || target.isEmpty() || !target.startsWith(canonicalDir + QLatin1Char('/')) || !QFileInfo(target).isFile()) {
+            auto *f = new QFile;
+            // Opened through the guard (the user's own file, in the user's folders), then the file actually opened
+            // must lie in this job's folder: checked on the open file, so nothing can be swapped in between.
+            const bool opened = !rel.isEmpty() && !rel.split(QLatin1Char('/')).contains(QStringLiteral(".."))
+                                && openForRead(dir + QLatin1Char('/') + rel, f, nullptr);
+            const QString real = opened ? QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(f->handle())).symLinkTarget() : QString();
+            if (!opened || canonicalDir.isEmpty() || !real.startsWith(canonicalDir + QLatin1Char('/'))) {
+                delete f;
                 fail(404, "not_found", QStringLiteral("no file %1 in %2").arg(rel, jobName));
                 return;
             }
-            auto *f = new QFile(target);
-            if (!f->open(QIODevice::ReadOnly)) { delete f; fail(500, "internal", QStringLiteral("cannot read %1").arg(rel)); return; }
+            const QString target = real;
             log->insert("status", 200);
             log->insert("ms", double(timer.elapsed()));
             ServiceLog::request(*log);
