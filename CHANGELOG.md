@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.13.1 (30/11/2026)
+
+Fixed (asked by cremp):
+- `DELETE …/projects/{p}` on a placed project whose folder is gone (`folder_missing`) removes its link, its saved copy and its records at once. Before, it answered 404, so its records could not be removed.
+
+Production:
+- `tools/update-production.sh` checks every ELF file under an app's prefix, plugins too. Each RUNPATH entry must be `$ORIGIN`-relative or under `/opt` (cremp found an OpenCV build whose RUNPATH pointed at a missing `/tmp` folder that any user could create). Every library each file loads must be root-only.
+
 ## 0.13.0 (30/11/2026)
 
 Added (master's decision of 30/11/2026: CrystalEye's projects and sharing come from the Science module's own code, not a SQL copy; `app-tables.md` §3.3):

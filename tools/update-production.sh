@@ -192,8 +192,17 @@ for k in ("tools_program","tasks_dir","config"):
     if r.get(k): print(r[k])
 for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "   SKIP $app: $reg cannot be read"; continue; }
     for p in $reg $paths; do root_only "$p" || ok=0; done
-    tools=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tools_program"])' "$reg")
-    for lib in $(ldd "$tools" | awk '/=> \// {print $3}'); do root_only "$lib" >/dev/null || { echo "   loads a library others can change: $lib"; ok=0; }; done
+    # Every program and library under the prefix (plugins too, loaded later): its RUNPATH only into /opt or
+    # $ORIGIN (a path elsewhere, even a missing one, could be made by any user), and every library it loads root-only.
+    while IFS= read -r -d '' f; do
+        [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" = '177ELF' ] || continue
+        for e in $(readelf -d "$f" 2>/dev/null | sed -n 's/.*(R[UN]*PATH).*\[\(.*\)\]/\1/p' | tr ':' ' '); do
+            case "$e" in '$ORIGIN'*|/opt/*) ;; *) echo "   RUNPATH outside /opt and \$ORIGIN in $f: $e"; ok=0 ;; esac
+        done
+        for lib in $(ldd "$f" 2>/dev/null | awk '/=> \// {print $3}'); do
+            root_only "$lib" >/dev/null || { echo "   $f loads a library others can change: $lib"; ok=0; }
+        done
+    done < <(find "$prefix" -type f -print0)
     if [ $ok = 1 ]; then
         [ -f "/etc/nucleo/apps/$app.json" ] && cp -a "/etc/nucleo/apps/$app.json" "$STATE/$app.json" || echo "$app" >> "$STATE/added-apps"
         install -o root -g root -m 0644 "$reg" "/etc/nucleo/apps/$app.json"

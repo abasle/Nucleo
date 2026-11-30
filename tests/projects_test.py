@@ -165,6 +165,14 @@ try:
     check("a project whose folder was moved by hand is still listed, with folder_missing and its old dir",
           len(missing) == 1 and missing[0].get("folder_missing") is True and missing[0].get("dir") == os.path.join(parents, "A", folder)
           and missing[0].get("name") == "placed" and missing[0].get("info", {}).get("owner") == "me", lst)
+    # A second placed project whose folder is gone for good: DELETE removes its link, copy and records.
+    stl, lost = call("POST", "/projects", {"name": "lost", "location": os.path.join(parents, "B")})
+    shutil.rmtree(os.path.join(parents, "B", lost["folder"]))
+    std, od = call("DELETE", f"/projects/{lost['folder']}")
+    st2l, lst2 = call("GET", "/projects")
+    check("DELETE of a project whose folder is gone: link, copy and records go", std == 202 and od["operation"]["state"] == "succeeded"
+          and not os.path.lexists(os.path.join(root_user, lost["folder"])) and all(x["folder"] != lost["folder"] for x in lst2.get("projects", []))
+          and maria(f"SELECT COUNT(*) FROM projects WHERE folder='{lost['folder']}'") == "0", (od, lst2))
     st2, p = call("PATCH", f"/projects/{folder}", {"dir": os.path.join(parents, "C", folder)})
     st3, p3 = call("GET", f"/projects/{folder}")
     check("re-point after a move by hand", st == 404 and st2 == 200 and p3.get("dir") == os.path.join(parents, "C", folder)

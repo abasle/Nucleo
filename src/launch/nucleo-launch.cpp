@@ -11,7 +11,7 @@
 //   signal    --job-dir <dir> --sig TERM|KILL|STOP|CONT   to the job's process group
 //   quick     --app <a> --name <n> [--dir <project or job folder>]    (the arguments, JSON, on stdin)
 //   read-file --app <a> --root <name> --path <relative path>   a file under one of the app's file_roots, to stdout
-//   project   --op link|relink|move|copy|delete|archive --link <root>/<user>/<folder> [--dst <dir>] [--archive <file>]
+//   project   --op link|relink|forget|move|copy|delete|archive --link <root>/<user>/<folder> [--dst <dir>] [--archive <file>]
 //             a project placed outside the root: the folder there and a symlink <root>/<user>/<folder> to it.
 //             Progress as JSON lines on stdout ({"total"}, {"done"}), then {"ok": true} or exit 1 with {"error"}.
 // Exit code 126: refused (reason on stderr).
@@ -290,6 +290,9 @@ int projectOp(const Config &c, const Me &m, const QStringList &a)
         grantService(m, dst);
         if (::symlink(QFile::encodeName(dst).constData(), QFile::encodeName(link).constData()) != 0)
             failOp(QStringLiteral("cannot link %1: %2").arg(link, QString::fromLocal8Bit(strerror(errno))));
+    } else if (op == QLatin1String("forget")) { // a placed project whose folder is gone: only its link goes
+        if (!li.isSymLink() || QFileInfo(li.symLinkTarget()).exists()) failOp(QStringLiteral("%1 is not a link to a missing folder").arg(link));
+        if (!QFile::remove(link)) failOp(QStringLiteral("cannot remove %1").arg(link));
     } else if (op == QLatin1String("relink")) { // the folder was moved by hand
         checkDst(true);
         if (!li.isSymLink()) failOp(QStringLiteral("%1 is in the root itself, not a link: move it instead").arg(link));

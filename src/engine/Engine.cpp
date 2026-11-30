@@ -342,6 +342,36 @@ Result Engine::startProjectOp(const QString &app, const QString &user, const QSt
 {
     static const QStringList ops{QStringLiteral("move"), QStringLiteral("copy"), QStringLiteral("archive"), QStringLiteral("delete")};
     if (!ops.contains(op)) return Result::fail(404, "not_found", QStringLiteral("no project operation %1").arg(op));
+    // Deleting a placed project whose folder is gone (folder_missing): its link, its copy and its records go;
+    // nothing else exists to remove. Done at once.
+    if (op == QLatin1String("delete") && isSafePathPart(folder)) {
+        const QFileInfo li(m_layout.projectDir(user, folder));
+        const QString copy = m_layout.userDataDir(user) + QStringLiteral("/placed/") + folder + QStringLiteral(".json");
+        QJsonObject pj;
+        Project gone;
+        if (li.isSymLink() && !QFileInfo(li.symLinkTarget()).exists() && readJsonObject(copy, &pj, nullptr)
+            && Project::fromJson(pj, &gone, nullptr) && gone.app == app && gone.user == user) {
+            if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+            QString e;
+            if (!m_launcher.run(user, {QStringLiteral("project"), QStringLiteral("--op"), QStringLiteral("forget"), QStringLiteral("--link"), li.filePath()}, &e))
+                return Result::fail(500, "internal", e);
+            QFile::remove(copy);
+            m_recorder.removeProject(user, app, folder);
+            m_locked.remove(li.filePath());
+            ProjectOp o;
+            o.id = QUuid::createUuid().toString(QUuid::Id128).left(16);
+            o.op = op;
+            o.app = app;
+            o.user = user;
+            o.project = folder;
+            o.state = QStringLiteral("succeeded");
+            o.started = o.ended = isoNow();
+            m_ops.insert(o.id, o);
+            qInfo().noquote() << "project" << user << folder << "forgotten (its folder was missing)";
+            *out = o;
+            return {};
+        }
+    }
     Project p;
     if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
     const QString busyKey = user + QLatin1Char('/') + folder;
