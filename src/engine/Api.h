@@ -23,6 +23,7 @@ struct ServiceClient {
                        // decision of 30/11/2026: the account whose name is the MFF user's); any other name is refused
     QString project = QStringLiteral("MFF"); // that user's project its submitted jobs go into, per app
     QHash<QString, QStringList> apps;        // app -> tasks it may submit ("*": every task)
+    QHash<QString, QStringList> quick;       // app -> quick requests it may call (named; none by default)
     QList<QPair<QHostAddress, int>> networks; // where its requests may come from (empty: [http] allowed_networks)
 };
 

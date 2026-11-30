@@ -111,6 +111,12 @@ void Api::loadClients()
             for (const auto &t : it.value().toArray()) tasks << t.toString();
             s.apps.insert(it.key(), tasks);
         }
+        const QJsonObject quick = c.value("quick").toObject();
+        for (auto it = quick.begin(); it != quick.end(); ++it) {
+            QStringList names;
+            for (const auto &n : it.value().toArray()) names << n.toString();
+            s.quick.insert(it.key(), names);
+        }
         bool networksOk = true;
         for (const auto &n : c.value("networks").toArray()) {
             const auto subnet = QHostAddress::parseSubnet(n.toString());
@@ -122,7 +128,7 @@ void Api::loadClients()
         if (s.name.isEmpty()) problem = QStringLiteral("no name");
         else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
         else if (!usersOk) problem = QStringLiteral("no \"users\" (the Unix accounts its jobs may run as)");
-        else if (s.apps.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit)");
+        else if (s.apps.isEmpty() && s.quick.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit) and no \"quick\"");
         else if (!networksOk) problem = QStringLiteral("an invalid network in \"networks\"");
         else if (s.project.isEmpty()) problem = QStringLiteral("an empty \"project\"");
         if (!problem.isEmpty()) {
@@ -446,12 +452,15 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (caller.service) {
         const bool appsList = r.size() == 1 && r[0] == QLatin1String("apps") && GET;
         const bool ownApp = r.value(0) == QLatin1String("apps") && caller.service->apps.contains(r.value(1));
-        const bool allowed = appsList
+        // A quick request named for the client, in no project or job folder.
+        const bool namedQuick = r.value(0) == QLatin1String("apps") && POST && r.size() == 4 && r[2] == QLatin1String("quick")
+                                && caller.service->quick.value(r[1]).contains(r[3]) && !query.hasQueryItem("project") && !query.hasQueryItem("job");
+        const bool allowed = appsList || namedQuick
             || (ownApp && GET)
             || (ownApp && POST && r.size() == 3 && r[2] == QLatin1String("submit"))
             || (ownApp && POST && r.size() == 7 && r[2] == QLatin1String("projects") && r[4] == QLatin1String("jobs") && r[6] == QLatin1String("cancel"));
         if (!allowed) {
-            fail(403, "forbidden", QStringLiteral("service client %1 may only read, submit and cancel jobs of %2")
+            fail(403, "forbidden", QStringLiteral("service client %1 may only read, submit and cancel jobs of %2, and call its named quick requests")
                                        .arg(caller.service->name, QStringList(caller.service->apps.keys()).join(QStringLiteral(", "))));
             return;
         }
@@ -597,7 +606,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (r.size() == 1 && GET) {
         QJsonArray apps;
         for (const auto &reg : m_engine->apps())
-            if (!caller.service || caller.service->apps.contains(reg.app)) apps.append(QJsonObject{{"app", reg.app}, {"name", reg.name}, {"version", reg.version},
+            if (!caller.service || caller.service->apps.contains(reg.app) || caller.service->quick.contains(reg.app)) apps.append(QJsonObject{{"app", reg.app}, {"name", reg.name}, {"version", reg.version},
                                     {"project_model", reg.projectModel}, {"main_task", reg.mainTask}, {"theme", reg.theme}});
         reply(200, {{"apps", apps}});
         return;

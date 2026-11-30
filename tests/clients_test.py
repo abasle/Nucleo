@@ -29,7 +29,7 @@ OTHER = "o" * 40
 clients = os.path.join(work, "clients.json")
 with open(clients, "w") as f:
     json.dump({"clients": [
-        {"name": "mff", "token": TOKEN, "users": [USER], "apps": {"demo": ["count"]}, "project": "MFF scans"},
+        {"name": "mff", "token": TOKEN, "users": [USER], "apps": {"demo": ["count"]}, "quick": {"demo": ["hello"]}, "project": "MFF scans"},
         {"name": "far", "token": OTHER, "users": [USER], "apps": {"demo": ["*"]}, "networks": ["10.255.255.254/32"]},
         {"name": "bad", "token": "short", "users": [USER], "apps": {"demo": ["*"]}}]}, f)
 os.chmod(clients, 0o600)
@@ -146,6 +146,12 @@ try:
     st, k = call("GET", "/apps/demo/submit?key=" + urllib.parse.quote("a/b+c d:e", safe=""))
     check("a key with / + space : round-trips through ?key=", st == 200 and len(k["jobs"]) == 1 and k["jobs"][0]["submitted_by"]["key"] == "a/b+c d:e", k)
 
+    st, o = call("POST", "/apps/demo/quick/hello", {"name": "web"})
+    check("a named quick request: 200 with its answer, run as the on-behalf-of user", st == 200 and o.get("hello") == "web" and o.get("user") == USER, o)
+    st, o = call("POST", "/apps/demo/quick/other", {})
+    check("a quick request not named for the client: 403", st == 403, o)
+    st, o = call("POST", f"/apps/demo/quick/hello?project={project}", {})
+    check("a named quick request in a project folder: 403", st == 403, o)
     st, o = call("POST", "/apps/demo/submit", {"task": "summary", "params": {}})
     check("a task the client may not submit: 403", st == 403, o)
     st, o = call("POST", f"/apps/demo/projects/{project}/jobs", {"task": "count"})

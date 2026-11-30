@@ -2,6 +2,11 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.15.0 (30/11/2026)
+
+Added (asked by mff-core and crystaleye: MX's web form uses CrystalEye's live RockMaker lookups):
+- A service client may call the quick requests named in its `clients.json` entry (`"quick": {app: [names]}`), as the on-behalf-of user, never in a project or job folder. Anything else stays 403. `clients_test.py` checks it (36 checks).
+
 ## 0.14.0 (30/11/2026)
 
 Added (asked by mff-crystaleye):
