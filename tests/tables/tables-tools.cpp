@@ -122,6 +122,9 @@ int main(int argc, char **argv)
         const QJsonObject dir = TaskContext::ref(QStringLiteral("dirs"), {{"path", args.value("path")}, {"member_path", ""}});
         ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", QJsonObject{{"$user", true}}}, {"size", 1}});
         if (args.value("bad").toBool()) ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "x"}, {"nosuch", 1}});
+        if (args.value("tag").isString()) // a user column: only {"$user": true} or null
+            ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "tagged"}, {"tag", args.value("tag").toString() == "$user"
+                                                                                                    ? QJsonValue(QJsonObject{{"$user", true}}) : args.value("tag")}});
         *out = {{"queued", true}};
         return true;
     });

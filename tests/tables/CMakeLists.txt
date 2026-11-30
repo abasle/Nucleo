@@ -37,8 +37,8 @@ file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/apps-tables/tabletest.json CONTENT "{
      \"hashed_keys\": {\"series_key\": {\"of\": [\"prefix\", {\"column\": \"run\", \"null_as\": \"\"}, \"format\"]}}},
     {\"name\": \"files\", \"target\": \"scratch\", \"table\": \"t_files\", \"read\": true, \"write\": \"upsert\",
      \"columns\": {\"dir_id\": \"integer\", \"name\": \"text\", \"size\": \"integer\", \"mtime\": \"datetime\", \"series_id\": \"integer\",
-                 \"meta\": \"json\", \"first_seen_at\": \"datetime\", \"last_seen_at\": \"datetime\", \"gone_at\": \"datetime\"},
-     \"key\": [\"dir_id\", \"name\"], \"id\": \"id\", \"insert_only\": [\"first_seen_at\"],
+                 \"meta\": \"json\", \"first_seen_at\": \"datetime\", \"last_seen_at\": \"datetime\", \"gone_at\": \"datetime\", \"tag\": \"text\"},
+     \"key\": [\"dir_id\", \"name\"], \"id\": \"id\", \"insert_only\": [\"first_seen_at\"], \"user_columns\": [\"tag\"],
      \"hashed_keys\": {\"name_key\": {\"of\": [\"name\"]}}},
     {\"name\": \"nowhere\", \"target\": \"absent\", \"table\": \"t_nowhere\", \"read\": true, \"columns\": {\"x\": \"text\"}}
   ]

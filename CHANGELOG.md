@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.14.0 (30/11/2026)
+
+Added (asked by mff-crystaleye):
+- `user_columns` in an app table's declaration: text columns written only as `{"$user": true}` (or null). A literal name is refused, so a task, or a hand-edited `tables.jsonl`, cannot write someone else's name in `scored_by`, `marked_by`, `linked_by_name` and the like.
+
+Docs:
+- `app-tables.md` §1: with column-level grants, an upsert (`INSERT … ON DUPLICATE KEY UPDATE`) needs UPDATE on every column it inserts (MariaDB error 1143 otherwise, found by mff-crystaleye). §2: the same table may be declared under several targets, for example a read-only one and a write one.
+
 ## 0.13.1 (30/11/2026)
 
 Fixed (asked by cremp):

@@ -92,7 +92,7 @@ private slots:
             "UNIQUE KEY uq_series (dir_id, series_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;"
             "CREATE TABLE t_files (id BIGINT AUTO_INCREMENT PRIMARY KEY, dir_id BIGINT NOT NULL, name VARCHAR(1024) NOT NULL, size BIGINT NULL, "
             "mtime DATETIME(6) NULL, series_id BIGINT NULL, meta LONGTEXT NULL, first_seen_at DATETIME NULL, last_seen_at DATETIME NULL, "
-            "gone_at DATETIME NULL, name_key BINARY(32) AS (UNHEX(SHA2(name, 256))) STORED, UNIQUE KEY uq_name (dir_id, name_key)) "
+            "gone_at DATETIME NULL, tag VARCHAR(64) NULL, name_key BINARY(32) AS (UNHEX(SHA2(name, 256))) STORED, UNIQUE KEY uq_name (dir_id, name_key)) "
             "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;", &e);
         QVERIFY2(e.isEmpty(), qPrintable(e));
         // The folder to scan: 600 files (a not_in list over 500 goes through a temporary table).
@@ -332,6 +332,14 @@ private slots:
         quick("write", {{"path", m_scanDir}, {"bad", true}}, &r);
         QCOMPARE(r.code, QStringLiteral("tables_not_recorded"));
         QCOMPARE(sql("SELECT COUNT(*) FROM t_files WHERE name = '" + m_user + "'"), QString("0"));
+        // user_columns: a literal name is refused (and nothing of the request is written); {"$user"} is the user.
+        quick("write", {{"path", m_scanDir}, {"tag", "someone_else"}}, &r);
+        QCOMPARE(r.code, QStringLiteral("tables_not_recorded"));
+        QVERIFY2(r.message.contains("only {\"$user\": true}"), qPrintable(r.message));
+        QCOMPARE(sql("SELECT COUNT(*) FROM t_files WHERE name IN ('tagged', '" + m_user + "')"), QString("0"));
+        quick("write", {{"path", m_scanDir}, {"tag", "$user"}}, &r);
+        QVERIFY2(r.ok(), qPrintable(r.message));
+        QCOMPARE(sql("SELECT tag FROM t_files WHERE name = 'tagged'"), m_user);
     }
 
     // Rows from an MFF service route (the projects a user may see, answered by Science's own code).

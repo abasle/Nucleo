@@ -66,14 +66,17 @@ bool AppTable::fromJson(const QJsonObject &o, AppTable *out, QString *error)
     t.idColumn = o.value("id").toString();
     t.insertOnly = strings(o.value("insert_only"));
     t.updateColumns = strings(o.value("update_columns"));
+    t.userColumns = strings(o.value("user_columns"));
     t.read = o.value("read").toBool(false);
     t.write = o.value("write").toString(QStringLiteral("none"));
     if (t.write != QLatin1String("none") && t.write != QLatin1String("update") && t.write != QLatin1String("upsert"))
         return fail(QStringLiteral("\"write\" must be none, update or upsert"));
     if (!t.read && t.write == QLatin1String("none")) return fail(QStringLiteral("neither \"read\" nor \"write\": nothing to do"));
     if (t.key.isEmpty() && t.write != QLatin1String("none")) return fail(QStringLiteral("\"key\" is required to write"));
-    for (const QString &c : t.key + t.insertOnly + t.updateColumns)
+    for (const QString &c : t.key + t.insertOnly + t.updateColumns + t.userColumns)
         if (!t.hasColumn(c)) return fail(QStringLiteral("\"%1\" is not in \"columns\"").arg(c));
+    for (const QString &c : t.userColumns)
+        if (t.types.value(c) != QLatin1String("text")) return fail(QStringLiteral("user_columns: %1 must be text").arg(c));
     if (!t.idColumn.isEmpty() && !t.hasColumn(t.idColumn) && !identifier(t.idColumn))
         return fail(QStringLiteral("\"id\" must be a plain identifier"));
     const QJsonObject hashed = o.value("hashed_keys").toObject();

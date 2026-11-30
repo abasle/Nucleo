@@ -1,6 +1,6 @@
 # App tables: databases an app reads and writes through Nucleo
 
-Version 0.13.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
+Version 0.14.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
 
 The user's rule stays: **a tools program never opens a database** (design §1, §9.2). An app that needs rows from a facility database, or writes rows into one, declares those tables in its registration. Then:
 
@@ -37,7 +37,7 @@ The login file has `key=value` lines: `host`, `port`, `socket`, `user`, `passwor
 |---|---|
 | `"read": true` | `SELECT` |
 | `"write": "update"` | `SELECT` and `UPDATE` on the columns in `update_columns` (or every column it may change) |
-| `"write": "upsert"` | `SELECT, INSERT, UPDATE` |
+| `"write": "upsert"` | `SELECT, INSERT, UPDATE`. With column-level grants, UPDATE must cover **every column an upsert inserts**, not only those it changes. The upsert is `INSERT … ON DUPLICATE KEY UPDATE`, and MariaDB refuses it with error 1143 otherwise (found by mff-crystaleye on this server, 30/11/2026). So column grants cannot limit what an upsert changes; `insert_only`, `update_columns` and `user_columns` (§2) do. |
 | any `in`/`not_in` list over 500 values | `CREATE TEMPORARY TABLES` on the database |
 
 Nucleo never deletes rows, so no `DELETE`.
@@ -67,11 +67,14 @@ Nucleo never deletes rows, so no `DELETE`.
 | `id` | the AUTO_INCREMENT column, the value a `$ref` gives |
 | `insert_only` | set when a row is inserted, never changed later (for example `first_seen_at`, or fields people edit by hand) |
 | `update_columns` | when given: the only columns an update, or the update part of an upsert, may change |
+| `user_columns` | (0.14.0) text columns that may be written only as `{"$user": true}` (or null): the service fills the job's or request's user. A literal name, from a task or from a hand-edited `tables.jsonl`, is refused. Conditions on these columns may use any value. |
 | `read` | task JSON `table_inputs` may read the table |
 | `write` | `none` (default), `update` (only `tableUpdate`), `upsert` (both) |
 | `hashed_keys` | a generated key column `UNHEX(SHA2(CONCAT(a, CHAR(0), b, ...), 256))` over `of`. Write `{"column": "run", "null_as": ""}` for `IFNULL(run, '')`. Nucleo computes the same hash so that lookups by the natural key use the unique index, never scan the table. Only that form, SHA-256 in binary over a CHAR(0)-separated list, is supported. |
 
 Table and column names must be plain identifiers.
+
+The same physical table may be declared more than once, under different names and even different targets. For example, a SELECT-only target that everyone reads through, and a write target with a shorter `users=` list. Each declaration is checked against its own target.
 
 ## 3. Reading before the start (`table_inputs` in the task JSON)
 

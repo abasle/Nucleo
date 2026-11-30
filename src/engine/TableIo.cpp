@@ -247,6 +247,14 @@ void TableSession::dropTemporary()
     m_temporary.clear();
 }
 
+// A name column the service fills (user_columns): a literal name is refused, whoever wrote the line.
+static bool userColumnOk(const AppTable &t, const QString &column, const QJsonValue &v, QString *error)
+{
+    if (!t.userColumns.contains(column) || v.isNull() || isUser(v)) return true;
+    if (error) *error = QStringLiteral("%1.%2: only {\"$user\": true} (or null) may be written here").arg(t.name, column);
+    return false;
+}
+
 bool TableSession::value(const AppTable &t, const QString &column, const QJsonValue &v, QVariant *out, QString *error)
 {
     const QString type = typeOf(t, column);
@@ -597,6 +605,7 @@ bool TableSession::apply(const QJsonObject &line, QString *error)
                 if (error) *error = QStringLiteral("%1.%2 is generated: never written").arg(t->name, it.key());
                 return false;
             }
+            if (!userColumnOk(*t, it.key(), it.value(), error)) return false;
             QVariant v;
             if (!value(*t, it.key(), it.value(), &v, error)) return false;
             cols << it.key();
@@ -632,6 +641,7 @@ bool TableSession::apply(const QJsonObject &line, QString *error)
         QStringList sets;
         QVariantList binds;
         for (auto it = set.begin(); it != set.end(); ++it) {
+            if (!userColumnOk(*t, it.key(), it.value(), error)) return false;
             if (!t->mayChange(it.key())) {
                 if (error) *error = QStringLiteral("%1.%2 may not be changed (key, insert_only, generated, or not in update_columns)").arg(t->name, it.key());
                 return false;

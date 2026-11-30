@@ -28,6 +28,7 @@ struct AppTable {
     QString idColumn;       // AUTO_INCREMENT id, what a {"$ref"} resolves to
     QStringList insertOnly; // set when a row is inserted, never changed by an upsert
     QStringList updateColumns; // when not empty: the only columns an update or an upsert may change
+    QStringList userColumns;   // written only as {"$user": true} (or null): the service's user, never a literal name
     bool read = false;      // table_inputs may read it
     QString write = QStringLiteral("none"); // none | update | upsert
     QList<Hashed> hashed;
