@@ -54,6 +54,12 @@
       "status_filter": [
         "succeeded"
       ]
+    },
+    {
+      "id": "note",
+      "type": "text",
+      "label": "Note",
+      "default": ""
     }
   ],
   "follow_up": [

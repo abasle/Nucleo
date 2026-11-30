@@ -31,6 +31,7 @@ using Status = QHttpServerResponder::StatusCode;
 constexpr qsizetype kMaxBodyBytes = 256 * 1024;
 constexpr qsizetype kMaxAgentBatchBytes = 4 * 1024 * 1024; // agent /log and /events
 constexpr qsizetype kMaxQuickBytes = 32 * 1024 * 1024;      // quick request arguments (an app's saved table)
+constexpr qsizetype kMaxAppBodyBytes = 8 * 1024 * 1024;     // other /apps requests: preferences and job parameters (an image as base64)
 constexpr int kMaxSkewS = 120; // agent signature ts against the server clock
 
 QJsonObject summary(const Job &j, const QString &jobDir)
@@ -225,7 +226,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool agentBatch = p.size() == 6 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
                             && (p[5] == QLatin1String("log") || p[5] == QLatin1String("events"));
     const bool quickRequest = p.size() == 6 && p[2] == QLatin1String("apps") && p[4] == QLatin1String("quick");
-    const qsizetype maxBody = agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : kMaxBodyBytes;
+    const bool appRequest = p.size() >= 4 && p[2] == QLatin1String("apps");
+    const qsizetype maxBody = agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
     if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
     const QStringList r = p.mid(2);

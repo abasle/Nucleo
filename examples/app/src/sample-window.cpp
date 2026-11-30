@@ -91,10 +91,25 @@ private:
                         m_c->del(m_c->jobPath(m_folder, draft) + QStringLiteral("?children=delete"), [this, child](const QJsonObject &, const QString &e3, int) {
                             m_c->get(m_c->jobPath(m_folder, child.value("job").toString()), [this, e3](const QJsonObject &, const QString &, int status) {
                                 check("?children=delete removed the job and its child", e3.isEmpty() && status == 404, e3);
-                                mainJob();
+                                bigBodies();
                             });
                         });
                     });
+                });
+            });
+        });
+    }
+    // Preferences holding an image as base64: /apps bodies up to 8 MiB, larger ones refused.
+    void bigBodies()
+    {
+        const QString logo(3 * 1024 * 1024, QLatin1Char('A'));
+        m_c->put(m_c->appPath() + QStringLiteral("/preferences"), {{"logo", logo}}, [this](const QJsonObject &, const QString &e, int) {
+            m_c->get(m_c->appPath() + QStringLiteral("/preferences"), [this, e](const QJsonObject &p, const QString &e2, int) {
+                check("preferences of 3 MiB stored and read back", e.isEmpty() && e2.isEmpty() && p.value("logo").toString().size() == 3 * 1024 * 1024, e + e2);
+                const QString tooBig(9 * 1024 * 1024, QLatin1Char('A'));
+                m_c->put(m_c->appPath() + QStringLiteral("/preferences"), {{"logo", tooBig}}, [this](const QJsonObject &b, const QString &, int status) {
+                    check("preferences of 9 MiB: 413 too_large", status == 413 && b.value("error").toObject().value("code") == QLatin1String("too_large"), status);
+                    m_c->put(m_c->appPath() + QStringLiteral("/preferences"), QJsonObject{}, [this](const QJsonObject &, const QString &, int) { mainJob(); });
                 });
             });
         });

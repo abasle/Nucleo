@@ -2,6 +2,11 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.5.1 (30/11/2026)
+
+Fixed (asked by cremp: the old preferences hold the facility logo as base64, and the report job gets it as a parameter):
+- Requests under `/apps/...` take bodies up to 8 MiB (was 256 KiB): preferences, job parameters, projects. Quick requests stay at 32 MiB; instrument routes stay at 256 KiB. Checked: preferences of 3 MiB stored and 9 MiB refused (example self-test); a job with a 3 MiB parameter (the demo task's new optional `note`) succeeded with all three records agreeing (check-and-repair: 0 issues).
+
 ## 0.5.0 (29/11/2026)
 
 Added (asked by cremp for the exact copy of the old window):

@@ -20,7 +20,7 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 | GET | `/apps` | registered apps: id, name, version, project_model, theme |
 | GET | `/apps/{app}/tasks` | task list (task, title, description) |
 | GET | `/apps/{app}/tasks/{task}` | the task JSON (§7.2) |
-| POST | `/apps/{app}/quick/{name}` | quick request, body = args; `?project=<folder>[&job=J<n>]` runs it in that folder (tools-guide.md §7); body up to 32 MiB (other requests 256 KiB); 30 s |
+| POST | `/apps/{app}/quick/{name}` | quick request, body = args; `?project=<folder>[&job=J<n>]` runs it in that folder (tools-guide.md §7); body up to 32 MiB (other `/apps` requests 8 MiB, the rest 256 KiB); 30 s |
 | GET | `/apps/{app}/files/{root}/{path}` | a file under the registration's `file_roots` folder `{root}`, read as the asking user (at most 256 MiB) |
 | GET | `/apps/{app}/config` | the app's facility settings (§7.1 `config`), read-only |
 | GET, PUT | `/apps/{app}/preferences` | the user's preferences for this app (used by `default_from_prefs`) |
