@@ -203,6 +203,13 @@ for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "
         for lib in $(ldd "$f" 2>/dev/null | awk '/=> \// {print $3}'); do
             root_only "$lib" >/dev/null || { echo "   $f loads a library others can change: $lib"; ok=0; }
         done
+        # unixODBC loads the drivers named in /etc/odbcinst.ini itself (ldd cannot see them).
+        if ldd "$f" 2>/dev/null | grep -q 'libodbc\.so'; then
+            root_only /etc/odbcinst.ini >/dev/null || { echo "   /etc/odbcinst.ini can be changed by others than root"; ok=0; }
+            for drv in $(sed -n 's/^[[:space:]]*Driver[[:space:]]*=[[:space:]]*//p' /etc/odbcinst.ini 2>/dev/null); do
+                root_only "$drv" >/dev/null || { echo "   ODBC driver $drv (from /etc/odbcinst.ini) can be changed by others than root"; ok=0; }
+            done
+        fi
     done < <(find "$prefix" -type f -print0)
     if [ $ok = 1 ]; then
         [ -f "/etc/nucleo/apps/$app.json" ] && cp -a "/etc/nucleo/apps/$app.json" "$STATE/$app.json" || echo "$app" >> "$STATE/added-apps"
