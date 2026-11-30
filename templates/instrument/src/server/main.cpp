@@ -5,8 +5,10 @@
 
 #include "nucleo/app/AppConfig.h"
 #include "nucleo/app/JsonLog.h"
+#include "nucleo/app/LocalLink.h"
 
 #include <QCoreApplication>
+#include <QLocalSocket>
 #include <csignal>
 #include <cstdio>
 
@@ -24,6 +26,16 @@ int main(int argc, char **argv)
     if (!config.load(QStringLiteral("chiller"), app.arguments(), {"data_dir", "device", "nucleo", "log"}, &error)) {
         fprintf(stderr, "chillerd: %s\n", qPrintable(error));
         return 2;
+    }
+    // One server per app and user. Checked before the log opens: a refused second start must not replace the
+    // running server's session marker (its close would then delete it, and a later crash would go unreported).
+    {
+        QLocalSocket probe;
+        probe.connectToServer(nucleo::app::localServerName(QStringLiteral("chiller")));
+        if (probe.waitForConnected(500)) {
+            fprintf(stderr, "chillerd: a chiller server already runs for this user (%s)\n", qPrintable(probe.serverName()));
+            return 1;
+        }
     }
     auto &log = nucleo::app::JsonLog::instance();
     const QString logDir = config.path(config.section("log").value("dir").toString(), config.dataDir() + QStringLiteral("/logs"));

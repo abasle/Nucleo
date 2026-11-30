@@ -4,6 +4,7 @@
 
 #include "nucleo/app/LocalLink.h"
 
+#include <QDir>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -110,6 +111,17 @@ private slots:
     void serverAndCtlEndToEnd()
     {
         QTemporaryDir d;
+        // Kept when the test fails, with its path in the failure message, so the logs and the marker can be read.
+        d.setAutoRemove(false);
+        auto marker = [&] {
+            QFile f(d.filePath("logs/chillerd.session"));
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).trimmed() : QStringLiteral("(none)");
+        };
+        auto where = [&] {
+            return QStringLiteral("folder %1 kept; marker %2; log files %3; kinds %4")
+                .arg(QDir::toNativeSeparators(d.path()), marker(), QDir(d.filePath("logs")).entryList(QDir::Files).join(','),
+                     kinds(d.filePath("logs")).join(','));
+        };
         QFile cfg(d.filePath("chiller.json"));
         QVERIFY(cfg.open(QIODevice::WriteOnly));
         cfg.write(QJsonDocument(QJsonObject{{"data_dir", d.path()}, {"device", QJsonObject{{"type", "simulated"}, {"call_ms", 0}, {"poll_ms", 200}}}})
@@ -140,11 +152,14 @@ private slots:
         ctl.start(CHILLERCTL, {"set_setpoint", "value=99"});
         QVERIFY(ctl.waitForFinished(5000));
         QCOMPARE(ctl.exitCode(), 1);
-        // A second server on the same app and user is refused.
+        // A second server on the same app and user is refused, and leaves the running server's marker and log alone.
+        const QString running = marker();
         QProcess second;
         second.start(CHILLERD, {"--config", d.filePath("chiller.json")});
         QVERIFY(second.waitForFinished(5000));
         QVERIFY(second.exitCode() != 0);
+        QVERIFY2(marker() == running && running != QLatin1String("(none)"), qPrintable(where()));
+        QVERIFY2(!kinds(d.filePath("logs")).contains("previous_session_unclean"), qPrintable(where()));
         QVERIFY(client.callSync("quit", {}, &r, &e));
         QVERIFY(server.waitForFinished(8000));
         QCOMPARE(server.exitCode(), 0);
@@ -152,18 +167,25 @@ private slots:
         QCOMPARE(k.first(), QString("session_start"));
         QCOMPARE(k.last(), QString("session_end"));
         // A run that is killed is reported by the next one.
+        // A new client: `client` may still count itself connected to the run that just quit (its disconnect is
+        // seen only once the event loop runs), and would then return at once, before this run has started.
         server.start(CHILLERD, {"--config", d.filePath("chiller.json")});
         QVERIFY(server.waitForStarted());
-        QTRY_VERIFY_WITH_TIMEOUT(client.connectToServer("chiller", 500, &e), 5000);
+        LocalClient c1;
+        QTRY_VERIFY_WITH_TIMEOUT(c1.connectToServer("chiller", 500, &e), 5000);
+        QVERIFY2(server.state() == QProcess::Running, qPrintable(QStringLiteral("the run to kill ended by itself (exit %1); %2").arg(server.exitCode()).arg(where())));
+        const QString killed = marker();
         server.kill();
         QVERIFY(server.waitForFinished(5000));
+        QVERIFY2(marker() == killed && killed != QLatin1String("(none)"), qPrintable(QStringLiteral("marker after kill; ") + where()));
         server.start(CHILLERD, {"--config", d.filePath("chiller.json")});
         QVERIFY(server.waitForStarted());
-        QTRY_VERIFY_WITH_TIMEOUT(kinds(d.filePath("logs")).contains("previous_session_unclean"), 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(kinds(d.filePath("logs")).contains("previous_session_unclean"), qPrintable(where()), 5000);
         LocalClient c2;
         QTRY_VERIFY_WITH_TIMEOUT(c2.connectToServer("chiller", 500, &e), 5000);
         QVERIFY(c2.callSync("quit", {}, &r, &e));
         QVERIFY(server.waitForFinished(8000));
+        d.setAutoRemove(true); // passed: nothing to keep
     }
 };
 

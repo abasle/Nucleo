@@ -2,6 +2,12 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.5.2 (30/11/2026)
+
+Fixed (found by TemControl building on Windows, MSVC 19.51, Qt 6.8.3):
+- Template instrument `chillerd`: the one-server-per-user check now runs before the log opens. A refused second start used to replace the running server's session marker with its own, log a false `previous_session_unclean`, and delete the marker on exit, so a later crash of the running server went unreported.
+- `tst_chiller`: the run that is killed is now reached through a new client. The old client could still count itself connected to the run that had just quit, so the kill could come before the new run had written its marker (on Linux this was seen once the check above added a probe; it is the likely cause of the Windows failure, not yet confirmed there). The test keeps its folder when it fails and prints its path, the marker and the log kinds; it also checks that a refused second start leaves the marker and the log alone.
+
 ## 0.5.1 (30/11/2026)
 
 Fixed (asked by cremp: the old preferences hold the facility logo as base64, and the report job gets it as a parameter):
