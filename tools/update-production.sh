@@ -6,7 +6,8 @@
 #         -DCMAKE_INSTALL_PREFIX=/opt/nucleo/<version> -DNUCLEO_BUNDLE_QT=ON -DNUCLEO_INSTALL_DEMO=ON
 #   cmake --build <repo>/build-release && (cd <repo>/build-release && ctest)
 #
-#   sudo bash tools/update-production.sh              install <version> next to the old one and switch to it
+#   sudo bash tools/update-production.sh              install the version build-release was built for (its
+#                                                     /opt/nucleo/<version> prefix) next to the old one and switch
 #   sudo bash tools/update-production.sh --apps-only  keep the installed version: configuration, MFF client and the
 #                                                     apps in CREMP_APP / GUIDAMX_APP only (no build needed)
 #   sudo bash tools/update-production.sh --rollback   back to the version before the last switch
@@ -71,10 +72,12 @@ if [ $APPS_ONLY = 1 ]; then
     PREFIX=/opt/nucleo/$VERSION
     [ -x "$PREFIX/bin/nucleo" ] || die "$PREFIX/bin/nucleo is missing"
 else
-    VERSION=$(sed -n 's/^project(Nucleo VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")
-    PREFIX=/opt/nucleo/$VERSION
+    # The version build-release was built for (not the repo's newest): its install prefix, and its program agrees.
     [ -x "$BUILD/src/service/nucleo" ] || die "no release build in $BUILD"
-    grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX\$" "$BUILD/CMakeCache.txt" || die "$BUILD is not configured for $PREFIX (or use --apps-only to keep $CURRENT)"
+    PREFIX=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' "$BUILD/CMakeCache.txt")
+    VERSION=${PREFIX#/opt/nucleo/}
+    [[ "$PREFIX" == /opt/nucleo/* && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$BUILD is configured for '$PREFIX', not /opt/nucleo/<version>"
+    "$BUILD/src/service/nucleo" --version | grep -q "^nucleo $VERSION " || die "$BUILD/src/service/nucleo is not version $VERSION (rebuild it)"
     grep -q 'NUCLEO_BUNDLE_QT:BOOL=ON' "$BUILD/CMakeCache.txt" || die "$BUILD does not bundle Qt"
 fi
 . "$REPO/tools/production-config.sh"

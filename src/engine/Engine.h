@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -166,6 +167,9 @@ private:
     void tablesTick();
     void tableRequestsTick(); // running tasks' readTableNow requests, every second
     // Runs work in its own thread (one per job at a time); done runs in the engine's thread.
+    // Rows from MFF service routes ([service_source.<name>]) for a quick request: done(error, rows by "as").
+    void fetchServiceRows(const QString &app, const QString &user, const QString &quickName, const QJsonArray &reads, const QJsonObject &args,
+                          std::function<void(const QString &, const QJsonObject &)> done);
     void runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
                   const QJsonObject &args, QuickDone done);
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
@@ -202,6 +206,7 @@ private:
     QHash<QString, qint64> m_tablesRetryAt;    // target not reachable: next try (epoch s)
     QHash<QString, QString> m_tablesError;
     QSet<QString> m_tableReads; // "<job key>#<n>" being read
+    QNetworkAccessManager m_net; // service sources
     QHash<QString, ProjectOp> m_ops;   // by id
     QSet<QString> m_busyProjects;      // "<user>/<folder>" with an operation running
     bool checkLocation(const QString &user, const QString &location, QString *canonical, QString *error) const;     // an apply failed while running: the job fails at its end

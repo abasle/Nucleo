@@ -105,6 +105,15 @@ int main(int argc, char **argv)
                 {"one", QuickContext::tableInput(args, "one")}, {"forged", QuickContext::tableInput(args, "forged")}};
         return true;
     });
+    program.addQuick(QStringLiteral("svc"), [](const QuickContext &, const QJsonObject &args, QJsonObject *out, QString *) {
+        *out = {{"projects", QuickContext::tableInput(args, "projects")}, {"f", QuickContext::tableInput(args, "f")}};
+        return true;
+    });
+    for (const char *n : {"svcbroken", "svcmissing"})
+        program.addQuick(QString::fromLatin1(n), [](const QuickContext &, const QJsonObject &, QJsonObject *out, QString *) {
+            *out = {{"ran", true}};
+            return true;
+        });
     program.addQuick(QStringLiteral("broken"), [](const QuickContext &, const QJsonObject &, QJsonObject *out, QString *) {
         *out = {{"ran", true}};
         return true;

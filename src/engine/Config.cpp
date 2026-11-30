@@ -106,6 +106,20 @@ bool Config::loadTableTargets(const QString &path, Config *c, QString *error)
         }
         c->tableTargets.insert(t.name, t);
     }
+    for (const QString &g : s.childGroups()) {
+        if (!g.startsWith(QLatin1String("service_source."))) continue;
+        ServiceSource src;
+        src.name = g.mid(int(qstrlen("service_source.")));
+        src.url = s.value(g + QStringLiteral("/url")).toString();
+        src.tokenFile = s.value(g + QStringLiteral("/token_file")).toString();
+        src.apps = list(s, g + QStringLiteral("/apps"));
+        if (src.name.isEmpty() || !(src.url.startsWith(QLatin1String("http://")) || src.url.startsWith(QLatin1String("https://")))
+            || src.tokenFile.isEmpty() || src.apps.isEmpty()) {
+            if (error) *error = QStringLiteral("%1: [%2] needs url (http or https), token_file and apps").arg(path, g);
+            return false;
+        }
+        c->serviceSources.insert(src.name, src);
+    }
     return true;
 }
 

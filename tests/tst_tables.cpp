@@ -10,6 +10,9 @@
 
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHttpServer>
+#include <QHttpServerResponse>
+#include <QTcpServer>
 #include <QJsonArray>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -34,6 +37,10 @@ class TstTables : public QObject {
     QTemporaryDir m_dir{QStringLiteral(TEST_STORAGE_PARENT "/tables-storage-XXXXXX")};
     std::unique_ptr<Engine> m_engine;
     QString m_user, m_project, m_scanDir;
+    // Plays an MFF service route: POST {"user","app","quick","args"} with the Bearer token -> {"rows": [...]}.
+    QHttpServer m_route;
+    QTcpServer *m_routeTcp = nullptr;
+    QJsonObject m_routeLast;
 
     Job run(const QString &task, const QJsonObject &params, const QString &until)
     {
@@ -100,6 +107,29 @@ private slots:
         sql(QStringLiteral("INSERT INTO t_folders (path, owner, enabled) VALUES ('%1', '%2', 1), ('%3/raw/B', '%2', 0), ('%3/raw/C', 'someone_else', 1)")
                 .arg(m_scanDir, user, m_dir.path()), &e);
         QVERIFY2(e.isEmpty(), qPrintable(e));
+        // The service route and its token.
+        m_route.route("/rows", QHttpServerRequest::Method::Post, [this](const QHttpServerRequest &req) {
+            if (req.value("authorization") != "Bearer route-token-for-the-test")
+                return QHttpServerResponse(QHttpServerResponse::StatusCode::Unauthorized);
+            m_routeLast = QJsonDocument::fromJson(req.body()).object();
+            const QJsonObject a = m_routeLast.value("args").toObject();
+            return QHttpServerResponse(QJsonObject{{"rows", QJsonArray{QJsonObject{{"who", a.value("who")}, {"n", a.value("n")}},
+                                                                        QJsonObject{{"who", a.value("who")}, {"n", 2}}}}});
+        });
+        m_route.route("/fail", QHttpServerRequest::Method::Post, [](const QHttpServerRequest &) {
+            return QHttpServerResponse(QHttpServerResponse::StatusCode::InternalServerError);
+        });
+        m_routeTcp = new QTcpServer(this);
+        QVERIFY(m_routeTcp->listen(QHostAddress::LocalHost, 0) && m_route.bind(m_routeTcp));
+        const QString routeToken = m_dir.path() + "/route.token";
+        QFile rt(routeToken);
+        QVERIFY(rt.open(QIODevice::WriteOnly));
+        rt.write("route-token-for-the-test\n");
+        rt.close();
+        QFile::setPermissions(routeToken, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        const QString routes = QStringLiteral("[service_source.science]\nurl=http://127.0.0.1:%1/rows\ntoken_file=%2\napps=tabletest\n"
+                                              "[service_source.broken]\nurl=http://127.0.0.1:%1/fail\ntoken_file=%2\napps=tabletest\n")
+                                   .arg(m_routeTcp->serverPort()).arg(routeToken);
         // The target: this user's own MariaDB login (unix socket), in a 0600 login file.
         const QString login = m_dir.path() + "/scratch.login";
         QFile lf(login);
@@ -114,9 +144,9 @@ private slots:
                                "[access]\nusers_group=DomainUsers\nadmins=%5\n"
                                "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
                                "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n"
-                               "[table_target.scratch]\nlogin_file=%7\napps=tabletest\nusers=%5\n")
+                               "[table_target.scratch]\nlogin_file=%7\napps=tabletest\nusers=%5\n%8")
                     .arg(m_dir.path(), QStringLiteral(TABLES_APPS_DIR), QStringLiteral(NUCLEO_RUN), QStringLiteral(NUCLEO_LAUNCH), user,
-                         QStringLiteral(PLUGIN_DIR), login).toUtf8());
+                         QStringLiteral(PLUGIN_DIR), login, routes).toUtf8());
         f.close();
         Config c;
         QVERIFY2(Config::load(conf, &c, &e), qPrintable(e));
@@ -302,6 +332,27 @@ private slots:
         quick("write", {{"path", m_scanDir}, {"bad", true}}, &r);
         QCOMPARE(r.code, QStringLiteral("tables_not_recorded"));
         QCOMPARE(sql("SELECT COUNT(*) FROM t_files WHERE name = '" + m_user + "'"), QString("0"));
+    }
+
+    // Rows from an MFF service route (the projects a user may see, answered by Science's own code).
+    void quickRequestsReadAServiceRoute()
+    {
+        Result r;
+        const QString id = sql("SELECT id FROM t_folders WHERE path = '" + m_scanDir + "'");
+        const QJsonObject o = quick("svc", {{"n", 7}, {"id", id.toLongLong()}}, &r);
+        QVERIFY2(r.ok(), qPrintable(r.message));
+        QCOMPARE(o.value("projects").toArray().size(), 2);
+        QCOMPARE(o.value("projects").toArray().first().toObject().value("who").toString(), m_user); // ${user}
+        QCOMPARE(o.value("projects").toArray().first().toObject().value("n").toInt(), 7);            // ${arg:n}
+        QCOMPARE(m_routeLast.value("user").toString(), m_user);
+        QCOMPARE(m_routeLast.value("quick").toString(), QString("svc"));
+        QCOMPARE(o.value("f").toArray().size(), 1); // a table read in the same request
+        quick("svcbroken", {}, &r);
+        QCOMPARE(r.code, QStringLiteral("table_inputs_failed"));
+        QVERIFY2(r.message.contains("answered 500"), qPrintable(r.message));
+        quick("svcmissing", {}, &r);
+        QCOMPARE(r.code, QStringLiteral("table_inputs_failed"));
+        QVERIFY2(r.message.contains("not configured"), qPrintable(r.message));
     }
 
     void cancelledJobHasItsRowsBeforeItSaysCancelled()

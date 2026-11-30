@@ -5,6 +5,15 @@
 
 namespace nucleo {
 
+// [service_source.<name>]: an MFF service route the service asks for rows (e.g. the projects a user may see,
+// answered by the Science module's own code), for quick requests (docs/app-tables.md §3.3).
+struct ServiceSource {
+    QString name;
+    QString url;       // POST {"user", "app", "quick", "args"} -> 200 {"rows": [...]}
+    QString tokenFile; // Bearer token, readable by the service account only
+    QStringList apps;
+};
+
 // [table_target.<name>]: a database the service reads and writes app tables in (docs/app-tables.md).
 struct TableTarget {
     QString name;
@@ -55,6 +64,7 @@ struct Config {
     QString dbPrefix = QStringLiteral("nucleo_"); // MariaDB database name prefix
     QString sourceFile;
     QHash<QString, TableTarget> tableTargets;
+    QHash<QString, ServiceSource> serviceSources;
     qint64 tableInputMaxMb = 4096; // [tables] input_max_mb: a larger table input fails the job
 
     // [table_target.<name>] sections and [tables] of an INI file (nucleo.conf, or --table-targets for nucleo --local).

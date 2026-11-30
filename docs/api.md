@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.12.0)
+# Nucleo web API (version 0.13.0)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 

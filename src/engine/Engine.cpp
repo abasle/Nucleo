@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QFile>
 #include <QJsonDocument>
 #include <QSysInfo>
@@ -903,28 +905,124 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     QJsonObject clean = args;
     clean.remove(QStringLiteral("table_inputs"));
     if (reg->quickTableInputs.contains(name)) {
+        // Service routes first (HTTP, in parallel), then the tables (a worker thread), then the request.
+        QJsonArray tableReads, serviceReads;
+        for (const auto &v : reg->quickTableInputs.value(name))
+            (v.toObject().contains("service") ? serviceReads : tableReads).append(v);
         TableInputsRequest r;
         r.app = app;
         r.tables = reg->appTables;
-        r.inputs = reg->quickTableInputs.value(name);
+        r.inputs = tableReads;
         r.user = user;
         r.args = clean;
         r.admin = isAdmin(user);
         r.config = m_config;
-        auto rows = std::make_shared<QJsonObject>();
-        runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces), [r, rows] { return readQuickInputs(r, rows.get()); },
-                       [=](const TablesOutcome &o) {
-            if (!o.error.isEmpty()) {
-                done(Result::fail(502, "table_inputs_failed", QStringLiteral("%1 quick %2: %3").arg(app, name, o.error)), {});
+        fetchServiceRows(app, user, name, serviceReads, clean, [=](const QString &serviceError, const QJsonObject &serviceRows) {
+            if (!serviceError.isEmpty()) {
+                done(Result::fail(502, "table_inputs_failed", QStringLiteral("%1 quick %2: %3").arg(app, name, serviceError)), {});
                 return;
             }
-            QJsonObject withRows = clean;
-            withRows.insert(QStringLiteral("table_inputs"), *rows);
-            runQuick(reg, user, name, launchArgs, withRows, done);
+            auto rows = std::make_shared<QJsonObject>(serviceRows);
+            if (tableReads.isEmpty()) {
+                QJsonObject withRows = clean;
+                withRows.insert(QStringLiteral("table_inputs"), *rows);
+                runQuick(reg, user, name, launchArgs, withRows, done);
+                return;
+            }
+            runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces), [r, rows] { return readQuickInputs(r, rows.get()); },
+                           [=](const TablesOutcome &o) {
+                if (!o.error.isEmpty()) {
+                    done(Result::fail(502, "table_inputs_failed", QStringLiteral("%1 quick %2: %3").arg(app, name, o.error)), {});
+                    return;
+                }
+                QJsonObject withRows = clean;
+                withRows.insert(QStringLiteral("table_inputs"), *rows);
+                runQuick(reg, user, name, launchArgs, withRows, done);
+            });
         });
         return;
     }
     runQuick(reg, user, name, launchArgs, clean, done);
+}
+
+namespace {
+// "${user}" and "${arg:<name>}" in a service read's args.
+QJsonValue fillPlaceholders(const QJsonValue &v, const QString &user, const QJsonObject &args)
+{
+    if (v.isString()) {
+        const QString s = v.toString();
+        if (s == QLatin1String("${user}")) return user;
+        if (s.startsWith(QLatin1String("${arg:")) && s.endsWith(QLatin1Char('}'))) return args.value(s.mid(6, s.size() - 7));
+        return v;
+    }
+    if (v.isArray()) {
+        QJsonArray a;
+        for (const auto &x : v.toArray()) a.append(fillPlaceholders(x, user, args));
+        return a;
+    }
+    if (v.isObject()) {
+        QJsonObject o = v.toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) it.value() = fillPlaceholders(it.value(), user, args);
+        return o;
+    }
+    return v;
+}
+}
+
+void Engine::fetchServiceRows(const QString &app, const QString &user, const QString &quickName, const QJsonArray &reads, const QJsonObject &args,
+                              std::function<void(const QString &, const QJsonObject &)> done)
+{
+    if (reads.isEmpty()) { done(QString(), {}); return; }
+    struct State { int left; QString error; QJsonObject rows; };
+    auto st = std::make_shared<State>(State{int(reads.size()), {}, {}});
+    auto finishOne = [st, done]() { if (--st->left == 0) done(st->error, st->error.isEmpty() ? st->rows : QJsonObject()); };
+    for (const auto &v : reads) {
+        const QJsonObject in = v.toObject();
+        const QString as = in.value("as").toString();
+        const auto it = m_config.serviceSources.constFind(in.value("service").toString());
+        if (it == m_config.serviceSources.cend() || !it->apps.contains(app)) {
+            if (st->error.isEmpty())
+                st->error = it == m_config.serviceSources.cend()
+                    ? QStringLiteral("service source %1 is not configured on this Nucleo ([service_source.%1])").arg(in.value("service").toString())
+                    : QStringLiteral("app %1 may not use service source %2").arg(app, it->name);
+            finishOne();
+            continue;
+        }
+        QFile tf(it->tokenFile);
+        if (tf.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther)) {
+            if (st->error.isEmpty()) st->error = QStringLiteral("service source %1: its token file may be read by others than its owner (0600 is required)").arg(it->name);
+            finishOne();
+            continue;
+        }
+        if (!tf.open(QIODevice::ReadOnly)) {
+            if (st->error.isEmpty()) st->error = QStringLiteral("service source %1: cannot read its token file").arg(it->name);
+            finishOne();
+            continue;
+        }
+        QNetworkRequest req{QUrl(it->url)};
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        req.setRawHeader("Authorization", "Bearer " + tf.readAll().trimmed());
+        req.setTransferTimeout(15000);
+        const QJsonObject body{{"user", user}, {"app", app}, {"quick", quickName},
+                               {"args", fillPlaceholders(in.value("args").toObject(), user, args).toObject()}};
+        QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+        const QString source = it->name;
+        connect(reply, &QNetworkReply::finished, this, [reply, st, as, source, finishOne] {
+            reply->deleteLater();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray data = reply->readAll();
+            const QJsonObject o = QJsonDocument::fromJson(data).object();
+            if (status != 200 || !o.value("rows").isArray()) {
+                if (st->error.isEmpty())
+                    st->error = QStringLiteral("service source %1 answered %2%3: %4").arg(source).arg(status)
+                                    .arg(reply->error() != QNetworkReply::NoError ? QStringLiteral(" (") + reply->errorString() + QLatin1Char(')') : QString(),
+                                         QString::fromUtf8(data.left(300)));
+            } else {
+                st->rows.insert(as, o.value("rows").toArray());
+            }
+            finishOne();
+        });
+    }
 }
 
 void Engine::runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,

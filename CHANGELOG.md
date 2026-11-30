@@ -2,6 +2,11 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.13.0 (30/11/2026)
+
+Added (master's decision of 30/11/2026: CrystalEye's projects and sharing come from the Science module's own code, not a SQL copy; `app-tables.md` §3.3):
+- `[service_source.<name>]` (url, token_file 0600, apps): an MFF service route. A quick request's `quick_table_inputs` may read `{"service", "as", "args"}`. Nucleo POSTs `{"user", "app", "quick", "args"}` with the Bearer token and passes `rows` on as `args["table_inputs"][<as>]`; any failure fails the request (`502 table_inputs_failed`). `tst_tables` checks it against a route served by the test.
+
 ## 0.12.0 (30/11/2026)
 
 Added (master's request, for CrystalEye's screens; `app-tables.md` §3.2, §4.2):

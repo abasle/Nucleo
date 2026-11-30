@@ -1,6 +1,6 @@
 # App tables: databases an app reads and writes through Nucleo
 
-Version 0.12.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
+Version 0.13.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
 
 The user's rule stays: **a tools program never opens a database** (design §1, §9.2). An app that needs rows from a facility database, or writes rows into one, declares those tables in its registration. Then:
 
@@ -126,6 +126,26 @@ A quick request (a window's screen) gets rows the same way, read by the service 
 - **`admin_sees_all`:** for a Nucleo admin (`[access] admins`), a read marked this way drops its conditions whose value is `"${user}"`, so it gets every row.
 - **A failed read** fails the request with `502 table_inputs_failed`; it never runs with an empty list in place of a failed read.
 - **Who may read:** the target's `apps` and `users` apply to the requesting user, as for jobs.
+
+### 3.3 Rows from an MFF service route (0.13.0)
+
+Some rows must come from an MFF module's own code rather than a table. An example is the projects a user may see, where Science's access rule (group shares, highest grant, admins) stays in one place, as master decided on 30/11/2026. Root names the route in `nucleo.conf`:
+
+```ini
+[service_source.science_projects]
+url=http://127.0.0.1:5000/api/<route>
+token_file=/etc/nucleo/science-route.token   ; 0600, readable by the service account only
+apps=crystaleye
+```
+
+A quick request's `quick_table_inputs` can then hold `{"service": "science_projects", "as": "projects", "args": {"scope": "mine", "who": "${user}"}}`.
+
+- Before the request runs, Nucleo POSTs `{"user": <the requesting user>, "app", "quick", "args": {…}}` with `Authorization: Bearer <token>`, with a timeout of 15 s.
+- `args` takes `${user}` and `${arg:<name>}`.
+- The route answers `200 {"rows": [...]}`, and the rows arrive as `args["table_inputs"]["projects"]`.
+- Any other answer, a route not configured or not allowed for the app, or a token file others can read, fails the request with `502 table_inputs_failed`.
+- Several reads, from routes and tables, can be mixed in one request. The routes are asked in parallel.
+- The route is responsible for its own checks: the user is real and active, and what that user may see.
 
 ## 4. Writing (TaskContext)
 

@@ -147,11 +147,20 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
         QStringList seen;
         for (const auto &v : inputs) {
             const QJsonObject in = v.toObject();
-            const AppTable *t = r.appTable(in.value("table").toString());
             auto fail = [&](const QString &m) {
                 if (error) *error = QStringLiteral("%1: %2: %3").arg(path, owner, m);
                 return false;
             };
+            // Rows from an MFF service route (quick requests only): {"service", "as", "args"}.
+            if (in.contains("service")) {
+                if (!owner.startsWith(QLatin1String("quick_table_inputs"))) return fail(QStringLiteral("\"service\" reads are for quick requests"));
+                const QString as = in.value("as").toString();
+                if (in.value("service").toString().isEmpty() || as.isEmpty()) return fail(QStringLiteral("a service read needs \"service\" and \"as\""));
+                if (seen.contains(as)) return fail(QStringLiteral("%1 is read twice (give each read its own \"as\")").arg(as));
+                seen << as;
+                continue;
+            }
+            const AppTable *t = r.appTable(in.value("table").toString());
             if (!t) return fail(QStringLiteral("\"%1\" is not in app_tables").arg(in.value("table").toString()));
             if (!t->read) return fail(QStringLiteral("%1 is not declared \"read\": true").arg(t->name));
             const QString as = in.value("as").toString(t->name);
