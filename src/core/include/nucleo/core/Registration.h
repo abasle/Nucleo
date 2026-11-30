@@ -29,6 +29,9 @@ struct Registration {
     QString configFile;
     QJsonObject theme;
     QList<AppTable> appTables; // app_tables (docs/app-tables.md)
+    // quick_table_inputs: per quick request, the reads the service makes before running it; the rows reach the
+    // tools program as args["table_inputs"][<as or table>] (docs/app-tables.md §3.2).
+    QHash<QString, QJsonArray> quickTableInputs;
     const AppTable *appTable(const QString &name) const;
     QJsonObject raw;
     QHash<QString, TaskSpec> tasks;

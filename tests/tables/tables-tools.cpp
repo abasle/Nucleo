@@ -99,6 +99,23 @@ public:
 int main(int argc, char **argv)
 {
     ToolsProgram program(QStringLiteral("tabletest"), QStringLiteral("1.0"));
+    // Quick requests with table reads (quick_table_inputs) and table writes (applied by the service).
+    program.addQuick(QStringLiteral("rows"), [](const QuickContext &, const QJsonObject &args, QJsonObject *out, QString *) {
+        *out = {{"mine", QuickContext::tableInput(args, "mine")}, {"filtered", QuickContext::tableInput(args, "filtered")},
+                {"one", QuickContext::tableInput(args, "one")}, {"forged", QuickContext::tableInput(args, "forged")}};
+        return true;
+    });
+    program.addQuick(QStringLiteral("broken"), [](const QuickContext &, const QJsonObject &, QJsonObject *out, QString *) {
+        *out = {{"ran", true}};
+        return true;
+    });
+    program.addQuick(QStringLiteral("write"), [](const QuickContext &ctx, const QJsonObject &args, QJsonObject *out, QString *) {
+        const QJsonObject dir = TaskContext::ref(QStringLiteral("dirs"), {{"path", args.value("path")}, {"member_path", ""}});
+        ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", QJsonObject{{"$user", true}}}, {"size", 1}});
+        if (args.value("bad").toBool()) ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "x"}, {"nosuch", 1}});
+        *out = {{"queued", true}};
+        return true;
+    });
     program.addTask([] { return std::make_unique<ScanTask>(); });
     program.addTask([] { return std::make_unique<MissingTask>(); });
     return program.exec(argc, argv);

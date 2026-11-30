@@ -14,6 +14,7 @@
 #include <QString>
 #include <QSqlError>
 #include <QVariant>
+#include <functional>
 
 namespace nucleo {
 
@@ -51,6 +52,10 @@ public:
     // Rows of a table_inputs entry; writes outPath through a temporary file (never a short file).
     bool readInput(const AppTable &t, const QStringList &columns, const QJsonObject &where, const QString &outPath, qint64 maxBytes,
                    qint64 *rows, QString *error);
+    // The same rows, into *out (a quick request's reads, small).
+    bool selectRows(const AppTable &t, const QStringList &columns, const QJsonObject &where, qint64 maxBytes, QJsonArray *out, QString *error);
+    // The user {"$user": true} stands for: the job's or quick request's user.
+    void setUser(const QString &user) { m_user = user; }
     qint64 upserted() const { return m_upserted; }
     qint64 updated() const { return m_updated; }
 
@@ -66,6 +71,8 @@ private:
     QString typeOf(const AppTable &t, const QString &column) const;
     bool value(const AppTable &t, const QString &column, const QJsonValue &v, QVariant *out, QString *error);
     bool resolveRef(const QJsonObject &ref, QVariant *id, QString *error);
+    bool readRows(const AppTable &t, const QStringList &columns, const QJsonObject &where,
+                  const std::function<bool(const QJsonObject &, QString *)> &sink, QString *error);
     bool where(const AppTable &t, const QJsonObject &w, QString *sql, QVariantList *binds, QString *error);
     void equality(const AppTable &t, const QString &column, const QVariant &v, QStringList *conds, QVariantList *binds) const;
     void hashedConditions(const AppTable &t, const QHash<QString, QVariant> &equal, QStringList *conds, QVariantList *binds) const;
@@ -87,6 +94,7 @@ private:
     QStringList m_temporary;
     int m_temporaryCount = 0;
     qint64 m_upserted = 0;
+    QString m_user;
     qint64 m_updated = 0;
 };
 
@@ -117,9 +125,17 @@ struct TableInputsRequest {
     QJsonArray inputs;
     QJsonObject params;
     QString user, project, job;
+    QJsonObject args;   // a quick request's arguments: "${arg:<name>}"
+    bool admin = false; // the user is a Nucleo admin: reads marked "admin_sees_all" drop their "${user}" conditions
     Config config;
 };
 TablesOutcome readTableInputs(const TableInputsRequest &request);
+// quick_table_inputs of a quick request: the rows of each read into *rows[<as or table>].
+TablesOutcome readQuickInputs(const TableInputsRequest &request, QJsonObject *rows);
+// A quick request's table writes (its answer's "_table_writes"): all applied, or none (one transaction per target).
+// On success, outcome.offset is the number of rows upserted or updated.
+TablesOutcome applyQuickWrites(const QString &app, const QString &user, const QList<AppTable> &tables, const Config &config,
+                               const QJsonArray &ops);
 
 // A running task's request for a fresh read (TaskContext::readTableNow): table_request_<n>.json in the job folder.
 // Writes table_reply_<n>.jsonl (the rows) and then table_reply_<n>.json ({"ok", "rows"} or {"ok": false, "error"}).

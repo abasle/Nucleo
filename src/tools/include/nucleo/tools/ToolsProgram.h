@@ -2,6 +2,7 @@
 #include "nucleo/tools/Task.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <functional>
@@ -16,6 +17,24 @@ struct QuickContext {
     QString appConfig;  // the registration's "config" file (NUCLEO_APP_CONFIG), else empty
     QString user;       // the user it runs as
     QString userAppDir; // $HOME/.config/nucleo/<app>: the user's own settings and secrets (TaskContext::userAppDir)
+
+    // App tables (docs/app-tables.md §3.2, §4.2). Rows the service read before the request (quick_table_inputs),
+    // by "as" (or table) name; empty when the read matched nothing.
+    static QJsonArray tableInput(const QJsonObject &args, const QString &name)
+    {
+        return args.value(QStringLiteral("table_inputs")).toObject().value(name).toArray();
+    }
+    // Writes the service applies in one transaction once the request returns true, before it answers (a manual
+    // score per key press). Values as in TaskContext: plain JSON, TaskContext::ref(...), now(), or {"$user": true}.
+    void tableUpsert(const QString &table, const QJsonObject &row) const
+    {
+        m_tableOps->append(QJsonObject{{"op", "upsert"}, {"table", table}, {"row", row}});
+    }
+    void tableUpdate(const QString &table, const QJsonObject &set, const QJsonObject &where) const
+    {
+        m_tableOps->append(QJsonObject{{"op", "update"}, {"table", table}, {"set", set}, {"where", where}});
+    }
+    std::shared_ptr<QJsonArray> m_tableOps = std::make_shared<QJsonArray>(); // for ToolsProgram
 };
 
 // Returns true and fills *result, or false and sets *error.

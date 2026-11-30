@@ -1,6 +1,6 @@
 # App tables: databases an app reads and writes through Nucleo
 
-Version 0.9.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
+Version 0.12.0 (30/11/2026). Design §16 Q2, extended at master's request for guida-mx (mff-mx's raw-data tables) and CREMP (mff_module_cryoem's).
 
 The user's rule stays: **a tools program never opens a database** (design §1, §9.2). An app that needs rows from a facility database, or writes rows into one, declares those tables in its registration. Then:
 
@@ -107,6 +107,26 @@ if (!ctx.readTableNow("places", {"kind", "path"}, {{"removed_at", QJsonValue()}}
 - The files are removed afterwards. Only tables declared `"read": true`.
 - This works only for a job the service runs, not for `try`.
 
+### 3.2 Quick requests (0.12.0)
+
+A quick request (a window's screen) gets rows the same way, read by the service just before the request runs:
+
+```json
+"quick_table_inputs": {
+  "plates.list": [{"table": "links", "columns": ["barcode", "project_id"], "where": {"removed_at": null}},
+                  {"table": "access", "as": "my_access", "columns": ["project_id", "access"],
+                   "where": {"username": "${user}"}, "admin_sees_all": true}],
+  "plate.location": [{"table": "links", "columns": ["barcode", "source_ref"], "where": {"barcode": "${arg:barcode}", "removed_at": null}}]
+}
+```
+
+- **Rows** arrive as `args["table_inputs"][<as, or the table's name>]`, a JSON array, empty when nothing matched. In the tools program: `QuickContext::tableInput(args, "my_access")`.
+- **Forged rows:** whatever a client sends as `table_inputs` is dropped.
+- **Values in `where`:** `${user}` is the requesting user; `${arg:<name>}` is a top-level value of the request's arguments.
+- **`admin_sees_all`:** for a Nucleo admin (`[access] admins`), a read marked this way drops its conditions whose value is `"${user}"`, so it gets every row.
+- **A failed read** fails the request with `502 table_inputs_failed`; it never runs with an empty list in place of a failed read.
+- **Who may read:** the target's `apps` and `users` apply to the requesting user, as for jobs.
+
 ## 4. Writing (TaskContext)
 
 | Call | Line in `tables.jsonl` |
@@ -122,6 +142,7 @@ Values may also be:
   - Key values may themselves be `$ref`s, at any depth. `null` is a key value too (`IS NULL`).
   - A reference that finds no row, or more than one, refuses the batch.
 - `TaskContext::now()`, which gives `{"$now":true}`: the service's UTC time when the line is applied.
+- `{"$user": true}` (text columns, 0.12.0): the Unix user the job or quick request runs as (the MFF username), filled by the service. A task cannot write another name this way.
 
 **Datetimes:**
 - **Written** as `YYYY-MM-DDTHH:MM:SS[.ffffff]` followed by `Z` or `±HH:MM`. They are converted to UTC. A time with no zone is refused.
@@ -131,6 +152,19 @@ Values may also be:
 **Other types:**
 - Integers are exact to 64 bits.
 - `null` is SQL NULL, both ways.
+
+### 4.2 Writing from a quick request (0.12.0)
+
+For interactive writes, such as a manual score per key press or a one-click mark, the quick request queues them, and the service applies them before it answers:
+
+```cpp
+ctx.tableUpsert("scores", {{"plate_id", id}, {"drop", d}, {"score", s}, {"scored_by", QJsonObject{{"$user", true}}}});
+ctx.tableUpdate("links", {{"removed_at", TaskContext::now()}}, {{"barcode", b}});
+```
+
+- When the handler returns true, the service applies every write in one transaction per target, then answers with the handler's result plus `"table_writes": {"rows": n}`.
+- A refused write (an unknown column, a wrong value, a reference with no row, or the target or user not allowed) writes nothing at all, and the request answers `502 tables_not_recorded` with the reason.
+- The cost is one start of the tools program plus the transaction, about the same as any quick request; no job is made.
 
 ## 5. Conditions (`where`)
 

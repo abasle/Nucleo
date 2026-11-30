@@ -31,6 +31,7 @@ constexpr int kMaxPlaceholders = 60000;   // MariaDB allows 65535 per statement
 QString q(const QString &identifier) { return QLatin1Char('`') + identifier + QLatin1Char('`'); }
 bool isRef(const QJsonValue &v) { return v.isObject() && v.toObject().contains("$ref"); }
 bool isNow(const QJsonValue &v) { return v.isObject() && v.toObject().contains("$now"); }
+bool isUser(const QJsonValue &v) { return v.isObject() && v.toObject().contains("$user"); }
 QVariant nullOf(const QString &type)
 {
     if (type == QLatin1String("integer") || type == QLatin1String("bool")) return QVariant(QMetaType(QMetaType::LongLong));
@@ -267,6 +268,13 @@ bool TableSession::value(const AppTable &t, const QString &column, const QJsonVa
         *out = nowSql();
         return true;
     }
+    if (v.isObject() && v.toObject().contains("$user")) {
+        // The user the job or quick request runs as, filled by the service: a task cannot write another name.
+        if (type != QLatin1String("text")) return bad(QStringLiteral("$user is for text columns"));
+        if (m_user.isEmpty()) return bad(QStringLiteral("$user: no user known here"));
+        *out = m_user;
+        return true;
+    }
     if (type == QLatin1String("text")) {
         if (!v.isString()) return bad(QStringLiteral("a string is expected"));
         *out = v.toString();
@@ -408,7 +416,7 @@ bool TableSession::where(const AppTable &t, const QJsonObject &w, QString *sql, 
             return false;
         }
         const QJsonValue spec = it.value();
-        if (spec.isObject() && !isRef(spec) && !isNow(spec)) {
+        if (spec.isObject() && !isRef(spec) && !isNow(spec) && !isUser(spec)) {
             const QJsonObject o = spec.toObject();
             if (o.size() != 1) {
                 if (error) *error = QStringLiteral("%1.%2: one operator per column (ne, lt, le, gt, ge, in, not_in, in_table, not_in_table, is_null, after)").arg(t.name, col);
@@ -653,8 +661,8 @@ bool TableSession::apply(const QJsonObject &line, QString *error)
     return false;
 }
 
-bool TableSession::readInput(const AppTable &t, const QStringList &columns, const QJsonObject &w, const QString &outPath, qint64 maxBytes,
-                             qint64 *rows, QString *error)
+bool TableSession::readRows(const AppTable &t, const QStringList &columns, const QJsonObject &w,
+                            const std::function<bool(const QJsonObject &, QString *)> &sink, QString *error)
 {
     QStringList select;
     for (const QString &c : columns)
@@ -664,15 +672,7 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
     if (!w.isEmpty() && !where(t, w, &cond, &binds, error)) { dropTemporary(); return false; }
     const QString sql = QStringLiteral("SELECT %1 FROM %2%3").arg(select.join(QStringLiteral(", ")), q(t.table),
                                                                   cond.isEmpty() ? QString() : QStringLiteral(" WHERE ") + cond);
-    const QString part = outPath + QStringLiteral(".part");
-    QFile out(part);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error) *error = QStringLiteral("cannot write %1: %2").arg(part, out.errorString());
-        dropTemporary();
-        return false;
-    }
     bool ok = true;
-    qint64 n = 0;
     {
         QSqlQuery query(QSqlDatabase::database(m_connection, false));
         query.setForwardOnly(true);
@@ -705,16 +705,7 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
                 } else j = v.toString();
                 row.insert(columns.at(i), j);
             }
-            if (!ok) break;
-            const QByteArray line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
-            if (out.write(line) != line.size()) {
-                ok = false;
-                if (error) *error = QStringLiteral("cannot write %1: %2").arg(part, out.errorString());
-            } else if (out.size() > maxBytes) {
-                ok = false;
-                if (error) *error = QStringLiteral("read %1: more than %2 MiB ([tables] input_max_mb)").arg(t.name).arg(maxBytes / (1024 * 1024));
-            }
-            ++n;
+            if (ok) ok = sink(row, error);
         }
         if (ok && query.lastError().isValid()) {
             ok = false;
@@ -723,6 +714,32 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
         }
     }
     dropTemporary();
+    return ok;
+}
+
+bool TableSession::readInput(const AppTable &t, const QStringList &columns, const QJsonObject &w, const QString &outPath, qint64 maxBytes,
+                             qint64 *rows, QString *error)
+{
+    const QString part = outPath + QStringLiteral(".part");
+    QFile out(part);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = QStringLiteral("cannot write %1: %2").arg(part, out.errorString());
+        return false;
+    }
+    qint64 n = 0;
+    bool ok = readRows(t, columns, w, [&](const QJsonObject &row, QString *e) {
+        const QByteArray line = QJsonDocument(row).toJson(QJsonDocument::Compact) + '\n';
+        if (out.write(line) != line.size()) {
+            if (e) *e = QStringLiteral("cannot write %1: %2").arg(part, out.errorString());
+            return false;
+        }
+        if (out.size() > maxBytes) {
+            if (e) *e = QStringLiteral("read %1: more than %2 MiB ([tables] input_max_mb)").arg(t.name).arg(maxBytes / (1024 * 1024));
+            return false;
+        }
+        ++n;
+        return true;
+    }, error);
     out.close();
     if (ok) {
         QFile::remove(outPath);
@@ -732,6 +749,21 @@ bool TableSession::readInput(const AppTable &t, const QStringList &columns, cons
     if (!ok) QFile::remove(part);
     if (ok && rows) *rows = n;
     return ok;
+}
+
+bool TableSession::selectRows(const AppTable &t, const QStringList &columns, const QJsonObject &w, qint64 maxBytes, QJsonArray *out,
+                              QString *error)
+{
+    qint64 bytes = 0;
+    return readRows(t, columns, w, [&](const QJsonObject &row, QString *e) {
+        bytes += QJsonDocument(row).toJson(QJsonDocument::Compact).size();
+        if (bytes > maxBytes) {
+            if (e) *e = QStringLiteral("read %1: more than %2 MiB").arg(t.name).arg(maxBytes / (1024 * 1024));
+            return false;
+        }
+        out->append(row);
+        return true;
+    }, error);
 }
 
 namespace {
@@ -744,6 +776,8 @@ QJsonValue substitute(const QJsonValue &v, const TableInputsRequest &r)
         if (s == QLatin1String("${job}")) return r.job;
         if (s.startsWith(QLatin1String("${param:")) && s.endsWith(QLatin1Char('}')))
             return r.params.value(s.mid(8, s.size() - 9));
+        if (s.startsWith(QLatin1String("${arg:")) && s.endsWith(QLatin1Char('}')))
+            return r.args.value(s.mid(6, s.size() - 7));
         return v;
     }
     if (v.isArray()) {
@@ -776,6 +810,7 @@ TablesOutcome readTableInputs(const TableInputsRequest &r)
         auto &s = sessions[t->target];
         if (!s) {
             s = std::make_shared<TableSession>(r.config.tableTargets.value(t->target), r.tables);
+            s->setUser(r.user);
             if (!s->open(&out.error)) { out.connectionError = s->connectionError(); return out; }
         }
         QStringList columns;
@@ -788,6 +823,78 @@ TablesOutcome readTableInputs(const TableInputsRequest &r)
             return out;
         }
     }
+    return out;
+}
+
+TablesOutcome readQuickInputs(const TableInputsRequest &r, QJsonObject *rows)
+{
+    TablesOutcome out;
+    QHash<QString, std::shared_ptr<TableSession>> sessions;
+    for (const auto &v : r.inputs) {
+        const QJsonObject in = v.toObject();
+        const QString name = in.value("table").toString();
+        const AppTable *t = nullptr;
+        for (const AppTable &x : r.tables)
+            if (x.name == name) t = &x;
+        if (!t) { out.error = QStringLiteral("quick_table_inputs: %1 is not an app table").arg(name); return out; }
+        const QString problem = tableTargetProblem(r.config, r.app, t->target, r.user);
+        if (!problem.isEmpty()) { out.error = problem; return out; }
+        auto &s = sessions[t->target];
+        if (!s) {
+            s = std::make_shared<TableSession>(r.config.tableTargets.value(t->target), r.tables);
+            s->setUser(r.user);
+            if (!s->open(&out.error)) { out.connectionError = s->connectionError(); return out; }
+        }
+        QStringList columns;
+        for (const auto &c : in.value("columns").toArray()) columns << c.toString();
+        QJsonObject where = in.value("where").toObject();
+        // A Nucleo admin (namlb, who may view as any user) gets every row: conditions on "${user}" are dropped.
+        if (r.admin && in.value("admin_sees_all").toBool())
+            for (const QString &k : where.keys())
+                if (where.value(k) == QLatin1String("${user}")) where.remove(k);
+        where = substitute(where, r).toObject();
+        QJsonArray got;
+        if (!s->selectRows(*t, columns, where, r.config.tableInputMaxMb * 1024 * 1024, &got, &out.error)) {
+            out.connectionError = s->connectionError();
+            return out;
+        }
+        rows->insert(in.value("as").toString(t->name), got);
+    }
+    return out;
+}
+
+TablesOutcome applyQuickWrites(const QString &app, const QString &user, const QList<AppTable> &tables, const Config &config,
+                               const QJsonArray &ops)
+{
+    TablesOutcome out;
+    QHash<QString, std::shared_ptr<TableSession>> sessions;
+    QString error;
+    for (const auto &v : ops) {
+        const QJsonObject op = v.toObject();
+        const AppTable *t = nullptr;
+        for (const AppTable &x : tables)
+            if (x.name == op.value("table").toString()) t = &x;
+        if (!t) { error = QStringLiteral("%1 is not an app table of %2").arg(op.value("table").toString(), app); break; }
+        if (!sessions.contains(t->target)) {
+            const QString problem = tableTargetProblem(config, app, t->target, user);
+            if (!problem.isEmpty()) { error = problem; break; }
+        }
+        auto &s = sessions[t->target];
+        if (!s) {
+            s = std::make_shared<TableSession>(config.tableTargets.value(t->target), tables);
+            s->setUser(user);
+            if (!s->open(&error)) { out.connectionError = s->connectionError(); break; }
+        }
+        if (!s->begin(&error) || !s->apply(op, &error)) { out.connectionError = s->connectionError(); break; }
+    }
+    // All or nothing (per target): one transaction each.
+    for (auto &s : sessions)
+        if (error.isEmpty() && !s->commit(&error)) out.connectionError = s->connectionError();
+    if (!error.isEmpty()) for (auto &s : sessions) s->rollback();
+    qint64 u = 0, d = 0;
+    for (auto &s : sessions) { u += s->upserted(); d += s->updated(); }
+    out.error = error;
+    out.offset = u + d;
     return out;
 }
 
@@ -815,6 +922,7 @@ TablesOutcome readTableNow(const TableReadNow &r)
         if (out.error.isEmpty()) out.error = tableTargetProblem(r.config, r.app, t->target, r.user);
         if (out.error.isEmpty()) {
             TableSession s(r.config.tableTargets.value(t->target), r.tables);
+            s.setUser(r.user);
             qint64 rows = 0;
             if (!s.open(&out.error) || !s.readInput(*t, columns, req.value("where").toObject(), reply + QStringLiteral(".jsonl"),
                                                      r.config.tableInputMaxMb * 1024 * 1024, &rows, &out.error))
@@ -913,6 +1021,7 @@ TablesOutcome applyTables(const TablesApply &r)
         auto &s = sessions[t->target];
         if (!s) {
             s = std::make_shared<TableSession>(r.config.tableTargets.value(t->target), r.tables);
+            s->setUser(r.user);
             if (!s->open(&error)) { out.connectionError = s->connectionError(); break; }
         }
         if (!s->begin(&error) || !s->apply(line, &error)) { out.connectionError = s->connectionError(); break; }

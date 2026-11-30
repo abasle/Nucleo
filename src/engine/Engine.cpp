@@ -885,7 +885,6 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
     if (!m_launcher.canActFor(user, &e)) { done(Result::fail(403, "forbidden", e), {}); return; }
     // The arguments go on stdin: a command-line argument is limited to 128 KiB on Linux.
     QStringList launchArgs{QStringLiteral("quick"), QStringLiteral("--app"), app, QStringLiteral("--name"), name};
-    const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
     if (!folder.isEmpty()) {
         Project project;
         if (Result r = loadProject(app, user, folder, &project); !r.ok()) { done(r, {}); return; }
@@ -900,6 +899,39 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
         done(Result::fail(400, "bad_request", QStringLiteral("job needs project")), {});
         return;
     }
+    // Table rows reach the tools program only from the service: whatever a client sent as "table_inputs" goes.
+    QJsonObject clean = args;
+    clean.remove(QStringLiteral("table_inputs"));
+    if (reg->quickTableInputs.contains(name)) {
+        TableInputsRequest r;
+        r.app = app;
+        r.tables = reg->appTables;
+        r.inputs = reg->quickTableInputs.value(name);
+        r.user = user;
+        r.args = clean;
+        r.admin = isAdmin(user);
+        r.config = m_config;
+        auto rows = std::make_shared<QJsonObject>();
+        runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces), [r, rows] { return readQuickInputs(r, rows.get()); },
+                       [=](const TablesOutcome &o) {
+            if (!o.error.isEmpty()) {
+                done(Result::fail(502, "table_inputs_failed", QStringLiteral("%1 quick %2: %3").arg(app, name, o.error)), {});
+                return;
+            }
+            QJsonObject withRows = clean;
+            withRows.insert(QStringLiteral("table_inputs"), *rows);
+            runQuick(reg, user, name, launchArgs, withRows, done);
+        });
+        return;
+    }
+    runQuick(reg, user, name, launchArgs, clean, done);
+}
+
+void Engine::runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
+                      const QJsonObject &args, QuickDone done)
+{
+    const QString app = reg->app;
+    const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
     auto *p = new QProcess(this);
     m_launcher.setup(*p, user, launchArgs, QDir::tempPath());
     auto timer = new QTimer(p);
@@ -920,7 +952,23 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
                               {{"exit_code", code}}), {});
             return;
         }
-        done({}, d.object());
+        QJsonObject result = d.object();
+        const QJsonArray writes = result.take(QStringLiteral("_table_writes")).toArray();
+        if (writes.isEmpty()) { done({}, result); return; }
+        // The request's table writes, all or none, before the answer (a score per key press).
+        const QList<AppTable> tables = reg->appTables;
+        const Config config = m_config;
+        runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces),
+                       [app, user, tables, config, writes] { return applyQuickWrites(app, user, tables, config, writes); },
+                       [=](const TablesOutcome &o) {
+            if (!o.error.isEmpty()) {
+                done(Result::fail(502, "tables_not_recorded", QStringLiteral("%1 quick %2: nothing written: %3").arg(app, name, o.error)), {});
+                return;
+            }
+            QJsonObject answer = result;
+            answer.insert(QStringLiteral("table_writes"), QJsonObject{{"rows", double(o.offset)}});
+            done({}, answer);
+        });
     });
     connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError pe) {
         if (pe != QProcess::FailedToStart) return;

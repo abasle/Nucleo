@@ -111,7 +111,7 @@ private slots:
         QFile f(conf);
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write(QStringLiteral("[storage]\nroot=%1/storage\n[apps]\nregistration_dirs=%2\n[local]\nmax_cpus=4\nmax_jobs=4\n"
-                               "[access]\nusers_group=DomainUsers\n"
+                               "[access]\nusers_group=DomainUsers\nadmins=%5\n"
                                "[mariadb]\nuser=%5\nsocket=/run/mysqld/mysqld.sock\ndatabase_prefix=nucleodev_test_\n"
                                "[paths]\nnucleo_run=%3\nnucleo_launch=%4\nplugins=%6\n"
                                "[table_target.scratch]\nlogin_file=%7\napps=tabletest\nusers=%5\n")
@@ -264,6 +264,46 @@ private slots:
     }
 
     // A cancelled job passes through finishing while its committed rows are applied (app-tables.md §6).
+    QJsonObject quick(const QString &name, const QJsonObject &args, Result *result = nullptr)
+    {
+        bool done = false;
+        QJsonObject out;
+        Result r;
+        m_engine->quick("tabletest", m_user, name, args, [&](const Result &res, const QJsonObject &o) { r = res; out = o; done = true; });
+        QTest::qWaitFor([&] { return done; }, 30000);
+        if (result) *result = r;
+        return out;
+    }
+
+    // Quick requests read tables before they run (quick_table_inputs) and write through the service.
+    void quickRequestsReadAndWrite()
+    {
+        Result r;
+        const QString id = sql("SELECT id FROM t_folders WHERE path = '" + m_scanDir + "'");
+        const QJsonObject o = quick("rows", {{"id", id.toLongLong()}, {"table_inputs", QJsonObject{{"forged", QJsonArray{1, 2}}}}}, &r);
+        QVERIFY2(r.ok(), qPrintable(r.message));
+        // m_user is an admin here: "admin_sees_all" drops the ${user} condition; without it the rows are the user's.
+        QCOMPARE(QString::number(o.value("mine").toArray().size()), sql("SELECT COUNT(*) FROM t_folders"));
+        QCOMPARE(QString::number(o.value("filtered").toArray().size()), sql("SELECT COUNT(*) FROM t_folders WHERE owner = '" + m_user + "'"));
+        QVERIFY(o.value("filtered").toArray().size() < o.value("mine").toArray().size());
+        QCOMPARE(o.value("one").toArray().size(), 1);                              // ${arg:id}
+        QCOMPARE(o.value("one").toArray().first().toObject().value("path").toString(), m_scanDir);
+        QVERIFY(o.value("forged").toArray().isEmpty());                             // a client's table_inputs never arrive
+        quick("broken", {}, &r);
+        QCOMPARE(r.code, QStringLiteral("table_inputs_failed"));                    // a failed read: the request does not run
+        QVERIFY2(r.message.contains("not configured"), qPrintable(r.message));
+        // Writes: applied before the answer; {"$user"} is the requesting user; a refused row writes nothing at all.
+        const QJsonObject w = quick("write", {{"path", m_scanDir}}, &r);
+        QVERIFY2(r.ok(), qPrintable(r.message));
+        QCOMPARE(w.value("table_writes").toObject().value("rows").toInt(), 1);
+        QVERIFY(!w.contains("_table_writes"));
+        QCOMPARE(sql("SELECT COUNT(*) FROM t_files WHERE name = '" + m_user + "' AND size = 1"), QString("1"));
+        sql("DELETE FROM t_files WHERE name = '" + m_user + "'");
+        quick("write", {{"path", m_scanDir}, {"bad", true}}, &r);
+        QCOMPARE(r.code, QStringLiteral("tables_not_recorded"));
+        QCOMPARE(sql("SELECT COUNT(*) FROM t_files WHERE name = '" + m_user + "'"), QString("0"));
+    }
+
     void cancelledJobHasItsRowsBeforeItSaysCancelled()
     {
         const Job j = run("scan", {{"mode", "wait_cancel"}}, "running");

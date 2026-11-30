@@ -166,6 +166,8 @@ private:
     void tablesTick();
     void tableRequestsTick(); // running tasks' readTableNow requests, every second
     // Runs work in its own thread (one per job at a time); done runs in the engine's thread.
+    void runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
+                  const QJsonObject &args, QuickDone done);
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
     TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
     void cancelThroughFinishing(Active *a);

@@ -2,6 +2,17 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.12.0 (30/11/2026)
+
+Added (master's request, for CrystalEye's screens; `app-tables.md` §3.2, §4.2):
+- **Quick requests read tables:** `quick_table_inputs` in the registration. The service reads before the request runs and passes the rows as `args["table_inputs"][<as or table>]` (`QuickContext::tableInput`).
+  - `where` takes `${user}` and `${arg:<name>}`.
+  - `"as"` names a read, so a table can be read twice.
+  - `"admin_sees_all"` drops `${user}` conditions for Nucleo admins.
+  - A client-sent `table_inputs` is dropped. A failed read answers `502 table_inputs_failed`.
+- **Quick requests write tables:** `QuickContext::tableUpsert` / `tableUpdate`. The service applies them in one transaction before it answers (`"table_writes": {"rows"}`). A refused write writes nothing (`502 tables_not_recorded`).
+- **`{"$user": true}`:** a text value the service fills with the job's or request's user (for mff-crystaleye's `linked_by_name`).
+
 ## 0.11.1 (30/11/2026)
 
 Fixed (found by cremp):

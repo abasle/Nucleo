@@ -141,19 +141,22 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
         }
         r.appTables << t;
     }
-    for (const TaskSpec &spec : std::as_const(r.tasks)) {
+    // A list of table reads (a task's table_inputs, a quick request's quick_table_inputs): declared, readable tables
+    // and columns; each result has its own name ("as", else the table's).
+    auto checkInputs = [&](const QJsonArray &inputs, const QString &owner) {
         QStringList seen;
-        for (const auto &v : spec.tableInputs) {
+        for (const auto &v : inputs) {
             const QJsonObject in = v.toObject();
             const AppTable *t = r.appTable(in.value("table").toString());
             auto fail = [&](const QString &m) {
-                if (error) *error = QStringLiteral("%1: task %2: table_inputs: %3").arg(path, spec.task, m);
+                if (error) *error = QStringLiteral("%1: %2: %3").arg(path, owner, m);
                 return false;
             };
             if (!t) return fail(QStringLiteral("\"%1\" is not in app_tables").arg(in.value("table").toString()));
             if (!t->read) return fail(QStringLiteral("%1 is not declared \"read\": true").arg(t->name));
-            if (seen.contains(t->name)) return fail(QStringLiteral("%1 is read twice").arg(t->name));
-            seen << t->name;
+            const QString as = in.value("as").toString(t->name);
+            if (seen.contains(as)) return fail(QStringLiteral("%1 is read twice (give each read its own \"as\")").arg(as));
+            seen << as;
             const QJsonArray cols = in.value("columns").toArray();
             if (cols.isEmpty()) return fail(QStringLiteral("%1: \"columns\" is empty").arg(t->name));
             for (const auto &c : cols)
@@ -164,6 +167,18 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
                 if (!t->hasColumn(it.key()) && it.key() != t->idColumn)
                     return fail(QStringLiteral("%1: where column %2 is not declared").arg(t->name, it.key()));
         }
+        return true;
+    };
+    for (const TaskSpec &spec : std::as_const(r.tasks))
+        if (!checkInputs(spec.tableInputs, QStringLiteral("task %1: table_inputs").arg(spec.task))) return false;
+    const QJsonObject quickInputs = o.value("quick_table_inputs").toObject();
+    for (auto it = quickInputs.begin(); it != quickInputs.end(); ++it) {
+        if (!r.quickRequests.contains(it.key())) {
+            if (error) *error = QStringLiteral("%1: quick_table_inputs: %2 is not in quick_requests").arg(path, it.key());
+            return false;
+        }
+        if (!checkInputs(it.value().toArray(), QStringLiteral("quick_table_inputs %1").arg(it.key()))) return false;
+        r.quickTableInputs.insert(it.key(), it.value().toArray());
     }
     if (r.projectModel == QLatin1String("main_job") && !r.tasks.contains(r.mainTask)) {
         if (error) *error = QStringLiteral("%1: project_model main_job needs main_task naming one of its tasks").arg(path);

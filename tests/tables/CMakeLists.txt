@@ -10,6 +10,13 @@ file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/apps-tables/tabletest.json CONTENT "{
   \"tools_program\": \"$<TARGET_FILE:tables-tools>\",
   \"tasks_dir\": \"${CMAKE_CURRENT_SOURCE_DIR}/tasks\",
   \"project_model\": \"many_jobs\",
+  \"quick_requests\": [\"rows\", \"broken\", \"write\"],
+  \"quick_table_inputs\": {
+    \"rows\": [{\"table\": \"folders\", \"as\": \"mine\", \"columns\": [\"id\", \"owner\"], \"where\": {\"owner\": \"\${user}\"}, \"admin_sees_all\": true},
+             {\"table\": \"folders\", \"as\": \"filtered\", \"columns\": [\"id\", \"owner\"], \"where\": {\"owner\": \"\${user}\"}},
+             {\"table\": \"folders\", \"as\": \"one\", \"columns\": [\"id\", \"path\"], \"where\": {\"id\": \"\${arg:id}\"}}],
+    \"broken\": [{\"table\": \"nowhere\", \"columns\": [\"x\"]}]
+  },
   \"app_tables\": [
     {\"name\": \"folders\", \"target\": \"scratch\", \"table\": \"t_folders\", \"read\": true, \"write\": \"update\",
      \"columns\": {\"id\": \"integer\", \"path\": \"text\", \"owner\": \"text\", \"enabled\": \"integer\", \"scan_state\": \"text\",

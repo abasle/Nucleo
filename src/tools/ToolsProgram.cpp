@@ -197,6 +197,8 @@ int ToolsProgram::quick(const QString &name, const QString &argsJson, const QStr
         printJson({{"error", error}});
         return TaskFailed;
     }
+    // Table writes go to the service with the answer; it applies them (or refuses them all) before it replies.
+    if (!ctx.m_tableOps->isEmpty()) result.insert("_table_writes", *ctx.m_tableOps);
     printJson(result);
     return Success;
 }
