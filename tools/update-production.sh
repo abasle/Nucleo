@@ -7,6 +7,8 @@
 #   cmake --build <repo>/build-release && (cd <repo>/build-release && ctest)
 #
 #   sudo bash tools/update-production.sh              install <version> next to the old one and switch to it
+#   sudo bash tools/update-production.sh --apps-only  keep the installed version: configuration, MFF client and the
+#                                                     apps in CREMP_APP / GUIDAMX_APP only (no build needed)
 #   sudo bash tools/update-production.sh --rollback   back to the version before the last switch
 #
 # What it does (each step prints what it did; nothing secret is ever printed):
@@ -58,14 +60,25 @@ if [ "${1:-}" = "--rollback" ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------- checks
-VERSION=$(sed -n 's/^project(Nucleo VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")
-PREFIX=/opt/nucleo/$VERSION
-. "$REPO/tools/production-config.sh"
-[ -x "$BUILD/src/service/nucleo" ] || die "no release build in $BUILD"
-grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX\$" "$BUILD/CMakeCache.txt" || die "$BUILD is not configured for $PREFIX"
-grep -q 'NUCLEO_BUNDLE_QT:BOOL=ON' "$BUILD/CMakeCache.txt" || die "$BUILD does not bundle Qt"
+APPS_ONLY=0
+[ "${1:-}" = "--apps-only" ] && APPS_ONLY=1
+[ -z "${1:-}" ] || [ $APPS_ONLY = 1 ] || die "unknown option $1 (--apps-only, --rollback)"
 CURRENT=$(sed -n 's#^ExecStart=/opt/nucleo/\([0-9.]*\)/bin/nucleo .*#\1#p' /etc/systemd/system/nucleo.service)
-echo "installed: $CURRENT   new: $VERSION"
+if [ $APPS_ONLY = 1 ]; then
+    # The installed version, whatever the repo is at now: no build, no install, no sudoers or unit change.
+    [ -n "$CURRENT" ] || die "cannot read the installed version from /etc/systemd/system/nucleo.service"
+    VERSION=$CURRENT
+    PREFIX=/opt/nucleo/$VERSION
+    [ -x "$PREFIX/bin/nucleo" ] || die "$PREFIX/bin/nucleo is missing"
+else
+    VERSION=$(sed -n 's/^project(Nucleo VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")
+    PREFIX=/opt/nucleo/$VERSION
+    [ -x "$BUILD/src/service/nucleo" ] || die "no release build in $BUILD"
+    grep -q "CMAKE_INSTALL_PREFIX:PATH=$PREFIX\$" "$BUILD/CMakeCache.txt" || die "$BUILD is not configured for $PREFIX (or use --apps-only to keep $CURRENT)"
+    grep -q 'NUCLEO_BUNDLE_QT:BOOL=ON' "$BUILD/CMakeCache.txt" || die "$BUILD does not bundle Qt"
+fi
+. "$REPO/tools/production-config.sh"
+echo "installed: $CURRENT   now: $VERSION$( [ $APPS_ONLY = 1 ] && echo '   (apps only: Nucleo is not reinstalled)')"
 STATE=/etc/nucleo/upgrade-$STAMP
 install -d -o root -g root -m 0700 "$STATE"
 echo "$CURRENT" > "$STATE/previous-version"
@@ -89,10 +102,14 @@ root_only() {
 }
 
 # ---------------------------------------------------------------------------------------------- 1
-say "1. Install $PREFIX"
-cmake --install "$BUILD" | tail -1
-chown -R root:root "$PREFIX"
-chmod -R u=rwX,go=rX "$PREFIX"
+if [ $APPS_ONLY = 0 ]; then
+    say "1. Install $PREFIX"
+    cmake --install "$BUILD" | tail -1
+    chown -R root:root "$PREFIX"
+    chmod -R u=rwX,go=rX "$PREFIX"
+else
+    say "1. Keep $PREFIX"
+fi
 "$PREFIX/bin/nucleo" --version
 root_only "$PREFIX/libexec/nucleo/nucleo-launch" || die "$PREFIX is not root-only"
 
@@ -136,6 +153,9 @@ chown nucleo:nucleo /etc/nucleo/clients.json; chmod 0600 /etc/nucleo/clients.jso
 
 # ---------------------------------------------------------------------------------------------- 4
 say "4. sudoers and systemd point at $VERSION"
+if [ $APPS_ONLY = 1 ]; then
+    echo "   unchanged (apps only)"
+else
 cat > /etc/sudoers.d/nucleo.new <<EOF
 # Nucleo: the service account starts job processes as the asking facility user, only through
 # nucleo-launch, which checks every path and takes programs only from root-owned files.
@@ -149,6 +169,7 @@ grep NOPASSWD /etc/sudoers.d/nucleo | sed 's/^/   /'
 sed -i "s#^ExecStart=/opt/nucleo/[0-9.]*/bin/nucleo #ExecStart=$PREFIX/bin/nucleo #" /etc/systemd/system/nucleo.service
 grep ^ExecStart /etc/systemd/system/nucleo.service | sed 's/^/   /'
 systemctl daemon-reload
+fi
 
 # ---------------------------------------------------------------------------------------------- 5
 say "5. App registrations"
