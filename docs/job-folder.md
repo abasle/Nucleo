@@ -18,7 +18,9 @@ Every job's folder holds the same files; the list with who writes each (Nucleo o
 | `progress.json` | tools (`ctx.progress`) | fraction and message |
 | `live.jsonl` | tools (`ctx.live`) | the window's live data, `{time, type, data}` per line |
 | `outputs.json` | tools | output files and result values (at the end) |
-| `table_<name>.jsonl` | tools (`ctx.addTableRow`) | app table rows |
+| `tables.jsonl` | tools (`ctx.tableUpsert/tableUpdate/tableCommit`) | app-table writes with commit points (`app-tables.md`) |
+| `tables_state.json` | Nucleo | how far `tables.jsonl` was applied: offset, commits, rows, error, dropped tail |
+| `table_input_<name>.jsonl` | Nucleo | rows read before the start for the task's `table_inputs` |
 | `exit_code` | `nucleo-run` | the tools program's exit code |
 | `io.json` | `nucleo-run` | bytes read and written by the tools program and everything it started (`read_bytes`/`write_bytes`: all reads and writes, also network storage; `storage_*`: local block devices), and the rates over the last interval; every 5 s and at the end, copied into `resources.json` (`io`). Sampled every second, so up to the last second of I/O before the program ends may be missing |
 | `attempts/<n>/` | Nucleo | the previous attempt's files after a re-run |

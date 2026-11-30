@@ -323,6 +323,7 @@ int ToolsProgram::runJob(const QString &jobDirArg)
         code = InternalError;
     }
     ctx.endPhases();
+    ctx.closeTables();
     QJsonObject outputs = ctx.outputsJson(code);
     outputs.insert("tools_version", m_version);
     if (!writeJsonAtomic(jobDir + QLatin1Char('/') + QLatin1String(jobfile::kOutputs), outputs, &error)) {

@@ -1,0 +1,82 @@
+// Test tools program for app tables (tst_tables): task "scan" lists the folders the service read from the
+// folders table and writes dirs, series and files rows through tables.jsonl; task "missing" never runs.
+#include "nucleo/tools/TaskContext.h"
+#include "nucleo/tools/ToolsProgram.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QJsonArray>
+#include <QThread>
+
+using namespace nucleo;
+using namespace nucleo::tools;
+
+namespace {
+QString iso(const QDateTime &t) { return t.toUTC().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ")); }
+}
+
+class ScanTask : public Task {
+public:
+    QString name() const override { return QStringLiteral("scan"); }
+    int run(TaskContext &ctx) override
+    {
+        const QString mode = ctx.paramString("mode");
+        const QString scanTime = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-ddTHH:mm:ssZ"));
+        QJsonArray seenInputs;
+        QString error;
+        const bool ok = ctx.readTableInput(QStringLiteral("folders"), [&](const QJsonObject &folder) {
+            seenInputs.append(folder);
+            const qint64 id = folder.value("id").toInteger();
+            const QString path = folder.value("path").toString();
+            ctx.tableUpdate(QStringLiteral("folders"), {{"scan_state", "running"}, {"scan_started_at", scanTime}}, {{"id", id}});
+            ctx.tableCommit();
+            const QJsonObject dirKey{{"path", path}, {"member_path", ""}};
+            const QFileInfoList files = QDir(path).entryInfoList(QDir::Files, QDir::Name);
+            ctx.tableUpsert(QStringLiteral("dirs"), {{"folder_id", id}, {"path", path}, {"member_path", ""}, {"parent_id", QJsonValue()},
+                                                     {"n_files", files.size()}, {"first_seen_at", scanTime}, {"last_seen_at", scanTime}});
+            const QJsonObject dir = TaskContext::ref(QStringLiteral("dirs"), dirKey);
+            const QJsonObject seriesKey{{"dir_id", dir}, {"prefix", "img"}, {"run", QJsonValue()}, {"format", "cbf"}};
+            ctx.tableUpsert(QStringLiteral("series"), QJsonObject{{"dir_id", dir}, {"prefix", "img"}, {"run", QJsonValue()}, {"format", "cbf"},
+                                                                  {"image_count", files.size()}});
+            const QJsonObject series = TaskContext::ref(QStringLiteral("series"), seriesKey);
+            QJsonArray names;
+            for (const QFileInfo &f : files) {
+                names.append(f.fileName());
+                ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", f.fileName()}, {"size", f.size()},
+                                                          {"mtime", iso(f.lastModified())}, {"series_id", series}, {"meta", QJsonObject{{"n", 1}}},
+                                                          {"first_seen_at", scanTime}, {"last_seen_at", scanTime}, {"gone_at", QJsonValue()}});
+            }
+            ctx.tableUpdate(QStringLiteral("files"), {{"gone_at", scanTime}},
+                            {{"dir_id", dir}, {"gone_at", QJsonValue()}, {"name", QJsonObject{{"not_in", names}}}});
+            if (mode == QLatin1String("bad_column"))
+                ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "bad"}, {"nosuch", 1}});
+            if (mode == QLatin1String("slow")) {
+                ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "slow-marker"}});
+                ctx.tableCommit();
+                QThread::sleep(8);
+            }
+            ctx.tableUpdate(QStringLiteral("folders"), {{"scan_state", "done"}, {"scan_finished_at", TaskContext::now()}}, {{"id", id}});
+            ctx.tableCommit();
+            if (mode == QLatin1String("fail_tail"))
+                ctx.tableUpsert(QStringLiteral("files"), {{"dir_id", dir}, {"name", "tail-only.cbf"}});
+            return true;
+        }, &error);
+        if (!ok) { ctx.log().error(error); return 1; }
+        ctx.setResult(QStringLiteral("inputs"), seenInputs);
+        return mode == QLatin1String("fail_tail") ? 1 : 0;
+    }
+};
+
+class MissingTask : public Task {
+public:
+    QString name() const override { return QStringLiteral("missing"); }
+    int run(TaskContext &) override { return 0; }
+};
+
+int main(int argc, char **argv)
+{
+    ToolsProgram program(QStringLiteral("tabletest"), QStringLiteral("1.0"));
+    program.addTask([] { return std::make_unique<ScanTask>(); });
+    program.addTask([] { return std::make_unique<MissingTask>(); });
+    return program.exec(argc, argv);
+}

@@ -1,6 +1,6 @@
 # Writing an app's tools program on Nucleo (nucleo-tools)
 
-For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.5.2. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
+For the app sessions (CREMP, guida-MX, CrystalEye). Version 0.6.0. The full design is `design.md` (installed beside this file); the web API is `api.md`; every file of a job folder is in `job-folder.md`. A complete working app is in `examples/app/` beside this file: copy it to start.
 
 ## 1. Building against Nucleo
 
@@ -87,7 +87,8 @@ Environment: a clean one, built by Nucleo: `PATH=/usr/local/bin:/usr/bin:/bin`, 
 | `live(type, data)` | one line of `live.jsonl` `{time, type, data}`: the window's live plots (`JobWatcher::live`) |
 | `runCommand(program, args)` | runs an external program; its output goes to `stdout.log`/`stderr.log`, the command to `debug.log`; stops it on cancel |
 | `addOutputFile(path, kind)`, `setResult(key, value)` | `outputs.json`: files and result values, read by Nucleo when the job ends and by child jobs |
-| `addTableRow(table, row)` | `table_<table>.jsonl` (app tables, design §16 Q2); **recording into SQLite/MariaDB is not built yet** |
+| `tableUpsert(table, row)`, `tableUpdate(table, set, where)`, `tableCommit()`, `ref(table, key)`, `now()` | app tables: `tables.jsonl`, applied by the service while the job runs (`app-tables.md`) |
+| `readTableInput(table, f)`, `tableInputPath(table)` | rows the service read before the start (`table_inputs` of the task JSON) |
 | `appConfig()`, `appConfigPath()` | the registration's `config` file (facility settings). Served read-only by `GET /apps/<app>/config` too: **no secrets in it** |
 | `userAppDir()` | `$HOME/.config/nucleo/<app>`: the user's own settings and secrets (see §8) |
 | `isCancelRequested()` | set on SIGTERM (cancel): stop and return 1 |
@@ -151,7 +152,7 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 
 - Never in `params.json`, `job.json`, task JSON or `config` (all readable through the API or by every user).
 - A per-user secret (e.g. a CCP4 Cloud id) goes in a file of the user's own `userAppDir()` (`$HOME/.config/nucleo/<app>/`, mode 0600), written by the user or by the app's window. Tasks and quick requests run as that user, so they can read it and other users' jobs cannot. Nothing there enters the records.
-- A facility-wide secret (a database login) has no safe place yet: a file every user's tasks can read is readable by every user. Ask master; nucleo can add a service-side way when the facility decides.
+- A facility-wide database login never goes to a task: declare the tables in `app_tables` and let the service read and write them (`app-tables.md`). The login file is readable by the service account only.
 
 ## 9. Testing without a server
 

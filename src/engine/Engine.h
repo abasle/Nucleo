@@ -2,6 +2,7 @@
 #include "Config.h"
 #include "Launcher.h"
 #include "Recorder.h"
+#include "TableIo.h"
 
 #include "nucleo/core/Job.h"
 #include "nucleo/core/Project.h"
@@ -14,6 +15,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QSet>
+#include <QThread>
 #include <QTimer>
 #include <functional>
 #include <memory>
@@ -138,6 +140,16 @@ private:
     void onLocalEnded(Active *a, int processExit);
     void onSlurmEnded(Active *a, const QString &state, const QJsonObject &sacct);
     void finish(Active *a);
+    // The job's last state, once its app-table rows are applied (docs/app-tables.md).
+    void finishTables(const QString &k, const QString &cause, qint64 firstTry);
+    void finishCommit(const QString &k, const QString &cause, const QString &tablesError);
+    void startAfterInputs(Active *a);
+    bool writesTables(const QString &app) const;
+    void tablesTick();
+    // Runs work in its own thread (one per job at a time); done runs in the engine's thread.
+    void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
+    TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
+    void flushTablesAfterEnd(const Job &job);
     void runFollowUps(const Job &job);
     void forget(Active *a);
     void failStart(Active *a, const QString &cause, const QString &message);
@@ -163,6 +175,11 @@ private:
     QTimer m_sampleTimer;
     QTimer m_heartbeat;
     QPointer<QProcess> m_slurmPoll;
+    QTimer m_tablesTimer;
+    QHash<QString, QThread *> m_tableWorkers;  // by job key
+    QHash<QString, qint64> m_tablesSeenSize;   // tables.jsonl size at the last apply while running
+    QHash<QString, qint64> m_tablesRetryAt;    // target not reachable: next try (epoch s)
+    QHash<QString, QString> m_tablesError;     // an apply failed while running: the job fails at its end
     std::function<QJsonObject(const Job &)> m_resourcesExtra;
 };
 

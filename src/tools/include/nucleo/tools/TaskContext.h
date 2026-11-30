@@ -3,9 +3,12 @@
 #include "nucleo/tools/TaskLog.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+#include <functional>
+#include <memory>
 
 namespace nucleo::tools {
 
@@ -52,9 +55,20 @@ public:
 
     void addOutputFile(const QString &path, const QString &kind);
     void setResult(const QString &key, const QJsonValue &value);
-    // One row for the app table <table> (registration "app_tables", design §16 Q2), appended to
-    // table_<table>.jsonl in the job folder. Recording these rows into SQLite and MariaDB is not built yet.
-    void addTableRow(const QString &table, const QJsonObject &row);
+    // App tables (registration "app_tables", docs/app-tables.md). A task never opens a database: these calls
+    // append to tables.jsonl and Nucleo's service applies them, up to each tableCommit(), while the job runs.
+    // Values may be plain JSON, ref(table, key) (the id of that row) or now() (the service's UTC time).
+    void tableUpsert(const QString &table, const QJsonObject &row);
+    void tableUpdate(const QString &table, const QJsonObject &set, const QJsonObject &where);
+    // A commit point: what was written since the last one is applied in one transaction. Lines after the last
+    // commit point are applied only when the job succeeds.
+    void tableCommit();
+    static QJsonObject ref(const QString &table, const QJsonObject &key) { return {{"$ref", QJsonObject{{"table", table}, {"key", key}}}}; }
+    static QJsonObject now() { return {{"$now", true}}; }
+    // Rows the service read before the start (the task's "table_inputs"): table_input_<table>.jsonl.
+    QString tableInputPath(const QString &table) const;
+    // Calls f for each row until it returns false. False with *error when the file is missing or a line is not JSON.
+    bool readTableInput(const QString &table, const std::function<bool(const QJsonObject &)> &f, QString *error = nullptr) const;
 
     // Set when the tools program receives SIGTERM (cancel). Tasks check it and stop.
     static bool isCancelRequested();
@@ -62,6 +76,7 @@ public:
     // For ToolsProgram.
     QJsonObject outputsJson(int exitCode) const;
     void endPhases();
+    void closeTables();
 
 private:
     QString m_jobDir;
@@ -75,6 +90,8 @@ private:
     QJsonArray m_phases;
     QString m_phaseName;
     QString m_phaseStart;
+    std::unique_ptr<QFile> m_tables;
+    void tableLine(const QJsonObject &line);
 };
 
 }

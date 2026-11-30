@@ -2,6 +2,18 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.6.0 (30/11/2026)
+
+Added (master's request, for guida-mx's mff-mx raw-data tables and CREMP's mff_module_cryoem tables; `docs/app-tables.md`):
+- App tables in a database target. Nucleo's configuration names the targets (`[table_target.<name>]`: a login file, 0600 and readable by the service account only, and the apps allowed). A registration declares its tables in `app_tables`: columns and types, natural key, `id`, `insert_only`, `update_columns`, `read`/`write`, and hashed keys (`UNHEX(SHA2(CONCAT(… CHAR(0) …), 256))`, computed by Nucleo so lookups use the unique index). Tools still never open a database.
+- Reads before the start: `table_inputs` in a task JSON. The service writes `table_input_<name>.jsonl` (all or nothing, `[tables] input_max_mb`); placeholders `${user}`, `${project}`, `${job}`, `${param:<id>}`. A failed read fails the job (`table_inputs_failed`) before it starts.
+- Writes: `TaskContext::tableUpsert`, `tableUpdate`, `tableCommit`, `ref(table, key)` (the id of a row by its natural key, nested at any depth, `null` allowed) and `now()`. The service applies `tables.jsonl` up to each commit point while the job runs (one transaction per commit group, batched upserts), and the rest when it ends: everything for a job that succeeded; only what was committed for one that failed or was cancelled. A refused batch fails the job (`tables_not_recorded`). `where` takes `ne/lt/le/gt/ge/in/not_in/is_null`; lists over 500 values go through a temporary table. Progress is in `tables_state.json`.
+- `nucleo --local --table-targets FILE`, and `ConnectionOptions::tableTargets` / `--table-targets` for windows: test against your own scratch database.
+- `tests/tst_tables.cpp`: a scratch database shaped like mff-mx's contract; 11 checks. Measured: 100,000 file rows with nested `$ref`s applied in 8.9 s.
+
+Removed:
+- `TaskContext::addTableRow` and `table_<name>.jsonl` (they were never recorded): use `tableUpsert`.
+
 ## 0.5.2 (30/11/2026)
 
 Fixed (found by TemControl building on Windows, MSVC 19.51, Qt 6.8.3):

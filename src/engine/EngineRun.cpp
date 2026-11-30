@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QSysInfo>
 #include <QUuid>
@@ -152,6 +153,9 @@ void Engine::prepare(Active *a)
     if (!m_launcher.canActFor(job.user, &e)) { failStart(a, QStringLiteral("forbidden_user"), e); return; }
     a->preparing = true;
     a->cancelRequested = false;
+    m_tablesError.remove(key(job));
+    m_tablesSeenSize.remove(key(job));
+    m_tablesRetryAt.remove(key(job));
     job.runId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     writeInputs(job);
     if (!commit(job, std::nullopt, {}, QStringLiteral("service"))) { a->preparing = false; return; }
@@ -184,7 +188,7 @@ void Engine::prepare(Active *a)
             failStart(a, QStringLiteral("validate_failed"), QStringLiteral("invalid parameters: ") + msgs.join(QStringLiteral("; ")));
             return;
         }
-        if (a->job.execution.mode == QLatin1String("slurm")) startSlurm(a); else startLocal(a);
+        startAfterInputs(a);
     });
     connect(p, &QProcess::errorOccurred, this, [this, p, k](QProcess::ProcessError pe) {
         if (pe != QProcess::FailedToStart) return;
@@ -286,7 +290,9 @@ void Engine::onLocalEnded(Active *a, int processExit)
         m_recorder.recordResults(a->job, {}, resourcesFor(a));
         writeJsonAtomic(jf(dirOf(a->job), jobfile::kResources), resourcesFor(a), nullptr);
         a->job.exitCode = processExit;
+        const Job ended = a->job;
         commit(a->job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("service"));
+        flushTablesAfterEnd(ended);
         return;
     }
     if (a->job.state == JobState::Paused) // ended while stopped (killed)
@@ -427,7 +433,9 @@ void Engine::onSlurmEnded(Active *a, const QString &state, const QJsonObject &sa
     if (a->cancelRequested && state == QLatin1String("CANCELLED")) {
         writeJsonAtomic(jf(dirOf(a->job), jobfile::kResources), resourcesFor(a), nullptr);
         m_recorder.recordResults(a->job, {}, resourcesFor(a));
+        const Job ended = a->job;
         commit(a->job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("slurm"));
+        flushTablesAfterEnd(ended);
         return;
     }
     if (!commit(a->job, JobState::Finishing, QStringLiteral("slurm_%1").arg(state), QStringLiteral("slurm")))
@@ -517,15 +525,173 @@ void Engine::finish(Active *a)
     else if (!outputsOk)
         cause = QStringLiteral("outputs_invalid");
 
+    finishTables(key(job), cause, nowS());
+}
+
+void Engine::finishTables(const QString &k, const QString &cause, qint64 firstTry)
+{
+    auto it = m_active.find(k);
+    if (it == m_active.end()) return;
+    const Job job = (*it)->job;
+    const bool written = QFileInfo::exists(jf(dirOf(job), jobfile::kTables));
+    if (written && !writesTables(job.app)) {
+        finishCommit(k, cause, QStringLiteral("the task wrote tables.jsonl but app %1 declares no app_tables to write").arg(job.app));
+        return;
+    }
+    if (!written) { finishCommit(k, cause, QString()); return; }
+    // An apply started while the job ran is still going: the last one follows it.
+    if (m_tableWorkers.contains(k)) {
+        QTimer::singleShot(500, this, [this, k, cause, firstTry] { finishTables(k, cause, firstTry); });
+        return;
+    }
+    // A job that succeeded applies all its rows; one that did not keeps only what it committed.
+    const TablesApply req = tablesRequest(job, cause.isEmpty(), true);
+    runTableWorker(k, [req] { return applyTables(req); }, [this, k, cause, firstTry](const TablesOutcome &o) {
+        if (o.connectionError && nowS() - firstTry < 600) {
+            qWarning().noquote() << k << "app tables: target not reachable, trying again in 30 s:" << o.error;
+            QTimer::singleShot(30000, this, [this, k, cause, firstTry] { finishTables(k, cause, firstTry); });
+            return;
+        }
+        finishCommit(k, cause, o.error);
+    });
+}
+
+void Engine::finishCommit(const QString &k, const QString &causeIn, const QString &tablesError)
+{
+    auto it = m_active.find(k);
+    if (it == m_active.end()) return;
+    const auto keep = *it;
+    Job &job = keep->job;
+    QString cause = causeIn;
+    // An apply that failed while the job ran fails it even if the last apply got through
+    // (the rows of that batch may have been refused for good).
+    const QString runError = m_tablesError.take(k);
+    m_tablesSeenSize.remove(k);
+    m_tablesRetryAt.remove(k);
+    const QString tableProblem = !tablesError.isEmpty() ? tablesError : runError;
+    if (cause.isEmpty() && !tableProblem.isEmpty()) {
+        cause = QStringLiteral("tables_not_recorded");
+        job.error = QStringLiteral("app-table rows not recorded: %1 (see tables_state.json)").arg(tableProblem);
+        appendText(jf(dirOf(job), jobfile::kTaskLog), displayStampNow() + QStringLiteral(" [ERROR] ") + job.error + QLatin1Char('\n'), nullptr);
+    }
     if (cause.isEmpty()) {
         commit(job, JobState::Succeeded, QStringLiteral("outputs_recorded"), QStringLiteral("service"));
     } else {
-        job.error = cause == QLatin1String("outputs_invalid")
-            ? QStringLiteral("outputs.json missing or from another run")
-            : QStringLiteral("job ended with %1; see task.log and stderr.log").arg(cause);
+        if (cause != QLatin1String("tables_not_recorded"))
+            job.error = cause == QLatin1String("outputs_invalid")
+                ? QStringLiteral("outputs.json missing or from another run")
+                : QStringLiteral("job ended with %1; see task.log and stderr.log").arg(cause);
+        if (!tableProblem.isEmpty() && cause != QLatin1String("tables_not_recorded"))
+            job.error += QStringLiteral("; app-table rows: ") + tableProblem;
         commit(job, JobState::Failed, cause, QStringLiteral("service"));
     }
-    runFollowUps(job); // callers hold a reference to `a`, so `job` is still valid here
+    runFollowUps(job);
+}
+
+bool Engine::writesTables(const QString &app) const
+{
+    for (const AppTable &t : m_apps.value(app).appTables)
+        if (t.write != QLatin1String("none")) return true;
+    return false;
+}
+
+TablesApply Engine::tablesRequest(const Job &job, bool includeTail, bool final) const
+{
+    TablesApply r;
+    r.app = job.app;
+    r.jobDir = dirOf(job);
+    r.tables = m_apps.value(job.app).appTables;
+    r.config = m_config;
+    r.includeTail = includeTail;
+    r.final = final;
+    return r;
+}
+
+void Engine::runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done)
+{
+    auto result = std::make_shared<TablesOutcome>();
+    QThread *t = QThread::create([work, result] { *result = work(); });
+    m_tableWorkers.insert(k, t);
+    connect(t, &QThread::finished, this, [this, k, t, result, done] {
+        m_tableWorkers.remove(k);
+        t->deleteLater();
+        done(*result);
+    });
+    t->start();
+}
+
+void Engine::startAfterInputs(Active *a)
+{
+    auto launch = [this](Active *x) {
+        if (x->job.execution.mode == QLatin1String("slurm")) startSlurm(x); else startLocal(x);
+    };
+    const Registration &reg = m_apps.value(a->job.app);
+    const TaskSpec spec = reg.tasks.value(a->job.task);
+    if (spec.tableInputs.isEmpty()) { launch(a); return; }
+    TableInputsRequest r;
+    r.app = a->job.app;
+    r.jobDir = dirOf(a->job);
+    r.tables = reg.appTables;
+    r.inputs = spec.tableInputs;
+    readJsonObject(jf(r.jobDir, jobfile::kParams), &r.params, nullptr);
+    r.user = a->job.user;
+    r.project = a->job.project;
+    r.job = a->job.name;
+    r.config = m_config;
+    const QString k = key(a->job);
+    const QString runId = a->job.runId;
+    runTableWorker(k, [r] { return readTableInputs(r); }, [this, k, runId, launch](const TablesOutcome &o) {
+        auto it = m_active.find(k);
+        if (it == m_active.end()) return; // cancelled meanwhile
+        const auto keep = *it;
+        Active *x = keep.get();
+        if (x->job.state != JobState::Queued || x->job.runId != runId) return;
+        if (!o.error.isEmpty()) { failStart(x, QStringLiteral("table_inputs_failed"), QStringLiteral("table_inputs: ") + o.error); return; }
+        launch(x);
+    });
+}
+
+// While a job runs: what it committed so far goes into its tables.
+void Engine::tablesTick()
+{
+    const QList<std::shared_ptr<Active>> list = m_active.values();
+    for (const auto &sp : list) {
+        const Job &job = sp->job;
+        if (job.state != JobState::Running && job.state != JobState::Paused) continue;
+        if (!writesTables(job.app)) continue;
+        const QString k = key(job);
+        if (m_tableWorkers.contains(k) || m_tablesError.contains(k) || nowS() < m_tablesRetryAt.value(k)) continue;
+        const qint64 size = QFileInfo(jf(dirOf(job), jobfile::kTables)).size();
+        if (size == 0 || size == m_tablesSeenSize.value(k, -1)) continue;
+        m_tablesSeenSize.insert(k, size);
+        const TablesApply req = tablesRequest(job, false, false);
+        runTableWorker(k, [req] { return applyTables(req); }, [this, k](const TablesOutcome &o) {
+            if (o.error.isEmpty()) return;
+            if (o.connectionError) {
+                qWarning().noquote() << k << "app tables: target not reachable, trying again in 30 s:" << o.error;
+                m_tablesRetryAt.insert(k, nowS() + 30);
+                m_tablesSeenSize.remove(k);
+            } else {
+                qWarning().noquote() << k << "app tables: rows refused; the job will fail at its end:" << o.error;
+                m_tablesError.insert(k, o.error);
+            }
+        });
+    }
+}
+
+// A cancelled job keeps what it committed: applied after its end, in the background.
+void Engine::flushTablesAfterEnd(const Job &job)
+{
+    if (!writesTables(job.app) || !QFileInfo::exists(jf(dirOf(job), jobfile::kTables))) return;
+    const QString k = key(job);
+    m_tablesError.remove(k);
+    m_tablesSeenSize.remove(k);
+    m_tablesRetryAt.remove(k);
+    if (m_tableWorkers.contains(k)) { QTimer::singleShot(500, this, [this, job] { flushTablesAfterEnd(job); }); return; }
+    const TablesApply req = tablesRequest(job, false, true);
+    runTableWorker(k, [req] { return applyTables(req); }, [k](const TablesOutcome &o) {
+        if (!o.error.isEmpty()) qWarning().noquote() << k << "app tables after the end:" << o.error;
+    });
 }
 
 // follow_up in the task JSON (design §7.2, §16 Q12): jobs the service creates when a job reaches a

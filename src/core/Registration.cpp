@@ -19,6 +19,13 @@ int compareVersions(const QString &a, const QString &b)
     return 0;
 }
 
+const AppTable *Registration::appTable(const QString &n) const
+{
+    for (const AppTable &t : appTables)
+        if (t.name == n) return &t;
+    return nullptr;
+}
+
 bool Registration::load(const QString &path, Registration *out, QString *error)
 {
     QJsonObject o;
@@ -120,6 +127,43 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
     if (r.tasks.isEmpty() && r.quickRequests.isEmpty()) {
         if (error) *error = QStringLiteral("%1: an app needs tasks (tasks_dir) or quick_requests").arg(path);
         return false;
+    }
+    for (const auto &v : o.value("app_tables").toArray()) {
+        AppTable t;
+        QString e;
+        if (!AppTable::fromJson(v.toObject(), &t, &e)) {
+            if (error) *error = QStringLiteral("%1: %2").arg(path, e);
+            return false;
+        }
+        if (r.appTable(t.name)) {
+            if (error) *error = QStringLiteral("%1: app_tables: %2 is declared twice").arg(path, t.name);
+            return false;
+        }
+        r.appTables << t;
+    }
+    for (const TaskSpec &spec : std::as_const(r.tasks)) {
+        QStringList seen;
+        for (const auto &v : spec.tableInputs) {
+            const QJsonObject in = v.toObject();
+            const AppTable *t = r.appTable(in.value("table").toString());
+            auto fail = [&](const QString &m) {
+                if (error) *error = QStringLiteral("%1: task %2: table_inputs: %3").arg(path, spec.task, m);
+                return false;
+            };
+            if (!t) return fail(QStringLiteral("\"%1\" is not in app_tables").arg(in.value("table").toString()));
+            if (!t->read) return fail(QStringLiteral("%1 is not declared \"read\": true").arg(t->name));
+            if (seen.contains(t->name)) return fail(QStringLiteral("%1 is read twice").arg(t->name));
+            seen << t->name;
+            const QJsonArray cols = in.value("columns").toArray();
+            if (cols.isEmpty()) return fail(QStringLiteral("%1: \"columns\" is empty").arg(t->name));
+            for (const auto &c : cols)
+                if (!t->hasColumn(c.toString()) && c.toString() != t->idColumn)
+                    return fail(QStringLiteral("%1: column %2 is not declared").arg(t->name, c.toString()));
+            const QJsonObject where = in.value("where").toObject();
+            for (auto it = where.begin(); it != where.end(); ++it)
+                if (!t->hasColumn(it.key()) && it.key() != t->idColumn)
+                    return fail(QStringLiteral("%1: where column %2 is not declared").arg(t->name, it.key()));
+        }
     }
     if (r.projectModel == QLatin1String("main_job") && !r.tasks.contains(r.mainTask)) {
         if (error) *error = QStringLiteral("%1: project_model main_job needs main_task naming one of its tasks").arg(path);

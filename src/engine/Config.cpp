@@ -74,12 +74,36 @@ bool Config::load(const QString &path, Config *out, QString *error)
             return false;
         }
     }
+    if (!loadTableTargets(path, &c, error)) return false;
     c.deriveFromRoot();
     if (c.nucleoRun.isEmpty() || c.pluginDir.isEmpty() || c.nucleoLaunch.isEmpty() || c.registrationDirs.isEmpty()) {
         if (error) *error = QStringLiteral("%1: [paths] nucleo_run, [paths] nucleo_launch, [paths] plugins and [apps] registration_dirs are required").arg(path);
         return false;
     }
     *out = c;
+    return true;
+}
+
+bool Config::loadTableTargets(const QString &path, Config *c, QString *error)
+{
+    QSettings s(path, QSettings::IniFormat);
+    if (s.status() != QSettings::NoError) {
+        if (error) *error = QStringLiteral("cannot read %1").arg(path);
+        return false;
+    }
+    c->tableInputMaxMb = s.value("tables/input_max_mb", c->tableInputMaxMb).toLongLong();
+    for (const QString &g : s.childGroups()) {
+        if (!g.startsWith(QLatin1String("table_target."))) continue;
+        TableTarget t;
+        t.name = g.mid(int(qstrlen("table_target.")));
+        t.loginFile = s.value(g + QStringLiteral("/login_file")).toString();
+        t.apps = list(s, g + QStringLiteral("/apps"));
+        if (t.name.isEmpty() || t.loginFile.isEmpty() || t.apps.isEmpty()) {
+            if (error) *error = QStringLiteral("%1: [%2] needs login_file and apps").arg(path, g);
+            return false;
+        }
+        c->tableTargets.insert(t.name, t);
+    }
     return true;
 }
 

@@ -33,6 +33,7 @@ Engine::Engine(Config config, QObject *parent)
     connect(&m_tick, &QTimer::timeout, this, &Engine::tick);
     connect(&m_slurmTimer, &QTimer::timeout, this, &Engine::pollSlurm);
     connect(&m_sampleTimer, &QTimer::timeout, this, &Engine::sampleLocal);
+    connect(&m_tablesTimer, &QTimer::timeout, this, &Engine::tablesTick);
     connect(&m_heartbeat, &QTimer::timeout, this, &Engine::heartbeat);
 }
 
@@ -101,6 +102,7 @@ bool Engine::start(QString *error)
     m_tick.start(1000);
     m_slurmTimer.start(m_config.slurmPollS * 1000);
     m_sampleTimer.start(5000);
+    m_tablesTimer.start(5000);
     m_heartbeat.start(30000);
     return true;
 }
@@ -110,7 +112,15 @@ void Engine::stop()
     m_tick.stop();
     m_slurmTimer.stop();
     m_sampleTimer.stop();
+    m_tablesTimer.stop();
     m_heartbeat.stop();
+    // A table worker finishes its transaction; its job is finished again after a restart (rows apply twice safely).
+    for (QThread *t : std::as_const(m_tableWorkers)) {
+        t->disconnect(this);
+        t->wait();
+        delete t;
+    }
+    m_tableWorkers.clear();
     // Running local jobs keep running (their nucleo-run writes the files); a restart re-attaches.
     for (auto &a : m_active)
         if (a->process && !a->preparing) {
@@ -638,6 +648,9 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
     for (const Job &j : std::as_const(order))
         if (j.state != JobState::Draft && !isTerminal(j.state))
             return Result::fail(409, "invalid_transition", QStringLiteral("%1 is %2; cancel it first").arg(j.name, toString(j.state)));
+    for (const Job &j : std::as_const(order))
+        if (m_tableWorkers.contains(key(j)))
+            return Result::fail(409, "invalid_transition", QStringLiteral("%1 is still writing its app-table rows; try again in a moment").arg(j.name));
     if (!withChildren) {
         const QStringList children = childrenOf(job);
         if (!children.isEmpty())

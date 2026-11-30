@@ -1,4 +1,5 @@
 #pragma once
+#include "nucleo/core/AppTable.h"
 #include "nucleo/core/Skill.h"
 #include "nucleo/core/TaskSpec.h"
 
@@ -27,6 +28,8 @@ struct Registration {
     QJsonObject envVars;
     QString configFile;
     QJsonObject theme;
+    QList<AppTable> appTables; // app_tables (docs/app-tables.md)
+    const AppTable *appTable(const QString &name) const;
     QJsonObject raw;
     QHash<QString, TaskSpec> tasks;
     QString sourceFile;

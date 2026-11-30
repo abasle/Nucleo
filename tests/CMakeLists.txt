@@ -18,3 +18,15 @@ add_executable(tst_gui tst_gui.cpp)
 target_link_libraries(tst_gui PRIVATE nucleo-gui Qt6::Test)
 add_test(NAME gui COMMAND tst_gui)
 set_tests_properties(gui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_subdirectory(tables)
+add_executable(tst_tables tst_tables.cpp)
+target_link_libraries(tst_tables PRIVATE nucleo-engine Qt6::Test)
+add_dependencies(tst_tables nucleo-run nucleo-launch tables-tools nucleo-sqldriver-mariadb)
+target_compile_definitions(tst_tables PRIVATE
+    NUCLEO_RUN="$<TARGET_FILE:nucleo-run>"
+    NUCLEO_LAUNCH="$<TARGET_FILE:nucleo-launch>"
+    PLUGIN_DIR="${NUCLEO_PLUGIN_DIR}"
+    TABLES_APPS_DIR="${CMAKE_BINARY_DIR}/apps-tables"
+    TEST_STORAGE_PARENT="${CMAKE_BINARY_DIR}")
+add_test(NAME tables COMMAND tst_tables)

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "task": "missing",
+  "title": "Missing target",
+  "description": "Test task: reads a table whose target is not configured.",
+  "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}},
+  "params": [],
+  "table_inputs": [{"table": "nowhere", "columns": ["x"]}]
+}

@@ -33,6 +33,7 @@ ConnectionOptions ConnectionOptions::fromArguments(const QStringList &a)
     if (o.apps.isEmpty()) o.apps = base + QStringLiteral("/apps");
     o.nucleo = value(a, QStringLiteral("--nucleo"));
     if (o.nucleo.isEmpty()) o.nucleo = QStringLiteral(NUCLEO_INSTALLED_NUCLEO);
+    o.tableTargets = value(a, QStringLiteral("--table-targets"));
     return o;
 }
 
@@ -42,7 +43,8 @@ QString ConnectionOptions::usage()
                           "  --local              start a Nucleo on this workstation as you\n"
                           "  --storage <dir>      local: storage root (default ~/nucleo-local/storage)\n"
                           "  --apps <dir>         local: registration files (default ~/nucleo-local/apps)\n"
-                          "  --nucleo <program>   local: the nucleo program (default the installed one)\n");
+                          "  --nucleo <program>   local: the nucleo program (default the installed one)\n"
+                          "  --table-targets <file>  local: app-table targets (your own database and login)\n");
 }
 
 Connection::Connection(ConnectionOptions options, QString app, QObject *parent)
@@ -96,8 +98,10 @@ void Connection::start()
     m_local->setProgram(m_options.nucleo);
     // The local Nucleo stops with the window however the window ends (also SIGTERM or a crash).
     m_local->setChildProcessModifier([] { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
-    m_local->setArguments({QStringLiteral("--local"), QStringLiteral("--storage"), m_options.storage, QStringLiteral("--apps"),
-                           m_options.apps, QStringLiteral("--port"), QStringLiteral("0")});
+    QStringList args{QStringLiteral("--local"), QStringLiteral("--storage"), m_options.storage, QStringLiteral("--apps"),
+                     m_options.apps, QStringLiteral("--port"), QStringLiteral("0")};
+    if (!m_options.tableTargets.isEmpty()) args << QStringLiteral("--table-targets") << m_options.tableTargets;
+    m_local->setArguments(args);
     auto timer = new QTimer(this);
     timer->setSingleShot(true);
     connect(m_local, &QProcess::readyReadStandardOutput, this, [this, timer] {

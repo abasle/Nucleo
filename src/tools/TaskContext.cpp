@@ -5,6 +5,7 @@
 #include "nucleo/core/Time.h"
 
 #include <QDir>
+#include <QJsonDocument>
 #include <QProcess>
 #include <atomic>
 #include <cstdio>
@@ -53,9 +54,64 @@ QJsonObject TaskContext::appConfig()
     return o;
 }
 
-void TaskContext::addTableRow(const QString &table, const QJsonObject &row)
+void TaskContext::tableLine(const QJsonObject &line)
 {
-    appendJsonLine(m_jobDir + QStringLiteral("/table_") + table + QStringLiteral(".jsonl"), row, nullptr);
+    if (!m_tables) {
+        m_tables = std::make_unique<QFile>(m_jobDir + QLatin1Char('/') + QLatin1String(jobfile::kTables));
+        if (!m_tables->open(QIODevice::WriteOnly | QIODevice::Append))
+            m_log.error(QStringLiteral("cannot write %1: %2").arg(m_tables->fileName(), m_tables->errorString()));
+    }
+    if (m_tables->isOpen()) m_tables->write(QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n');
+}
+
+void TaskContext::tableUpsert(const QString &table, const QJsonObject &row)
+{
+    tableLine({{"op", "upsert"}, {"table", table}, {"row", row}});
+}
+
+void TaskContext::tableUpdate(const QString &table, const QJsonObject &set, const QJsonObject &where)
+{
+    tableLine({{"op", "update"}, {"table", table}, {"set", set}, {"where", where}});
+}
+
+void TaskContext::tableCommit()
+{
+    if (!m_tables || !m_tables->isOpen()) return;
+    // Exactly this line: the service finds commit points without parsing every line.
+    m_tables->write("{\"op\":\"commit\"}\n");
+    m_tables->flush();
+}
+
+void TaskContext::closeTables()
+{
+    if (m_tables && m_tables->isOpen()) m_tables->flush();
+    m_tables.reset();
+}
+
+QString TaskContext::tableInputPath(const QString &table) const
+{
+    return m_jobDir + QLatin1Char('/') + QLatin1String(jobfile::kTableInputPrefix) + table + QStringLiteral(".jsonl");
+}
+
+bool TaskContext::readTableInput(const QString &table, const std::function<bool(const QJsonObject &)> &f, QString *error) const
+{
+    QFile in(tableInputPath(table));
+    if (!in.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("%1: %2 (is %3 in the task's table_inputs?)").arg(in.fileName(), in.errorString(), table);
+        return false;
+    }
+    while (!in.atEnd()) {
+        const QByteArray line = in.readLine();
+        if (line.trimmed().isEmpty()) continue;
+        QJsonParseError pe;
+        const QJsonDocument d = QJsonDocument::fromJson(line, &pe);
+        if (pe.error != QJsonParseError::NoError || !d.isObject()) {
+            if (error) *error = QStringLiteral("%1: a line is not a JSON object").arg(in.fileName());
+            return false;
+        }
+        if (!f(d.object())) break;
+    }
+    return true;
 }
 
 bool TaskContext::isCancelRequested() { return gCancelRequested.load(); }

@@ -203,7 +203,8 @@ Who writes each file: **N** = Nucleo service (through the Recorder or a runner),
 | `progress.json` | T | `{"fraction":0.42,"message":"movie 420/1000","time":…}`, rewritten by the tool; read by Nucleo when a client polls. |
 | `live.jsonl` | T | App-specific live data for the window's plots, one line `{"time":…,"type":"movie","data":{…}}` per item. Nucleo does not read it; clients tail it through the API (§11). Replaces CREMP's `live_progress.jsonl` and its task-specific runner signals. |
 | `outputs.json` | T | What the task produced: output files (path, kind) and result values. Written at the end; read by Nucleo in `finishing`. |
-| `table_<name>.jsonl` | T | Optional: rows for an app table (§16 Q2), recorded by Nucleo in `finishing`. |
+| `tables.jsonl` | T | Optional: app-table writes with commit points (§16 Q2, `app-tables.md`), applied by the service while the job runs and at its end. |
+| `tables_state.json`, `table_input_<name>.jsonl` | N | How far `tables.jsonl` was applied; rows read for the task's `table_inputs` before the start. |
 | `exit_code` | wrapper | The tools program's exit code, written by `nucleo-run` when it ends (lets recovery after a service restart and SLURM jobs know the result from a file). |
 | `io.json` | wrapper | Bytes read and written by the program and its descendants and the current rates, from `/proc/<pid>/io` sampled every second by `nucleo-run` (as the job's user), written every 5 s and at the end; copied into `resources.json` as `io` (0.5.0, for CREMP's "Selected task" panel). |
 | `attempts/<n>/` | N | Previous attempts after a re-run (§5.1). |
@@ -356,7 +357,7 @@ public:
     // progress(fraction, message), phase(name) (timing.json), runCommand(program, args)
     // (runs an external program, its terminal output goes to stdout.log/stderr.log and
     // the command line into debug.log), addOutputFile(path, kind), setResult(key, value),
-    // addTableRow(table, row).
+    // tableUpsert / tableUpdate / tableCommit (app tables, app-tables.md).
 };
 ```
 
@@ -633,6 +634,7 @@ Alternatives considered: running the service as root (too much power in an HTTP 
 
 **Q2. Who fills app-specific tables (e.g. CREMP's file inventory) when tools never write a database.**
 **Decided:** the app declares its extra tables in its registration (`app_tables`: table name, columns, types, key). Tools write rows with `ctx.addTableRow(table, row)` into `table_<name>.jsonl` in the job folder (CREMP's `file_inventory` has 275,756 rows in one user's database, too many for `outputs.json`). The Recorder inserts them into SQLite and MariaDB (tables prefixed `app_`) in `finishing`, in the same order as the other records. The files stay the truth, so check-and-repair can rebuild app tables too.
+**Built as (0.6.0, 30/11/2026, master's request for guida-mx and CREMP):** the tables live in a database target named in Nucleo's configuration (`[table_target.<name>]`, login file 0600 `nucleo:nucleo`, allowed apps), such as mff-mx's and mff_module_cryoem's raw-data tables, not in Nucleo's own SQLite/MariaDB. The service reads rows for a task before it starts (`table_inputs` → `table_input_<name>.jsonl`) and applies the task's `tables.jsonl` (upsert, update, commit points; `$ref` ids by natural key; hashed keys) while the job runs and at its end. Tools still never open a database. Internal app tables (in SQLite and Nucleo's MariaDB, rebuilt by check-and-repair) are not built: no app asked for them. Details: `app-tables.md`.
 
 **Q3. Keeping a tools program warm for quick requests.**
 **Decided:** not in version 1. Start the tools program per quick request and measure (`requests.jsonl` has the duration). If a quick request the GUI waits on takes more than ~300 ms, add a `serve` mode to `nucleo-tools` (one process per app and user, JSON lines over stdin/stdout, closed after 10 minutes idle) without changing the API.
@@ -693,7 +695,7 @@ Not done yet:
 - MariaDB record: runs since 28/11/2026 in development (`[mariadb] database_prefix=nucleodev_`, `unix_socket` login of `namlb`); `tst_engine` checks that job.json, SQLite and MariaDB agree for every job and that check-and-repair rebuilds missing and stale MariaDB rows. Production (`'nucleo'@'localhost'`, secret readable by the `nucleo` account only) waits for the production install.
 - Production install (sudoers rule, storage root and its ACLs, systemd unit, install paths): waits for the storage root path.
 - Other users through sudo: not testable before the sudoers rule exists.
-- App tables (§16 Q2), TLS, re-querying `options_from` when another parameter changes.
+- App tables inside Nucleo's own records (§16 Q2; tables in a database target are built, `app-tables.md`), TLS, re-querying `options_from` when another parameter changes.
 - Not exercised by a test: `Bearer` service tokens, `nucleo --local`, `module load` lines, `options_from` against a live quick request.
 
 ## 18. Production install

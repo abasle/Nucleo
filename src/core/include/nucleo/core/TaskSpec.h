@@ -47,6 +47,7 @@ struct TaskSpec {
     QJsonObject localDefaults;
     QList<ParamSpec> params;
     QJsonArray followUp;
+    QJsonArray tableInputs; // [{table, columns, where}] read by the service before the start (docs/app-tables.md)
     QJsonObject raw;
 
     static bool fromJson(const QJsonObject &o, TaskSpec *out, QString *error);

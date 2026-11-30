@@ -48,7 +48,6 @@ public:
             ctx.live(QStringLiteral("point"), {{"x", i}, {"y", i * i}});
             ctx.progress(double(i) / n, QStringLiteral("step %1/%2").arg(i).arg(n));
         }
-        ctx.addTableRow(QStringLiteral("steps"), {{"n", n}});
         QFile f(ctx.jobDir() + QStringLiteral("/result.txt"));
         if (!f.open(QIODevice::WriteOnly)) return 1;
         f.write(QByteArray::number(n * n) + '\n');

@@ -1,8 +1,16 @@
 #pragma once
+#include <QHash>
 #include <QString>
 #include <QStringList>
 
 namespace nucleo {
+
+// [table_target.<name>]: a database the service reads and writes app tables in (docs/app-tables.md).
+struct TableTarget {
+    QString name;
+    QString loginFile; // INI: host, port, socket, user, password, database; readable by the service account only
+    QStringList apps;  // the apps whose registrations may use it
+};
 
 // nucleo.conf (INI), design §4.1.
 struct Config {
@@ -41,6 +49,11 @@ struct Config {
     QString usersGroup;  // Unix group of the users Nucleo may run jobs as
     QString dbPrefix = QStringLiteral("nucleo_"); // MariaDB database name prefix
     QString sourceFile;
+    QHash<QString, TableTarget> tableTargets;
+    qint64 tableInputMaxMb = 4096; // [tables] input_max_mb: a larger table input fails the job
+
+    // [table_target.<name>] sections and [tables] of an INI file (nucleo.conf, or --table-targets for nucleo --local).
+    static bool loadTableTargets(const QString &path, Config *c, QString *error);
 
     static bool load(const QString &path, Config *out, QString *error);
     // Everything Nucleo stores goes under the storage root; the derived folders follow it.

@@ -40,6 +40,7 @@ bool TaskSpec::fromJson(const QJsonObject &o, TaskSpec *out, QString *error)
     t.slurmDefaults = ex.value("slurm").toObject();
     t.localDefaults = ex.value("local").toObject();
     t.followUp = o.value("follow_up").toArray();
+    t.tableInputs = o.value("table_inputs").toArray();
     if (t.task.isEmpty()) {
         if (error) *error = QStringLiteral("task JSON has no \"task\"");
         return false;
