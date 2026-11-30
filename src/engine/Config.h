@@ -17,6 +17,9 @@ struct TableTarget {
 // nucleo.conf (INI), design §4.1.
 struct Config {
     QString storageRoot;
+    // [storage] project_parents: folders a project may be placed under besides the root (the user's decision of
+    // 30/11/2026); "*" (a local Nucleo): any folder the user can write. Empty: projects stay in the root.
+    QStringList projectParents;
     QString httpListen = QStringLiteral("0.0.0.0");
     int httpPort = 8740;
     QStringList allowedNetworks;

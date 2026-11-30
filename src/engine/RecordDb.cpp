@@ -303,6 +303,21 @@ bool RecordDb::deleteJob(const Job &j, QString *error)
     return deleteWhere(db(), m_label, QStringLiteral("jobs"), QStringLiteral("name"), j, error);
 }
 
+bool RecordDb::deleteProject(const QString &user, const QString &folder, QString *error)
+{
+    for (const char *t : {"job_events", "job_outputs", "job_resources", "jobs", "projects"}) {
+        QSqlQuery q(db());
+        q.prepare(QStringLiteral("DELETE FROM %1 WHERE username = ? AND folder = ?").arg(QLatin1String(t)));
+        q.addBindValue(user);
+        q.addBindValue(folder);
+        if (!q.exec()) {
+            if (error) *error = QStringLiteral("%1: %2").arg(m_label, q.lastError().text());
+            return false;
+        }
+    }
+    return true;
+}
+
 bool RecordDb::deleteJobRow(const QString &user, const QString &folder, const QString &job, QString *error)
 {
     Job j;

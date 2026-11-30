@@ -79,7 +79,9 @@ QString slurmScript(const Job &job, const Registration &reg, const QString &dir,
     auto f = [&](const char *name) { return dir + QLatin1Char('/') + QLatin1String(name); };
     if (!ex.scriptTemplate.isEmpty()) {
         // The user's own template: Nucleo fills the tokens; the run line and the output files are always Nucleo's.
-        auto line = [](const QString &opt, const QString &v) { return v.isEmpty() ? QString() : QStringLiteral("#SBATCH --%1=%2").arg(opt, shellQuote(v)); };
+        // A *_LINE token is "#SBATCH ...\n" with its own newline, or nothing when not set; {{COMMAND}} ends with a
+        // newline too (as CREMP's own templates expect: "{{PARTITION_LINE}}{{NODELIST_LINE}}#SBATCH ...").
+        auto line = [](const QString &opt, const QString &v) { return v.isEmpty() ? QString() : QStringLiteral("#SBATCH --%1=%2\n").arg(opt, shellQuote(v)); };
         const QHash<QString, QString> v{
             {QStringLiteral("JOB_NAME"), QStringLiteral("%1_%2_%3").arg(job.app, job.project.section(QLatin1Char('_'), 0, 0), job.name)},
             {QStringLiteral("PARTITION_LINE"), line(QStringLiteral("partition"), ex.partition)},
@@ -88,16 +90,16 @@ QString slurmScript(const Job &job, const Registration &reg, const QString &dir,
             {QStringLiteral("NODELIST_LINE"), line(QStringLiteral("nodelist"), ex.nodelist)},
             {QStringLiteral("CPUS"), QString::number(ex.cpus)},
             {QStringLiteral("MEM_MB"), QString::number(ex.memMb)},
-            {QStringLiteral("GRES_LINE"), ex.gpus > 0 ? QStringLiteral("#SBATCH --gres=gpu:%1%2").arg(ex.gpuType.isEmpty() ? QString() : shellQuote(ex.gpuType) + QLatin1Char(':')).arg(ex.gpus) : QString()},
+            {QStringLiteral("GRES_LINE"), ex.gpus > 0 ? QStringLiteral("#SBATCH --gres=gpu:%1%2\n").arg(ex.gpuType.isEmpty() ? QString() : shellQuote(ex.gpuType) + QLatin1Char(':')).arg(ex.gpus) : QString()},
             {QStringLiteral("WALLTIME"), ex.timeLimit},
             {QStringLiteral("WALLTIME_LINE"), line(QStringLiteral("time"), ex.timeLimit)},
-            {QStringLiteral("CHDIR_LINE"), QStringLiteral("#SBATCH --chdir=%1").arg(shellQuote(dir))},
-            {QStringLiteral("OUTPUT_LINE"), QStringLiteral("#SBATCH --output=%1").arg(shellQuote(f(jobfile::kSlurmOut)))},
-            {QStringLiteral("ERROR_LINE"), QStringLiteral("#SBATCH --error=%1").arg(shellQuote(f(jobfile::kSlurmErr)))},
+            {QStringLiteral("CHDIR_LINE"), QStringLiteral("#SBATCH --chdir=%1\n").arg(shellQuote(dir))},
+            {QStringLiteral("OUTPUT_LINE"), QStringLiteral("#SBATCH --output=%1\n").arg(shellQuote(f(jobfile::kSlurmOut)))},
+            {QStringLiteral("ERROR_LINE"), QStringLiteral("#SBATCH --error=%1\n").arg(shellQuote(f(jobfile::kSlurmErr)))},
             // Modules, sourced scripts and the registration's variables are already in the run line and the job's environment.
             {QStringLiteral("MODULES"), QString()},
             {QStringLiteral("ENV_VARS"), QString()},
-            {QStringLiteral("COMMAND"), QStringLiteral("exec %1").arg(commandLine(wrappedRunCommand(nucleoRun, reg, dir)))}};
+            {QStringLiteral("COMMAND"), QStringLiteral("exec %1\n").arg(commandLine(wrappedRunCommand(nucleoRun, reg, dir)))}};
         QString s = ex.scriptTemplate;
         for (auto it = v.cbegin(); it != v.cend(); ++it) s.replace(QStringLiteral("{{%1}}").arg(it.key()), it.value());
         return s.endsWith(QLatin1Char('\n')) ? s : s + QLatin1Char('\n');

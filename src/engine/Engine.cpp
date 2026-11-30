@@ -155,7 +155,12 @@ Result Engine::lock(const QString &dir)
     return {};
 }
 
-Result Engine::lock(const Project &p) { return lock(m_layout.projectDir(p.user, p.folder)); }
+Result Engine::lock(const Project &p)
+{
+    if (m_busyProjects.contains(p.user + QLatin1Char('/') + p.folder))
+        return Result::fail(409, "project_busy", QStringLiteral("%1 has an operation running (move, copy, archive or delete)").arg(p.folder));
+    return lock(m_layout.projectDir(p.user, p.folder));
+}
 
 void Engine::heartbeat()
 {
@@ -199,7 +204,7 @@ Result Engine::listProjects(const QString &app, const QString &user, QList<Proje
     return {};
 }
 
-Result Engine::createProject(const QString &app, const QString &user, const QString &name, Project *out)
+Result Engine::createProject(const QString &app, const QString &user, const QString &name, Project *out, const QString &location)
 {
     if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
     QString e;
@@ -221,16 +226,196 @@ Result Engine::createProject(const QString &app, const QString &user, const QStr
     p.folder = projectFolderName(next, p.name, QDate::currentDate());
     p.created = p.updated = isoNow();
     const QString dir = m_layout.projectDir(user, p.folder);
-    if (QFileInfo::exists(dir))
+    if (QFileInfo::exists(dir) || QFileInfo(dir).isSymLink())
         return Result::fail(409, "bad_request", QStringLiteral("%1 already exists").arg(p.folder));
-    if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), dir}, &e))
-        return Result::fail(500, "internal", e);
+    QString where;
+    if (!location.isEmpty() && !checkLocation(user, location, &where, &e))
+        return Result::fail(400, "bad_request", e);
+    if (where.isEmpty() || where == QFileInfo(m_layout.userDir(user)).canonicalFilePath()) {
+        if (!m_launcher.run(user, {QStringLiteral("mkdir"), QStringLiteral("--path"), dir}, &e))
+            return Result::fail(500, "internal", e);
+    } else {
+        // Placed elsewhere: the folder there, and a link to it at <root>/<user>/<folder>.
+        const QString target = where + QLatin1Char('/') + p.folder;
+        if (QFileInfo::exists(target)) return Result::fail(409, "bad_request", QStringLiteral("%1 already exists").arg(target));
+        if (!m_launcher.run(user, {QStringLiteral("project"), QStringLiteral("--op"), QStringLiteral("link"), QStringLiteral("--link"), dir,
+                                   QStringLiteral("--dst"), target}, &e))
+            return Result::fail(500, "internal", e);
+    }
     if (Result r = lock(dir); !r.ok()) return r;
     idx.insert("next_project", next + 1);
     if (!writeJsonAtomic(index, idx, &e) || !m_recorder.writeProject(p, &e))
         return Result::fail(500, "internal", e);
     qInfo().noquote() << "project created" << user << app << p.folder;
     *out = p;
+    return {};
+}
+
+bool Engine::checkLocation(const QString &user, const QString &location, QString *canonical, QString *error) const
+{
+    if (!QDir::isAbsolutePath(location) || location.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+        if (error) *error = QStringLiteral("location must be an absolute folder");
+        return false;
+    }
+    const QString c = QFileInfo(location).canonicalFilePath();
+    if (c.isEmpty() || !QFileInfo(c).isDir()) {
+        if (error) *error = QStringLiteral("%1 is not an existing folder").arg(location);
+        return false;
+    }
+    *canonical = c;
+    if (c == QFileInfo(m_layout.userDir(user)).canonicalFilePath()) return true;
+    for (const QString &p : m_config.projectParents) {
+        if (p == QLatin1String("*")) return true;
+        const QString cp = QFileInfo(p).canonicalFilePath();
+        if (!cp.isEmpty() && (c == cp || c.startsWith(cp + QLatin1Char('/')))) return true;
+    }
+    if (error) *error = m_config.projectParents.isEmpty()
+        ? QStringLiteral("projects stay in the storage root on this Nucleo ([storage] project_parents is not set)")
+        : QStringLiteral("%1 is not under a folder projects may go to: %2").arg(location, m_config.projectParents.join(QStringLiteral(", ")));
+    return false;
+}
+
+QString Engine::projectFolderPath(const QString &user, const QString &folder) const
+{
+    const QFileInfo fi(m_layout.projectDir(user, folder));
+    return fi.isSymLink() ? fi.symLinkTarget() : fi.absoluteFilePath();
+}
+
+Result Engine::repointProject(const QString &app, const QString &user, const QString &folder, const QString &dir, Project *out)
+{
+    if (Result r = appFor(app, user, nullptr); !r.ok()) return r;
+    if (!isSafePathPart(folder)) return Result::fail(400, "bad_request", QStringLiteral("invalid project"));
+    if (m_busyProjects.contains(user + QLatin1Char('/') + folder)) return Result::fail(409, "project_busy", QStringLiteral("%1 has an operation running").arg(folder));
+    QString e, where;
+    if (!checkLocation(user, QFileInfo(dir).path(), &where, &e)) return Result::fail(400, "bad_request", e);
+    QJsonObject o;
+    Project p;
+    if (!readJsonObject(dir + QStringLiteral("/project.json"), &o, &e) || !Project::fromJson(o, &p, &e))
+        return Result::fail(400, "bad_request", QStringLiteral("%1 holds no project.json").arg(dir));
+    if (p.folder != folder || p.user != user || p.app != app)
+        return Result::fail(400, "bad_request", QStringLiteral("%1 holds project %2 of %3 (%4), not %5").arg(dir, p.folder, p.user, p.app, folder));
+    m_recorder.closeProject(user, folder);
+    if (!m_launcher.run(user, {QStringLiteral("project"), QStringLiteral("--op"), QStringLiteral("relink"), QStringLiteral("--link"),
+                               m_layout.projectDir(user, folder), QStringLiteral("--dst"), QDir::cleanPath(dir)}, &e))
+        return Result::fail(400, "bad_request", e);
+    qInfo().noquote() << "project" << user << folder << "points to" << dir;
+    return loadProject(app, user, folder, out);
+}
+
+QJsonObject Engine::ProjectOp::toJson() const
+{
+    QJsonObject o{{"id", id}, {"op", op}, {"app", app}, {"project", project}, {"state", state}, {"done", double(done)},
+                  {"total", double(total)}, {"started", started}, {"ended", ended.isEmpty() ? QJsonValue() : QJsonValue(ended)},
+                  {"error", error.isEmpty() ? QJsonValue() : QJsonValue(error)}};
+    if (!archive.isEmpty()) o.insert("archive", archive);
+    if (!newProject.isEmpty()) o.insert("new_project", newProject);
+    return o;
+}
+
+Result Engine::projectOp(const QString &user, const QString &id, ProjectOp *out) const
+{
+    const auto it = m_ops.constFind(id);
+    if (it == m_ops.cend() || (it->user != user && !isAdmin(user))) return Result::fail(404, "not_found", QStringLiteral("no operation %1").arg(id));
+    *out = *it;
+    return {};
+}
+
+QList<Engine::ProjectOp> Engine::projectOps(const QString &user) const
+{
+    QList<ProjectOp> out;
+    for (const ProjectOp &o : m_ops) if (o.user == user) out << o;
+    std::sort(out.begin(), out.end(), [](const ProjectOp &a, const ProjectOp &b) { return a.started > b.started; });
+    return out;
+}
+
+Result Engine::startProjectOp(const QString &app, const QString &user, const QString &folder, const QString &op, const QJsonObject &body,
+                              ProjectOp *out)
+{
+    static const QStringList ops{QStringLiteral("move"), QStringLiteral("copy"), QStringLiteral("archive"), QStringLiteral("delete")};
+    if (!ops.contains(op)) return Result::fail(404, "not_found", QStringLiteral("no project operation %1").arg(op));
+    Project p;
+    if (Result r = loadProject(app, user, folder, &p); !r.ok()) return r;
+    const QString busyKey = user + QLatin1Char('/') + folder;
+    if (m_busyProjects.contains(busyKey)) return Result::fail(409, "project_busy", QStringLiteral("%1 has an operation running").arg(folder));
+    // Refused while a job of the project is active (a draft is not).
+    QList<Job> jobs;
+    listJobs(app, user, folder, &jobs);
+    for (const Job &j : std::as_const(jobs))
+        if (j.state != JobState::Draft && !isTerminal(j.state))
+            return Result::fail(409, "project_busy", QStringLiteral("%1 is %2: cancel it or wait").arg(j.name, toString(j.state)));
+    const QString link = m_layout.projectDir(user, folder);
+    QStringList args{QStringLiteral("project"), QStringLiteral("--op"), op, QStringLiteral("--link"), link};
+    ProjectOp o;
+    o.id = QUuid::createUuid().toString(QUuid::Id128).left(16);
+    o.op = op;
+    o.app = app;
+    o.user = user;
+    o.project = folder;
+    o.started = isoNow();
+    QString e;
+    if (op == QLatin1String("move")) {
+        QString where;
+        if (!checkLocation(user, body.value("location").toString(), &where, &e)) return Result::fail(400, "bad_request", e);
+        if (QFileInfo(QFileInfo(projectFolderPath(user, folder)).path()).canonicalFilePath() == where)
+            return Result::fail(400, "bad_request", QStringLiteral("%1 is already in %2").arg(folder, where));
+        args << QStringLiteral("--dst") << where + QLatin1Char('/') + folder;
+    } else if (op == QLatin1String("copy")) {
+        // A new project (new number) with the files, but no jobs (as CREMP's old copy).
+        Project np;
+        if (Result r = createProject(app, user, body.value("name").toString(p.name), &np, body.value("location").toString()); !r.ok()) return r;
+        if (body.contains("info"))
+            if (Result r = updateProject(app, user, np.folder, {{"info", body.value("info")}}, &np); !r.ok()) return r;
+        o.newProject = np.folder;
+        args = QStringList{QStringLiteral("project"), QStringLiteral("--op"), op, QStringLiteral("--link"), m_layout.projectDir(user, np.folder),
+                           QStringLiteral("--from"), link};
+    } else if (op == QLatin1String("archive")) {
+        // <app>_export.json (the project and every job record) goes into the archive with the files.
+        QJsonArray js;
+        for (const Job &j : std::as_const(jobs)) js.append(j.toJson());
+        if (!writeJsonAtomic(link + QLatin1Char('/') + app + QStringLiteral("_export.json"),
+                             {{"exported", isoNow()}, {"nucleo_version", QStringLiteral(NUCLEO_VERSION)}, {"project", p.toJson()}, {"jobs", js}}, &e))
+            return Result::fail(500, "internal", e);
+    }
+    if (op != QLatin1String("copy")) m_recorder.closeProject(user, folder);
+    m_busyProjects.insert(busyKey);
+    m_ops.insert(o.id, o);
+    auto *proc = new QProcess(this);
+    m_launcher.setup(*proc, user, args, m_config.storageRoot);
+    auto buffer = std::make_shared<QByteArray>();
+    const QString id = o.id;
+    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, buffer, id] {
+        *buffer += proc->readAllStandardOutput();
+        qsizetype nl;
+        while ((nl = buffer->indexOf('\n')) >= 0) {
+            const QJsonObject line = QJsonDocument::fromJson(buffer->left(nl)).object();
+            buffer->remove(0, nl + 1);
+            ProjectOp &x = m_ops[id];
+            if (line.contains("total")) x.total = qint64(line.value("total").toDouble());
+            if (line.contains("done")) x.done = qint64(line.value("done").toDouble());
+            if (line.contains("archive")) x.archive = line.value("archive").toString();
+            if (line.contains("error")) x.error = line.value("error").toString();
+        }
+    });
+    connect(proc, &QProcess::finished, this, [this, proc, id, busyKey, app, user, folder, link](int code, QProcess::ExitStatus status) {
+        proc->deleteLater();
+        ProjectOp &x = m_ops[id];
+        x.ended = isoNow();
+        if (status == QProcess::NormalExit && code == 0) {
+            x.state = QStringLiteral("succeeded");
+            if (x.op == QLatin1String("delete") || x.op == QLatin1String("archive")) {
+                m_recorder.removeProject(user, app, folder);
+                m_locked.remove(link);
+            }
+        } else {
+            x.state = QStringLiteral("failed");
+            if (x.error.isEmpty()) x.error = QString::fromUtf8(proc->readAllStandardError()).trimmed().right(800);
+        }
+        m_busyProjects.remove(busyKey);
+        qInfo().noquote() << "project" << x.op << user << folder << x.state << x.error;
+    });
+    proc->start();
+    qInfo().noquote() << "project" << op << user << folder << "started (operation" << o.id + ")";
+    *out = o;
     return {};
 }
 

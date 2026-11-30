@@ -34,6 +34,10 @@ public:
     void recordResults(const Job &job, const QJsonArray &files, const QJsonObject &resources);
     void setTimingPhases(const Job &job, const QJsonArray &phases);
     void removeJob(const Job &job);
+    // Before its folder moves or goes: the project's SQLite file is closed (opened again when next used).
+    void closeProject(const QString &user, const QString &folder);
+    // A project deleted or archived: its MariaDB rows go (its SQLite file went with its folder).
+    void removeProject(const QString &user, const QString &app, const QString &folder);
 
     // Rebuilds a job's rows in both SQL records from its files. Returns false with *error on failure.
     bool rebuildJob(const Job &job, QString *error);

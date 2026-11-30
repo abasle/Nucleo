@@ -45,6 +45,8 @@ public:
     bool jobShas(const QString &user, const QString &folder, QHash<QString, QString> *out, QString *error);
     // project folder -> json_sha1, for one user (MariaDB) or the one project (SQLite).
     bool projectShas(const QString &user, QHash<QString, QString> *out, QString *error);
+    // Every row of a project (deleted or archived).
+    bool deleteProject(const QString &user, const QString &folder, QString *error);
     bool deleteJobRow(const QString &user, const QString &folder, const QString &job, QString *error);
 
 private:

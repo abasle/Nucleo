@@ -11,6 +11,9 @@
 //   signal    --job-dir <dir> --sig TERM|KILL|STOP|CONT   to the job's process group
 //   quick     --app <a> --name <n> [--dir <project or job folder>]    (the arguments, JSON, on stdin)
 //   read-file --app <a> --root <name> --path <relative path>   a file under one of the app's file_roots, to stdout
+//   project   --op link|relink|move|copy|delete|archive --link <root>/<user>/<folder> [--dst <dir>] [--archive <file>]
+//             a project placed outside the root: the folder there and a symlink <root>/<user>/<folder> to it.
+//             Progress as JSON lines on stdout ({"total"}, {"done"}), then {"ok": true} or exit 1 with {"error"}.
 // Exit code 126: refused (reason on stderr).
 #include "Config.h"
 #include "Launcher.h"
@@ -20,6 +23,9 @@
 #include "nucleo/core/Paths.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QRegularExpression>
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
@@ -85,12 +91,31 @@ bool insideUserRoot(const Config &c, const Me &m, const QString &dir, bool allow
     return canonical.startsWith(canonicalRoot + QLatin1Char('/')) || (allowRootItself && canonical == canonicalRoot);
 }
 
+// Under one of [storage] project_parents ("*": anywhere), after resolving symlinks.
+bool underProjectParent(const Config &c, const QString &dir)
+{
+    const QString canonical = QFileInfo(dir).canonicalFilePath();
+    if (canonical.isEmpty()) return false;
+    for (const QString &p : c.projectParents) {
+        if (p == QLatin1String("*")) return true;
+        const QString cp = QFileInfo(p).canonicalFilePath();
+        if (!cp.isEmpty() && (canonical == cp || canonical.startsWith(cp + QLatin1Char('/')))) return true;
+    }
+    return false;
+}
+
+// A project or job folder of this user: in the user's root, or (a project placed elsewhere) under a project parent.
+bool userArea(const Config &c, const Me &m, const QString &dir)
+{
+    return insideUserRoot(c, m, dir, false) || (underProjectParent(c, dir) && QFileInfo(dir).ownerId() == m.uid);
+}
+
 struct JobCtx { Job job; Registration reg; QString dir; };
 
 JobCtx loadJob(const Config &c, const Me &m, const QString &dirArg)
 {
     if (dirArg.isEmpty()) refuse(QStringLiteral("--job-dir is required"));
-    if (!insideUserRoot(c, m, dirArg, false)) refuse(QStringLiteral("%1 is not inside %2/%3").arg(dirArg, c.storageRoot, m.user));
+    if (!userArea(c, m, dirArg)) refuse(QStringLiteral("%1 is not a folder of %2's projects").arg(dirArg, m.user));
     JobCtx x;
     x.dir = QFileInfo(dirArg).canonicalFilePath();
     QJsonObject o;
@@ -140,7 +165,204 @@ int mkdirs(const Config &c, const Me &m, const QString &path)
                 refuse(QStringLiteral("setfacl on %1 failed: %2").arg(d, QString::fromLocal8Bit(p.readAllStandardError()).trimmed()));
         }
     }
-    if (!insideUserRoot(c, m, target, true)) refuse(QStringLiteral("%1 resolves outside %2").arg(path, userRoot));
+    // Through a project's link it may resolve to that project's folder under a project parent.
+    if (!insideUserRoot(c, m, target, true) && !userArea(c, m, target)) refuse(QStringLiteral("%1 resolves outside %2").arg(path, userRoot));
+    return 0;
+}
+// ---- projects placed outside the root (subcommand "project")
+QTextStream &out()
+{
+    static QFile f;
+    static QTextStream s;
+    if (!f.isOpen()) { f.open(stdout, QIODevice::WriteOnly); s.setDevice(&f); }
+    return s;
+}
+void say(const QJsonObject &o) { out() << QJsonDocument(o).toJson(QJsonDocument::Compact) << '\n'; out().flush(); }
+[[noreturn]] void failOp(const QString &why)
+{
+    say({{"error", why}});
+    QTextStream(stderr) << "nucleo-launch: " << why << '\n';
+    std::exit(1);
+}
+
+struct Progress {
+    qint64 total = 0, done = 0, last = 0;
+    void step()
+    {
+        ++done;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - last > 500) { say({{"done", double(done)}, {"total", double(total)}}); last = now; }
+    }
+};
+
+// Files, links and folders below dir (not following links); top-level entries in skip are left out.
+qint64 countEntries(const QString &dir, const QStringList &skip = {})
+{
+    qint64 n = 0;
+    for (const QFileInfo &fi : QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+        if (skip.contains(fi.fileName())) continue;
+        ++n;
+        if (fi.isDir() && !fi.isSymLink()) n += countEntries(fi.filePath());
+    }
+    return n;
+}
+
+void copyTree(const QString &src, const QString &dst, Progress &p, const QStringList &skip = {})
+{
+    for (const QFileInfo &fi : QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+        if (skip.contains(fi.fileName())) continue;
+        const QString to = dst + QLatin1Char('/') + fi.fileName();
+        if (fi.isSymLink()) {
+            if (!QFile::link(fi.symLinkTarget(), to)) failOp(QStringLiteral("cannot make the link %1").arg(to));
+        } else if (fi.isDir()) {
+            if (::mkdir(QFile::encodeName(to).constData(), 0770) != 0) failOp(QStringLiteral("cannot create %1: %2").arg(to, QString::fromLocal8Bit(strerror(errno))));
+            copyTree(fi.filePath(), to, p);
+        } else {
+            if (!QFile::copy(fi.filePath(), to)) failOp(QStringLiteral("cannot copy %1 to %2").arg(fi.filePath(), to));
+            QFile f(to);
+            if (f.open(QIODevice::ReadWrite)) f.setFileTime(fi.lastModified(), QFileDevice::FileModificationTime);
+        }
+        p.step();
+    }
+}
+
+void removeTree(const QString &dir, Progress &p)
+{
+    for (const QFileInfo &fi : QDir(dir).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+        if (fi.isDir() && !fi.isSymLink()) {
+            removeTree(fi.filePath(), p);
+            if (::rmdir(QFile::encodeName(fi.filePath()).constData()) != 0) failOp(QStringLiteral("cannot remove %1: %2").arg(fi.filePath(), QString::fromLocal8Bit(strerror(errno))));
+        } else if (::unlink(QFile::encodeName(fi.filePath()).constData()) != 0) {
+            failOp(QStringLiteral("cannot remove %1: %2").arg(fi.filePath(), QString::fromLocal8Bit(strerror(errno))));
+        }
+        p.step();
+    }
+}
+
+// <link> -> <target>, replacing an existing symlink in one step.
+void pointLink(const QString &link, const QString &target)
+{
+    const QString tmp = link + QStringLiteral(".relink-%1").arg(::getpid());
+    QFile::remove(tmp);
+    if (::symlink(QFile::encodeName(target).constData(), QFile::encodeName(tmp).constData()) != 0
+        || ::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(link).constData()) != 0)
+        failOp(QStringLiteral("cannot point %1 to %2: %3").arg(link, target, QString::fromLocal8Bit(strerror(errno))));
+}
+
+// The service account gets the same access as in the root (design §16 Q1).
+void grantService(const Me &m, const QString &dir)
+{
+    const QByteArray sudoUid = qgetenv("SUDO_UID");
+    if (sudoUid.isEmpty()) return;
+    const QString acl = QStringLiteral("u:%1:rwx,d:u:%1:rwx,d:u:%2:rwx,g::---,d:g::---,o::---,d:o::---").arg(QString::fromLatin1(sudoUid)).arg(m.uid);
+    QProcess p;
+    p.start(QStringLiteral("setfacl"), {QStringLiteral("-m"), acl, dir});
+    if (!p.waitForFinished(10000) || p.exitCode() != 0) failOp(QStringLiteral("setfacl on %1 failed").arg(dir));
+}
+
+int projectOp(const Config &c, const Me &m, const QStringList &a)
+{
+    const QString op = option(a, QStringLiteral("--op"));
+    const QString userRoot = QDir::cleanPath(c.storageRoot + QLatin1Char('/') + m.user);
+    const QString link = QDir::cleanPath(option(a, QStringLiteral("--link")));
+    const QString folder = QFileInfo(link).fileName();
+    if (QFileInfo(link).path() != userRoot || !isSafePathPart(folder) || !folder.startsWith(QLatin1Char('P')))
+        refuse(QStringLiteral("%1 is not a project folder of %2").arg(link, userRoot));
+    const QFileInfo li(link);
+    const QString current = li.isSymLink() ? li.symLinkTarget() : (li.isDir() ? link : QString());
+    const QString dst = QDir::cleanPath(option(a, QStringLiteral("--dst")));
+    // A destination: <parent>/<folder>, the parent being the root or under a project parent, the folder new.
+    auto checkDst = [&](bool mustExist) {
+        const QString parent = QFileInfo(dst).path();
+        if (dst.isEmpty() || !QDir::isAbsolutePath(dst) || dst.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+            refuse(QStringLiteral("--dst must be an absolute folder"));
+        if (QFileInfo(parent).canonicalFilePath() != QFileInfo(userRoot).canonicalFilePath() && !underProjectParent(c, parent))
+            refuse(QStringLiteral("%1 is not under a folder projects may go to ([storage] project_parents)").arg(parent));
+        if (!mustExist && QFileInfo::exists(dst)) failOp(QStringLiteral("%1 already exists").arg(dst));
+        if (mustExist && !QFileInfo(dst).isDir()) failOp(QStringLiteral("%1 is not a folder").arg(dst));
+    };
+    Progress p;
+    if (op == QLatin1String("link")) { // a new project placed elsewhere
+        checkDst(false);
+        if (QFileInfo::exists(link) || li.isSymLink()) failOp(QStringLiteral("%1 already exists").arg(link));
+        ::umask(007);
+        if (::mkdir(QFile::encodeName(dst).constData(), 0770) != 0) failOp(QStringLiteral("cannot create %1: %2").arg(dst, QString::fromLocal8Bit(strerror(errno))));
+        grantService(m, dst);
+        if (::symlink(QFile::encodeName(dst).constData(), QFile::encodeName(link).constData()) != 0)
+            failOp(QStringLiteral("cannot link %1: %2").arg(link, QString::fromLocal8Bit(strerror(errno))));
+    } else if (op == QLatin1String("relink")) { // the folder was moved by hand
+        checkDst(true);
+        if (!li.isSymLink()) failOp(QStringLiteral("%1 is in the root itself, not a link: move it instead").arg(link));
+        if (QFileInfo(dst).ownerId() != m.uid) failOp(QStringLiteral("%1 is not %2's").arg(dst, m.user));
+        pointLink(link, dst);
+    } else if (op == QLatin1String("move")) {
+        if (current.isEmpty() || !QFileInfo(current).isDir()) failOp(QStringLiteral("the project's folder %1 is missing").arg(link));
+        const bool home = QFileInfo(dst).path() == userRoot; // back into the root: the link goes away first
+        if (home && !li.isSymLink()) failOp(QStringLiteral("%1 is already in the root").arg(folder));
+        if (home) {
+            if (dst != link) refuse(QStringLiteral("--dst in the root must be %1").arg(link));
+            QFile::remove(link);
+        } else {
+            checkDst(false);
+        }
+        if (::rename(QFile::encodeName(current).constData(), QFile::encodeName(dst).constData()) != 0) {
+            if (errno != EXDEV) failOp(QStringLiteral("cannot move %1: %2").arg(current, QString::fromLocal8Bit(strerror(errno))));
+            // Another file system: copy, then remove the old folder.
+            p.total = 2 * countEntries(current);
+            say({{"total", double(p.total)}});
+            ::umask(007);
+            if (::mkdir(QFile::encodeName(dst).constData(), 0770) != 0) failOp(QStringLiteral("cannot create %1").arg(dst));
+            grantService(m, dst);
+            copyTree(current, dst, p);
+            removeTree(current, p);
+            ::rmdir(QFile::encodeName(current).constData());
+        }
+        if (!home) pointLink(link, dst);
+    } else if (op == QLatin1String("copy")) { // into a new project's folder: everything but the jobs and Nucleo's files
+        const QString from = option(a, QStringLiteral("--from"));
+        const QFileInfo fi(from);
+        if (fi.path() != userRoot || !QFileInfo(from).isDir()) refuse(QStringLiteral("--from must be a project of %1").arg(userRoot));
+        if (!QFileInfo(link).isDir()) failOp(QStringLiteral("the new project %1 is missing").arg(link));
+        QStringList skip{QStringLiteral("project.json"), QStringLiteral("project.sqlite"), QStringLiteral("project.sqlite-journal"), QStringLiteral(".nucleo.lock")};
+        static const QRegularExpression job(QStringLiteral("^J[0-9]+$"));
+        for (const QString &e : QDir(from).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+            if (job.match(e).hasMatch()) skip << e;
+        p.total = countEntries(from, skip);
+        say({{"total", double(p.total)}});
+        copyTree(QFileInfo(from).canonicalFilePath(), QFileInfo(link).canonicalFilePath(), p, skip);
+    } else if (op == QLatin1String("delete") || op == QLatin1String("archive")) {
+        if (current.isEmpty() || !QFileInfo(current).isDir()) failOp(QStringLiteral("the project's folder %1 is missing").arg(link));
+        p.total = countEntries(current);
+        if (op == QLatin1String("archive")) {
+            // <parent>/<folder>.tar.gz beside the folder, then the folder goes.
+            const QString archive = QFileInfo(current).path() + QLatin1Char('/') + folder + QStringLiteral(".tar.gz");
+            if (QFileInfo::exists(archive)) failOp(QStringLiteral("%1 already exists").arg(archive));
+            p.total *= 2;
+            say({{"total", double(p.total)}, {"archive", archive}});
+            QProcess tar;
+            tar.start(QStringLiteral("tar"), {QStringLiteral("-czvf"), archive, QStringLiteral("-C"), QFileInfo(current).path(), QFileInfo(current).fileName()});
+            if (!tar.waitForStarted()) failOp(QStringLiteral("cannot start tar"));
+            while (tar.state() != QProcess::NotRunning) {
+                tar.waitForReadyRead(500);
+                while (tar.canReadLine()) { tar.readLine(); p.step(); }
+            }
+            while (tar.canReadLine()) { tar.readLine(); p.step(); }
+            if (tar.exitStatus() != QProcess::NormalExit || tar.exitCode() != 0) {
+                QFile::remove(archive);
+                failOp(QStringLiteral("tar failed: %1").arg(QString::fromLocal8Bit(tar.readAllStandardError()).trimmed().right(400)));
+            }
+            say({{"done", double(p.done)}, {"total", double(p.total)}, {"archive", archive}});
+        } else {
+            say({{"total", double(p.total)}});
+        }
+        removeTree(current, p);
+        if (::rmdir(QFile::encodeName(current).constData()) != 0) failOp(QStringLiteral("cannot remove %1").arg(current));
+        if (li.isSymLink()) QFile::remove(link);
+    } else {
+        refuse(QStringLiteral("unknown project op '%1'").arg(op));
+    }
+    say({{"done", double(p.done)}, {"total", double(p.total)}});
+    say({{"ok", true}});
     return 0;
 }
 } // namespace
@@ -161,6 +383,8 @@ int main(int argc, char **argv)
 
     if (cmd == QLatin1String("mkdir"))
         return mkdirs(c, m, option(a, QStringLiteral("--path")));
+    if (cmd == QLatin1String("project"))
+        return projectOp(c, m, a);
 
     auto loadApp = [&](const QString &appId) {
         Registration reg;
@@ -180,7 +404,7 @@ int main(int argc, char **argv)
         QString workDir = QDir::tempPath();
         if (const QString dir = option(a, QStringLiteral("--dir")); !dir.isEmpty()) {
             // A project or job folder of this user: the quick request runs there and may write app files.
-            if (!insideUserRoot(c, m, dir, false)) refuse(QStringLiteral("%1 is not inside %2/%3").arg(dir, c.storageRoot, m.user));
+            if (!userArea(c, m, dir)) refuse(QStringLiteral("%1 is not a folder of %2's projects").arg(dir, m.user));
             workDir = QFileInfo(dir).canonicalFilePath();
             args << QStringLiteral("--dir") << workDir;
         }

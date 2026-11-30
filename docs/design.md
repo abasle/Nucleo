@@ -103,7 +103,7 @@ allowed_hosts=127.0.0.1
 max_jobs=2
 ```
 
-The storage root is the only location setting for data: Nucleo's own data (service logs, instrument data) is always in `<root>/.nucleo/` (28/11/2026, user's request through master: "keep the root a single setting").
+The storage root is the only location setting for data: Nucleo's own data (service logs, instrument data) is always in `<root>/.nucleo/` (28/11/2026, user's request through master: "keep the root a single setting"). Projects may since 0.11.0 be placed under `[storage] project_parents` (the user's decision of 30/11/2026, for CREMP's old project locations). Such a project is reached through a link `<root>/<user>/<folder>` (`api.md` §6).
 
 "Location given at first run": if `storage.root` is not set, `nucleo --init` asks for it on the command line and writes it; the service refuses to start without it.
 

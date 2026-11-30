@@ -33,3 +33,6 @@ add_test(NAME tables COMMAND tst_tables)
 
 # Service clients (MFF's backend) against a service of this build (docs/api.md §2-3).
 add_test(NAME clients COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/clients_test.py ${CMAKE_BINARY_DIR})
+
+# Projects placed outside the root: move (also to another file system, /tmp), copy, archive, delete, re-point.
+add_test(NAME projects COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/projects_test.py ${CMAKE_BINARY_DIR} /tmp)

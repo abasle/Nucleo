@@ -82,6 +82,7 @@ int main(int argc, char **argv)
         config.pluginDir = QCoreApplication::applicationDirPath() + QStringLiteral("/../lib/nucleo/plugins");
         config.nucleoLaunch = QCoreApplication::applicationDirPath() + QStringLiteral("/../libexec/nucleo/nucleo-launch");
         config.maxCpus = QThread::idealThreadCount();
+        config.projectParents = {QStringLiteral("*")}; // a local Nucleo: any folder the user can write
         if (config.storageRoot.isEmpty() || config.registrationDirs.first().isEmpty()) {
             err << "usage: nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE]\n";
             return 2;
@@ -110,6 +111,7 @@ int main(int argc, char **argv)
         s.setValue("paths/nucleo_run", config.nucleoRun);
         s.setValue("paths/nucleo_launch", config.nucleoLaunch);
         s.setValue("paths/plugins", config.pluginDir);
+        s.setValue("storage/project_parents", config.projectParents);
         s.sync();
     }
     // Plugins come only from Nucleo's own folder (its MariaDB and SQLite drivers): Qt's own QMYSQL driver

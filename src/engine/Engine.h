@@ -57,7 +57,23 @@ public:
     Recorder &recorder() { return m_recorder; }
 
     Result listProjects(const QString &app, const QString &user, QList<Project> *out);
-    Result createProject(const QString &app, const QString &user, const QString &name, Project *out);
+    // location: the folder the project goes under (empty: the storage root); [storage] project_parents.
+    Result createProject(const QString &app, const QString &user, const QString &name, Project *out, const QString &location = {});
+    // Where a project's folder is: the target of its link when it was placed outside the root.
+    QString projectFolderPath(const QString &user, const QString &folder) const;
+    // The project's folder was moved by hand: point the project at it (a project placed outside the root only).
+    Result repointProject(const QString &app, const QString &user, const QString &folder, const QString &dir, Project *out);
+    // move {location}, copy {name, info, location}, archive, delete: run in the background as the user
+    // (nucleo-launch project), refused while a job of the project is active; follow them with projectOp().
+    struct ProjectOp {
+        QString id, op, app, user, project, state = QStringLiteral("running"), error, archive, newProject, started, ended;
+        qint64 done = 0, total = 0;
+        QJsonObject toJson() const;
+    };
+    Result startProjectOp(const QString &app, const QString &user, const QString &folder, const QString &op, const QJsonObject &body,
+                          ProjectOp *out);
+    Result projectOp(const QString &user, const QString &id, ProjectOp *out) const;
+    QList<ProjectOp> projectOps(const QString &user) const;
     Result getProject(const QString &app, const QString &user, const QString &folder, Project *out);
     // patch: {name, archived}
     Result updateProject(const QString &app, const QString &user, const QString &folder, const QJsonObject &patch, Project *out);
@@ -183,7 +199,10 @@ private:
     QHash<QString, qint64> m_tablesSeenSize;   // tables.jsonl size at the last apply while running
     QHash<QString, qint64> m_tablesRetryAt;    // target not reachable: next try (epoch s)
     QHash<QString, QString> m_tablesError;
-    QSet<QString> m_tableReads; // "<job key>#<n>" being read     // an apply failed while running: the job fails at its end
+    QSet<QString> m_tableReads; // "<job key>#<n>" being read
+    QHash<QString, ProjectOp> m_ops;   // by id
+    QSet<QString> m_busyProjects;      // "<user>/<folder>" with an operation running
+    bool checkLocation(const QString &user, const QString &location, QString *canonical, QString *error) const;     // an apply failed while running: the job fails at its end
     std::function<QJsonObject(const Job &)> m_resourcesExtra;
 };
 

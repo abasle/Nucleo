@@ -1,4 +1,4 @@
-# Nucleo web API (version 0.10.0)
+# Nucleo web API (version 0.11.0)
 
 All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by polling. The same API serves the desktop windows (`nucleo-gui` `NucleoClient`) and the web (MFF). Taken from `design.md` §11, with what 0.2.0 added.
 
@@ -135,13 +135,44 @@ A SLURM job may carry `execution.script_template`: the user's own sbatch script,
 | Token | Value |
 |---|---|
 | `{{JOB_NAME}}` | `<app>_P<n>_J<n>` |
-| `{{PARTITION_LINE}}`, `{{ACCOUNT_LINE}}`, `{{QOS_LINE}}`, `{{NODELIST_LINE}}`, `{{WALLTIME_LINE}}` | `#SBATCH --…=…`, or an empty line when not set |
+| `{{PARTITION_LINE}}`, `{{ACCOUNT_LINE}}`, `{{QOS_LINE}}`, `{{NODELIST_LINE}}`, `{{WALLTIME_LINE}}` | `#SBATCH --…=…` with its own newline, or nothing at all when not set (as CREMP's templates expect: `{{PARTITION_LINE}}{{NODELIST_LINE}}#SBATCH …`) |
 | `{{CPUS}}`, `{{MEM_MB}}`, `{{WALLTIME}}` | the values |
-| `{{GRES_LINE}}` | `#SBATCH --gres=gpu:[type:]N`, or empty |
-| `{{CHDIR_LINE}}`, `{{OUTPUT_LINE}}`, `{{ERROR_LINE}}` | the job folder, `slurm.out`, `slurm.err` |
+| `{{GRES_LINE}}` | `#SBATCH --gres=gpu:[type:]N` with its newline, or nothing |
+| `{{CHDIR_LINE}}`, `{{OUTPUT_LINE}}`, `{{ERROR_LINE}}` | the job folder, `slurm.out`, `slurm.err`, each an `#SBATCH` line with its newline |
 | `{{MODULES}}`, `{{ENV_VARS}}` | empty: the registration's modules, scripts and variables are already in the run line and the job's environment |
-| `{{COMMAND}}` | `exec` Nucleo's run line (`nucleo-run`) |
+| `{{COMMAND}}` | `exec` Nucleo's run line (`nucleo-run`), with its newline |
 
 **Required:** `{{COMMAND}}`, `{{OUTPUT_LINE}}` and `{{ERROR_LINE}}`, without which Nucleo cannot follow the job. Any other `{{TOKEN}}` is refused, so an app fills its own parts (such as CREMP's `{{TASK_EXTRA}}`) before sending.
 
 **Preview:** `POST /apps/{app}/slurm/preview` `{"task", "execution": {..., "script_template"}}` gives `{"script", "job_dir"}`: the script an example job `J1` would get. Without a template it shows Nucleo's own script.
+
+## 6. Where projects are, and moving them (0.11.0)
+
+This follows the user's decision of 30/11/2026, which replaces "keep the root a single setting" for projects. The administrator lists in `nucleo.conf` the folders projects may be placed under:
+
+```ini
+[storage]
+project_parents=/data/cryoem, /data/projects
+```
+
+A local Nucleo accepts any folder the user can write. Without `project_parents`, projects stay in the root.
+
+**How a project outside the root is kept:**
+- Its folder is `<location>/P<n>_<name>_<ddMMyy>`.
+- `<root>/<user>/P<n>_…` is a link to that folder. Records, job folders and the API go through the link, so a job runs the same way wherever its project is. A SLURM job needs the location to be visible on the nodes.
+- Every project answer has `dir` (where its folder is) and `location` (the folder it is in).
+
+| Method | Path | Does |
+|---|---|---|
+| POST | `/apps/{app}/projects` | `{"name", "info", "location"}`: `location` is optional; without it the project goes in the root. A location outside `project_parents` gets 400. |
+| PATCH | `/apps/{app}/projects/{p}` | `{"dir": "/abs/new/P…"}`: the folder was moved by hand, so point the project at it. The folder must hold this project's `project.json`, and the project must have been placed outside the root. Works while the old link points nowhere. |
+| POST | `/apps/{app}/projects/{p}/move` | `{"location"}`: a rename on one file system, or copy then delete across file systems. A location of `<root>/<user>` brings the project back into the root. |
+| POST | `/apps/{app}/projects/{p}/copy` | `{"name", "info", "location"}`: a new project (new number) with every file, but no jobs (no `J<n>` folders, no records), as CREMP's old copy did. |
+| POST | `/apps/{app}/projects/{p}/archive` | writes `<app>_export.json` (the project and every job record) into the folder, makes `<folder>.tar.gz` beside it, then removes the folder and the project's records |
+| DELETE | `/apps/{app}/projects/{p}` | removes the folder (or the link and its folder) and the project's records |
+| GET | `/apps/{app}/operations[/{id}]` | the user's operations |
+
+**Move, copy, archive and delete:**
+- They answer at once with `202 {"operation": {...}}` (copy also gives `"project"`: the new one), and run in the background as the user.
+- An operation is `{id, op, project, state: running|succeeded|failed, done, total, error, archive, new_project, started, ended}`. `done`/`total` count files and folders, and copy plus delete counts each one twice.
+- They are refused with `409 project_busy` while a job of the project is waiting, queued, running, paused or finishing, or while another operation on the project runs. Job requests on a project are refused while an operation on it runs.

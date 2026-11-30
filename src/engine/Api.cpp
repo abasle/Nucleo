@@ -44,7 +44,15 @@ QJsonObject summary(const Job &j, const QString &jobDir)
             {"progress", progress}, {"updated", j.updated}};
 }
 
-QJsonObject projectJson(const Project &p) { return p.toJson(); }
+// A project, with where its folder is ("dir") and the folder it is in ("location").
+QJsonObject projectJson(const Project &p, const Engine *engine)
+{
+    QJsonObject o = p.toJson();
+    const QString dir = engine->projectFolderPath(p.user, p.folder);
+    o.insert("dir", dir);
+    o.insert("location", QFileInfo(dir).path());
+    return o;
+}
 
 QStringList splitPath(const QString &path)
 {
@@ -672,6 +680,20 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         reply(200, body);
         return;
     }
+    if (section == QLatin1String("operations") && GET) {
+        if (r.size() == 3) {
+            QJsonArray ops;
+            for (const auto &op : m_engine->projectOps(user)) if (op.app == app) ops.append(op.toJson());
+            reply(200, {{"operations", ops}});
+            return;
+        }
+        if (r.size() == 4) {
+            Engine::ProjectOp op;
+            if (Result res = m_engine->projectOp(user, r[3], &op); !res.ok()) { replyResult(res); return; }
+            reply(200, op.toJson());
+            return;
+        }
+    }
     if (section != QLatin1String("projects")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
 
     if (r.size() == 3) {
@@ -679,18 +701,18 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             QList<Project> list;
             if (Result res = m_engine->listProjects(app, user, &list); !res.ok()) { replyResult(res); return; }
             QJsonArray out;
-            for (const auto &pr : list) out.append(projectJson(pr));
+            for (const auto &pr : list) out.append(projectJson(pr, m_engine));
             reply(200, {{"projects", out}});
             return;
         }
         if (POST) {
             Project pr;
-            if (Result res = m_engine->createProject(app, user, body.value("name").toString(), &pr); !res.ok()) { replyResult(res); return; }
+            if (Result res = m_engine->createProject(app, user, body.value("name").toString(), &pr, body.value("location").toString()); !res.ok()) { replyResult(res); return; }
             log->insert("project", pr.folder);
             // {"name", "info"}: the app's own fields go with the new project.
             if (body.contains("info"))
                 if (Result res = m_engine->updateProject(app, user, pr.folder, {{"info", body.value("info")}}, &pr); !res.ok()) { replyResult(res); return; }
-            reply(201, projectJson(pr));
+            reply(201, projectJson(pr, m_engine));
             return;
         }
     }
@@ -704,16 +726,39 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             m_engine->listJobs(app, user, folder, &jobs);
             QJsonArray js;
             for (const Job &j : jobs) js.append(summary(j, m_engine->jobPath(j)));
-            QJsonObject o = projectJson(pr);
+            QJsonObject o = projectJson(pr, m_engine);
             o.insert("jobs", js);
             reply(200, o);
             return;
         }
         if (PATCH) {
-            if (Result res = m_engine->updateProject(app, user, folder, body, &pr); !res.ok()) { replyResult(res); return; }
-            reply(200, projectJson(pr));
+            // {"dir"}: the folder was moved by hand; the other fields as before.
+            QJsonObject rest = body;
+            if (rest.contains("dir")) {
+                if (Result res = m_engine->repointProject(app, user, folder, rest.take("dir").toString(), &pr); !res.ok()) { replyResult(res); return; }
+            }
+            if (!rest.isEmpty())
+                if (Result res = m_engine->updateProject(app, user, folder, rest, &pr); !res.ok()) { replyResult(res); return; }
+            if (rest.isEmpty() && !body.contains("dir")) { fail(400, "bad_request", QStringLiteral("nothing to change")); return; }
+            reply(200, projectJson(pr, m_engine));
             return;
         }
+        if (DEL) {
+            Engine::ProjectOp op;
+            if (Result res = m_engine->startProjectOp(app, user, folder, QStringLiteral("delete"), body, &op); !res.ok()) { replyResult(res); return; }
+            reply(202, {{"operation", op.toJson()}});
+            return;
+        }
+    }
+    // Move, copy and archive run in the background: follow them with GET /apps/{app}/operations/{id}.
+    if (r.size() == 5 && POST && (r[4] == QLatin1String("move") || r[4] == QLatin1String("copy") || r[4] == QLatin1String("archive"))) {
+        Engine::ProjectOp op;
+        if (Result res = m_engine->startProjectOp(app, user, folder, r[4], body, &op); !res.ok()) { replyResult(res); return; }
+        QJsonObject o{{"operation", op.toJson()}};
+        Project np;
+        if (!op.newProject.isEmpty() && m_engine->getProject(app, user, op.newProject, &np).ok()) o.insert("project", projectJson(np, m_engine));
+        reply(202, o);
+        return;
     }
     if (r.value(4) != QLatin1String("jobs")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
     if (r.size() == 5) {

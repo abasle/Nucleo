@@ -2,6 +2,20 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.11.0 (30/11/2026)
+
+Added (asked by cremp; the user's decision of 30/11/2026; `api.md` §6):
+- **Projects anywhere** under `[storage] project_parents` (a local Nucleo: anywhere the user can write). A project placed outside the root is its folder there plus a link `<root>/<user>/<folder>`. Project answers give `dir` and `location`.
+- **Project operations:**
+  - `POST …/projects {"location"}` places a new project.
+  - `PATCH …/projects/{p} {"dir"}` re-points a project whose folder was moved by hand.
+  - Move (rename, or copy then delete across file systems; also back into the root), copy (a new project with the files and no jobs), archive (`<app>_export.json` + `<folder>.tar.gz` beside it) and delete run in the background as the user, with done/total, through `GET /apps/{app}/operations/{id}`. They are refused while a job of the project is active.
+- `nucleo-launch project` does the file work as the user. Job and quick folders may be in a placed project.
+- `tests/projects_test.py` (ctest `projects`, 19 checks, with a move to another file system).
+
+Fixed (found by cremp):
+- In a user's sbatch template, a set `*_LINE` token now carries its own newline and an unset one gives nothing; `{{COMMAND}}` ends with a newline. CREMP's default template puts these tokens back to back, as its old runner expected. In 0.10.0 they ran together on one line.
+
 ## 0.10.0 (30/11/2026)
 
 The user's decisions of 30/11/2026, through master.

@@ -93,6 +93,21 @@ private slots:
         reg.toolsProgram = "/bin/true";
         QVERIFY(slurmScript(sj, reg, "/tmp/j", "/bin/nucleo-run").contains("#SBATCH --nodelist=gpu5\n"));
         QVERIFY(!s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5; rm -rf /"}}, &ex, &e)); // node names only
+        // CREMP's default template puts line tokens back to back: each set one carries its own newline.
+        {
+            const QString cremp = "#!/bin/bash\n#SBATCH --job-name={{JOB_NAME}}\n{{PARTITION_LINE}}{{NODELIST_LINE}}#SBATCH --ntasks={{CPUS}}\n"
+                                  "{{GRES_LINE}}{{CHDIR_LINE}}{{OUTPUT_LINE}}{{ERROR_LINE}}\n{{COMMAND}}";
+            Execution cx;
+            QVERIFY2(s.resolveExecution({{"mode", "slurm"}, {"nodelist", "gpu5"}, {"cpus", 7}, {"script_template", cremp}}, &cx, &e), qPrintable(e));
+            Job cj;
+            cj.app = "a"; cj.project = "P1_x_010126"; cj.name = "J1"; cj.execution = cx;
+            Registration creg;
+            creg.toolsProgram = "/bin/true";
+            const QString out = slurmScript(cj, creg, "/tmp/j", "/bin/nucleo-run");
+            QVERIFY2(out.contains("#SBATCH --partition=cpu\n#SBATCH --nodelist=gpu5\n#SBATCH --ntasks=7\n#SBATCH --chdir=/tmp/j\n"
+                                  "#SBATCH --output=/tmp/j/slurm.out\n#SBATCH --error=/tmp/j/slurm.err\n\nexec ")
+                     && out.endsWith("\n") && !out.contains("--gres"), qPrintable(out));
+        }
         // The user's own sbatch template: required tokens, no unknown ones, filled by Nucleo.
         const QString tpl = "#!/bin/bash\n#SBATCH --job-name={{JOB_NAME}}\n{{PARTITION_LINE}}\n{{NODELIST_LINE}}\n#SBATCH --cpus-per-task={{CPUS}}\n"
                             "#SBATCH --mem={{MEM_MB}}M\n{{GRES_LINE}}\n#SBATCH --time={{WALLTIME}}\n{{CHDIR_LINE}}\n{{OUTPUT_LINE}}\n{{ERROR_LINE}}\n"

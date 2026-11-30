@@ -45,6 +45,19 @@ RecordDb *Recorder::sqlite(const QString &user, const QString &app, const QStrin
     return m_sqlite.insert(path, std::shared_ptr<RecordDb>(std::move(db)))->get();
 }
 
+void Recorder::closeProject(const QString &user, const QString &folder)
+{
+    m_sqlite.remove(m_layout.projectDir(user, folder) + QStringLiteral("/project.sqlite"));
+}
+
+void Recorder::removeProject(const QString &user, const QString &app, const QString &folder)
+{
+    closeProject(user, folder);
+    QString e;
+    if (RecordDb *m = mariaUsed() ? mariadb(app, &e) : nullptr)
+        if (!m->deleteProject(user, folder, &e)) qWarning().noquote() << "cannot delete MariaDB rows of" << user << folder << ":" << e;
+}
+
 bool Recorder::mariaUsed() const { return !m_config.localMode; }
 
 RecordDb *Recorder::mariadb(const QString &app, QString *error)
