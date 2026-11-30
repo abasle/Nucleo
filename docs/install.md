@@ -221,7 +221,7 @@ After a release build for `/opt/nucleo/<version>` and ctest (as namlb), run `sud
 - rewrites `nucleo.conf` from `tools/production-config.sh`, with the table targets `cryoem` and `mx`, `users=namlb`, and `clients_file`;
 - writes the MFF service client: a token made once into `/etc/nucleo/mff.token` (root, 0600) and `/etc/nucleo/clients.json` (nucleo, 0600);
 - points the sudoers rule (checked with `visudo -cf`) and the systemd unit at the new version;
-- registers the apps given in `CREMP_APP` / `GUIDAMX_APP` (`"<app>|<release build>|<installed registration>"`), only when every program, file and library they name is root-owned with root-owned folders above it;
+- registers the apps given in `CREMP_APP` / `GUIDAMX_APP` / `CRYSTALEYE_APP` (`"<app>|<release build>|<installed registration>"`), only when every program, file and library they name is root-owned with root-owned folders above it;
 - restarts and checks: health and version, check-and-repair, the journal, a call with the MFF token, and one with namlb's MUNGE credential.
 
 `--apps-only` keeps the installed version, read from the systemd unit, whatever the repo is at. It needs no build and installs no Nucleo, and leaves the sudoers rule and the unit as they are. It does the configuration, the MFF client, the apps in `CREMP_APP` / `GUIDAMX_APP`, the restart and the checks, so registering an app never depends on the repo's version.

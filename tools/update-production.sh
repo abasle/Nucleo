@@ -9,7 +9,7 @@
 #   sudo bash tools/update-production.sh              install the version build-release was built for (its
 #                                                     /opt/nucleo/<version> prefix) next to the old one and switch
 #   sudo bash tools/update-production.sh --apps-only  keep the installed version: configuration, MFF client and the
-#                                                     apps in CREMP_APP / GUIDAMX_APP only (no build needed)
+#                                                     apps in CREMP_APP / GUIDAMX_APP / CRYSTALEYE_APP only (no build needed)
 #   sudo bash tools/update-production.sh --rollback   back to the version before the last switch
 #
 # What it does (each step prints what it did; nothing secret is ever printed):
@@ -33,6 +33,7 @@ URL=http://127.0.0.1:8740/api/v1
 APPS=(
     ${CREMP_APP:-}
     ${GUIDAMX_APP:-}
+    ${CRYSTALEYE_APP:-}
 )
 
 say() { printf '\n== %s\n' "$*"; }
