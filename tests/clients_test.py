@@ -145,6 +145,16 @@ try:
     st, o = call("POST", "/apps/demo/submit", {"task": "count", "params": {"n": 1, "delay_ms": 0}, "key": "a/b+c d:e"})
     st, k = call("GET", "/apps/demo/submit?key=" + urllib.parse.quote("a/b+c d:e", safe=""))
     check("a key with / + space : round-trips through ?key=", st == 200 and len(k["jobs"]) == 1 and k["jobs"][0]["submitted_by"]["key"] == "a/b+c d:e", k)
+    small = k["jobs"][0]["job"] if k.get("jobs") else ""
+    end = time.time() + 30
+    while time.time() < end:
+        st, sj = call("GET", f"/apps/demo/projects/{project}/jobs/{small}")
+        if sj.get("state") in ("succeeded", "failed", "cancelled"):
+            break
+        time.sleep(0.3)
+    st, out = call("GET", f"/apps/demo/projects/{project}/jobs/{small}/files/outputs.json")
+    check("the client reads a finished job's outputs.json (GET …/files/outputs.json): 200 with its results",
+          sj.get("state") == "succeeded" and st == 200 and out.get("run_id") == sj.get("run_id") and "results" in out, (sj.get("state"), st, out))
 
     st, o = call("POST", "/apps/demo/quick/hello", {"name": "web"})
     check("a named quick request: 200 with its answer, run as the on-behalf-of user", st == 200 and o.get("hello") == "web" and o.get("user") == USER, o)
