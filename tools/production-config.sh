@@ -9,9 +9,10 @@ PROJECT_PARENTS="${PROJECT_PARENTS:-}"
 # 30/11/2026: for now only namlb).
 MFF_USERS="${MFF_USERS:-namlb}"
 # What MFF's service client may submit (app: tasks) and which quick requests it may call (app: names), as JSON.
-# CryoEM's EPU import tab (cryoem 0.1.79, 01/12/2026): CREMP's import_epu and copy_epu, and the pickers
-# atlases.list and collections.list (called with ?project=, Nucleo 0.19.0).
-MFF_APPS='{"guidamx": ["rawscan"], "cremp": ["rawdata_scan", "import_epu", "copy_epu"]}'
+# CryoEM's EPU import tab (cryoem 0.1.79 and 0.1.81, 01/12/2026): CREMP's import_epu, copy_epu and epu_scan, and
+# the pickers atlases.list and collections.list (called with ?project=, Nucleo 0.19.0). epu_scan writes the table
+# cryoem_epu_sessions through [table_target.cryoem] below (apps=cremp): that target needs no change, only the grant.
+MFF_APPS='{"guidamx": ["rawscan"], "cremp": ["rawdata_scan", "import_epu", "copy_epu", "epu_scan"]}'
 MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check"], "cremp": ["atlases.list", "collections.list"]}'
 # The AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Set
 # TRAINING_ROOT= (empty) to leave it off. Admins review anyway; TRAINING_REVIEWERS adds other Unix users.
