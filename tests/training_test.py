@@ -319,6 +319,15 @@ try:
     st, o = call("PATCH", f"/training/records/{bigid}", {"revision": 1, "note": "one removed", "marks": many[1:]}, who=TOKEN)
     check("... and a reviewer's edit of it (all marks but one)", st == 200 and len(o.get("marks", [])) == 1499 and o.get("validation", {}).get("status") == "edited", (st, str(o)[:300]))
 
+    # ---- bodies over Qt HTTP Server's own 32 MiB default (mff-core): the route's limit (64 MiB) applies, with a JSON answer
+    pad = b'{"revision": 1, "note": "' + b"x" * (40 * 1024 * 1024) + b'"}'
+    st, o = call("PATCH", "/training/records/00000000-0000-7000-8000-000000000000", who=TOKEN, raw_body=pad)
+    check("a 40 MiB body reaches the route (404 for a record that is not there)", st == 404 and o.get("error", {}).get("code") == "not_found", (st, str(o)[:200]))
+    pad = b"x" * (64 * 1024 * 1024 + 512 * 1024)
+    st, o = call("PATCH", "/training/records/00000000-0000-7000-8000-000000000000", who=TOKEN, raw_body=pad)
+    check("a body over the route's 64 MiB: a JSON 413 too_large", st == 413 and o.get("error", {}).get("code") == "too_large", (st, str(o)[:200]))
+    del pad
+
     # ---- quick requests (_training_writes)
     pic = png(120, 90, (10, 200, 10))
     with open(f"{BUILD}/training-pics/q1.png", "wb") as f:

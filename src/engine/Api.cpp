@@ -20,6 +20,8 @@
 #include <QHttpHeaders>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QHttpServerConfiguration>
+#include <algorithm>
 #include <QMimeDatabase>
 #include <QProcess>
 #include <QRegularExpression>
@@ -218,6 +220,12 @@ void Api::submit(const QString &app, const QString &user, const Caller &caller, 
 quint16 Api::listen(QString *error)
 {
     const Config &c = m_engine->config();
+    // Qt HTTP Server refuses bodies over 32 MiB by default, before any route sees them (found by mff-core): it must
+    // allow the largest route limit, and the routes keep their own (a JSON 413 names the limit). 1 MiB over it, so a
+    // body just over a route's limit still gets that JSON answer.
+    QHttpServerConfiguration hc = m_server.configuration();
+    hc.setMaximumBodySize(std::max({kMaxTrainingBodyBytes, kMaxQuickBytes, qsizetype(c.trainingMaxImageMb) * 1024 * 1024}) + 1024 * 1024);
+    m_server.setConfiguration(hc);
     m_tcp = new QTcpServer(this);
     const QHostAddress addr = c.localMode ? QHostAddress(QHostAddress::LocalHost) : QHostAddress(c.httpListen);
     if (!m_tcp->listen(addr, quint16(c.httpPort)) || !m_server.bind(m_tcp)) {

@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.17.1 (01/12/2026)
+
+Fixed (found by mff-core):
+- Request bodies stopped at 32 MiB, whatever a route allowed. Qt HTTP Server refuses bodies over its own default of 32 MiB before any route sees them. It answered with a raw, wrong text ("431 Request Header Fields Too Large") or reset the connection, and never gave Nucleo's JSON error.
+- This affected `/training` edits over 32 MiB (documented 64 MiB), images over 32 MiB when `max_image_mb` is higher, and quick requests near their 32 MiB.
+- The service now sets Qt's limit 1 MiB above its largest route limit. Each route keeps its own limit and answers a JSON `413 too_large`.
+- `training_test.py` sends a 40 MiB body (it reaches the route) and one over 64 MiB (JSON 413): 85 checks. Checked against 0.17.0: the 40 MiB body resets the connection.
+
 ## 0.17.0 (01/12/2026)
 
 Added (asked by crystaleye):
