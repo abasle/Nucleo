@@ -308,6 +308,17 @@ try:
     st, o = call("GET", f"/training/records/{rid}/revisions/99", who=TOKEN)
     check("a revision that does not exist: 404", st == 404, o)
 
+    # ---- large records (cremp: a real grid square's hole boxes are 289 KiB): written and edited through the API
+    many = [{"image": 0, "kind": "box", "x": (i % 50) * 1.9, "y": (i // 50) * 2.4, "w": 1.5, "h": 1.5, "units": "px", "label": "crystal",
+             "number": i, "data": {"epu": "x" * 300, "i": i}} for i in range(1500)]
+    big = {"op": "create", "case": "crystal_drop", "key": "big#1", "subject": {"barcode": "CE009", "drop": 1},
+           "images": [{"sha256": sha1}], "marks": many}
+    st, o = call("POST", "/training/records", big, who=TOKEN)
+    bigid = o.get("id")
+    check(f"a record of 1500 marks ({len(json.dumps(big)) // 1024} KiB) written by a service client", st == 201 and len(o.get("record", {}).get("marks", [])) == 1500, (st, str(o)[:300]))
+    st, o = call("PATCH", f"/training/records/{bigid}", {"revision": 1, "note": "one removed", "marks": many[1:]}, who=TOKEN)
+    check("... and a reviewer's edit of it (all marks but one)", st == 200 and len(o.get("marks", [])) == 1499 and o.get("validation", {}).get("status") == "edited", (st, str(o)[:300]))
+
     # ---- quick requests (_training_writes)
     pic = png(120, 90, (10, 200, 10))
     with open(f"{BUILD}/training-pics/q1.png", "wb") as f:
@@ -330,7 +341,8 @@ try:
     check("quick: an update that fails does not block the request (failed, with a reason)", st == 200 and tw.get("result") == "failed"
           and tw.get("reason"), o)
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(qw, op="update", key="none#${actor}")]})
-    check("quick: an update with no record: skipped", st == 200 and o["training_writes"][0]["result"] == "skipped", o)
+    check("quick: an update with no record: skipped, reason not_found", st == 200 and o["training_writes"][0]["result"] == "skipped"
+          and o["training_writes"][0].get("reason") == "not_found", o)
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(qw, case="loop_centring")]})
     check("quick: a case the app does not declare: 502", st == 502, o)
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(qw, score=8)]}, who=TOKEN, actor="Jane Doé", behalf=USER)
@@ -443,11 +455,11 @@ try:
 
     # ---- check
     st, o = call("POST", "/training/check")
-    check("check: every record indexed, nothing to repair", st == 200 and o.get("records") == 6 and o.get("repaired") == 0, o)
+    check("check: every record indexed, nothing to repair", st == 200 and o.get("records") == 7 and o.get("repaired") == 0, o)
     st, o = call("POST", "/training/check", who=TOKEN)
     check("check: only an admin", st == 403, o)
     recfiles = [os.path.join(dp, "record.json") for dp, _dn, fn in os.walk(f"{troot}/records") if "record.json" in fn]
-    check("one record.json per record on disk", len(recfiles) == 6, recfiles)
+    check("one record.json per record on disk", len(recfiles) == 7, recfiles)
 finally:
     svc.terminate()
     svc.wait(10)

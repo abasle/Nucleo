@@ -34,6 +34,7 @@ ConnectionOptions ConnectionOptions::fromArguments(const QStringList &a)
     o.nucleo = value(a, QStringLiteral("--nucleo"));
     if (o.nucleo.isEmpty()) o.nucleo = QStringLiteral(NUCLEO_INSTALLED_NUCLEO);
     o.tableTargets = value(a, QStringLiteral("--table-targets"));
+    o.trainingRoot = value(a, QStringLiteral("--training-root"));
     return o;
 }
 
@@ -44,7 +45,8 @@ QString ConnectionOptions::usage()
                           "  --storage <dir>      local: storage root (default ~/nucleo-local/storage)\n"
                           "  --apps <dir>         local: registration files (default ~/nucleo-local/apps)\n"
                           "  --nucleo <program>   local: the nucleo program (default the installed one)\n"
-                          "  --table-targets <file>  local: app-table targets (your own database and login)\n");
+                          "  --table-targets <file>  local: app-table targets (your own database and login)\n"
+                          "  --training-root <dir>   local: an AI training-data store (outside the storage root)\n");
 }
 
 Connection::Connection(ConnectionOptions options, QString app, QObject *parent)
@@ -101,6 +103,7 @@ void Connection::start()
     QStringList args{QStringLiteral("--local"), QStringLiteral("--storage"), m_options.storage, QStringLiteral("--apps"),
                      m_options.apps, QStringLiteral("--port"), QStringLiteral("0")};
     if (!m_options.tableTargets.isEmpty()) args << QStringLiteral("--table-targets") << m_options.tableTargets;
+    if (!m_options.trainingRoot.isEmpty()) args << QStringLiteral("--training-root") << m_options.trainingRoot;
     m_local->setArguments(args);
     auto timer = new QTimer(this);
     timer->setSingleShot(true);

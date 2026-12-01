@@ -2,6 +2,21 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.17.0 (01/12/2026)
+
+Added (asked by crystaleye):
+- `nucleo-gui`: `ConnectionOptions::trainingRoot`, which every window takes as `--training-root <dir>`. A local Nucleo started by a window (`--local`) then has a training store; without it the store is off.
+- This adds a field to a public struct of `nucleo-gui`, so windows must be rebuilt against 0.17.0.
+
+Fixed (found by crystaleye):
+- A quick request's update-only training write with no record answered `{"result": "skipped"}` without its `"reason": "not_found"`. It is now given, as documented. The same applies to a job's `training_state.json`.
+
+Fixed (found by cremp):
+- `/api/v1/training` record writes and edits were limited to the API's general 256 KiB body. A reviewer could not edit most real grid squares: 937 hole boxes with their EPU data come to 289 KiB, and the answer was 413. Records written through a job were not affected.
+- The `/training` JSON routes now take bodies up to 64 MiB, and `POST /training/images` takes up to `max_image_mb`.
+- Instrument agents keep their 256 KiB body, since episodes grow by `append`.
+- `training_test.py` writes and edits a 673 KiB record (1500 marks), for 83 checks.
+
 ## 0.16.0 (01/12/2026)
 
 Added: the AI training-data store (the user's request of 01/12/2026, via master; `docs/training-store.md`).

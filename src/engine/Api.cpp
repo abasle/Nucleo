@@ -35,6 +35,9 @@ constexpr qsizetype kMaxBodyBytes = 256 * 1024;
 constexpr qsizetype kMaxAgentBatchBytes = 4 * 1024 * 1024; // agent /log and /events
 constexpr qsizetype kMaxQuickBytes = 32 * 1024 * 1024;      // quick request arguments (an app's saved table)
 constexpr qsizetype kMaxAppBodyBytes = 8 * 1024 * 1024;     // other /apps requests: preferences and job parameters (an image as base64)
+// /training record writes and edits: a record may hold 10 000 marks of up to 16 KiB data each (docs/training-store.md §3);
+// a real grid square's 937 hole boxes are 289 KiB (cremp, 01/12/2026).
+constexpr qsizetype kMaxTrainingBodyBytes = 64 * 1024 * 1024;
 constexpr int kMaxSkewS = 120; // agent signature ts against the server clock
 
 QJsonObject summary(const Job &j, const QString &jobDir)
@@ -399,7 +402,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool appRequest = p.size() >= 4 && p[2] == QLatin1String("apps");
     // A whole image (POST /training/images) may be as large as the store allows.
     const bool trainingImage = p.size() == 4 && p[2] == QLatin1String("training") && p[3] == QLatin1String("images");
+    const bool trainingJson = p.size() >= 4 && p[2] == QLatin1String("training") && !trainingImage;
     const qsizetype maxBody = trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
+                            : trainingJson ? kMaxTrainingBodyBytes
                             : agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
     if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }

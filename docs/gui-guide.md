@@ -27,6 +27,7 @@ Every window takes the same options (`ConnectionOptions::usage()`):
 |---|---|
 | `--server <url>` | the Nucleo service (default: setting `server` of `QSettings("NUSBF","Nucleo")`, else `http://nusbf:8740`) |
 | `--local` | start a Nucleo on this workstation as the logged-in user (`nucleo --local`), and talk to it on 127.0.0.1 |
+| `--training-root <dir>` | with `--local` (0.17.0): give that Nucleo an AI training-data store in `<dir>`, kept outside the storage root (`docs/training-store.md`); without it the store is off |
 | `--storage <dir>` | local: storage root (default `~/nucleo-local/storage`) |
 | `--apps <dir>` | local: folder with the registration file(s) (default `~/nucleo-local/apps`) |
 | `--nucleo <program>` | local: the `nucleo` program (default: the one installed with nucleo-gui) |

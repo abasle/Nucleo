@@ -26,7 +26,7 @@ Service clients (MFF) do the same through the routes below. mff-ai's pages brows
   ```
 
   With no `root`, the store is off: every `/training` route answers `404 training_off`.
-- **A local Nucleo** (desktop and tests): `nucleo --local ... --training-root DIR`. The local user is then the only reviewer.
+- **A local Nucleo** (desktop and tests): `nucleo --local ... --training-root DIR`, or a window started with `--local --training-root DIR` (0.17.0). The local user is then the only reviewer. Keep `DIR` outside the storage root.
 
 ## 2. Layout on disk
 
@@ -206,7 +206,7 @@ Appends do not change `revision` or make a revision copy. `history.jsonl` gets o
 
 ## 4. API (`/api/v1/training`)
 
-Callers are MUNGE users and service clients. Instrument agents have their own signed routes (§6), and apps write through their quick requests and jobs (§7). Errors use the usual `{"error": {"code", "message", "details"}}`.
+Callers are MUNGE users and service clients. A request body on these routes may be up to 64 MiB (0.17.0), and `POST /training/images` up to `max_image_mb`. Instrument agents have their own signed routes (§6), and apps write through their quick requests and jobs (§7). Errors use the usual `{"error": {"code", "message", "details"}}`.
 
 ### 4.1 Records
 

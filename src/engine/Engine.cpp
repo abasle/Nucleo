@@ -1163,7 +1163,11 @@ void Engine::runQuick(const Registration *reg, const QString &user, const QStrin
                         const Result wr = m_training ? m_training->write(pw.value("write").toObject(), ta, &out)
                                                      : Result::fail(503, "training_off", QStringLiteral("the training store is off"));
                         if (!wr.ok()) res.append(QJsonObject{{"result", "failed"}, {"reason", wr.message}, {"key", pw.value("key")}});
-                        else res.append(QJsonObject{{"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}});
+                        else {
+                            QJsonObject e{{"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}};
+                            if (out.contains("reason")) e.insert("reason", out.value("reason")); // skipped: not_found
+                            res.append(e);
+                        }
                     }
                     a.insert(QStringLiteral("training_writes"), res);
                     QTimer::singleShot(0, this, [step] { *step = nullptr; }); // breaks the cycle once this call returns
@@ -1397,7 +1401,9 @@ void Engine::applyJobTraining(const Job &job)
             const Result r = m_training ? m_training->write(resolved, ta, &out) : Result::fail(503, "training_off", QStringLiteral("the training store is off"));
             if (!r.ok()) { record({{"line", i + 1}, {"result", "failed"}, {"key", w.value("key")}, {"reason", r.message}}); return; }
             if (out.value("result").toString() != QLatin1String("skipped")) ++*applied;
-            record({{"line", i + 1}, {"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}});
+            QJsonObject e{{"line", i + 1}, {"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}};
+            if (out.contains("reason")) e.insert("reason", out.value("reason"));
+            record(e);
         });
     };
     (*step)(0);

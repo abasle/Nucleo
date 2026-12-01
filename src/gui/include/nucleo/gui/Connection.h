@@ -20,11 +20,12 @@ struct ConnectionOptions {
     QString apps;         // local: folder with the app's registration file(s)
     QString nucleo;       // local: the nucleo program (default: the one installed with nucleo-gui)
     QString tableTargets; // local: [table_target.<name>] file for app tables (docs/app-tables.md §6); none by default
+    QString trainingRoot; // local: the AI training-data store (docs/training-store.md §1); none by default: the store is off
 
     // Every window takes the same options:
     //   --server <url>                                   (default: setting "server" of QSettings("NUSBF", "Nucleo"),
     //                                                     else http://nusbf:8740)
-    //   --local [--storage <dir>] [--apps <dir>] [--nucleo <program>] [--table-targets <file>]
+    //   --local [--storage <dir>] [--apps <dir>] [--nucleo <program>] [--table-targets <file>] [--training-root <dir>]
     //                                                     (defaults: ~/nucleo-local/storage and ~/nucleo-local/apps)
     // Unknown arguments are left for the app.
     static ConnectionOptions fromArguments(const QStringList &arguments);
