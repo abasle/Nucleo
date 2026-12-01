@@ -1,285 +1,239 @@
-# Plan: skills from mff-ai, image upload from a PC, live frames (01/12/2026)
+# Plan: AI conversations from instruments, skills in mff-ai, frames (01/12/2026)
 
-**Status:** a plan only, for the user's decision. Nothing here is built. It is requested by master on 01/12/2026.
+**Status:** a plan only. Nothing here is built. The first version was written on 01/12/2026. It was rewritten the same day with the user's decisions (relayed by master), listed in §1.
 
-It changes `docs/ai-link.md` §3, §6 and §13 once approved. Each statement is marked as follows:
+Once built, it replaces `docs/ai-link.md` §3, §6, §9 and §13. Each statement is marked as follows:
 - **(as built)** for what is in Nucleo 0.15.1 today;
 - **(mff-ai)** for what mff-ai answered on 28/11/2026, not re-checked;
 - **(estimate)** for a guess not yet measured.
 
 ## 0. Where things stand today (as built)
 
-- **Skills.** A skill is a folder of `SKILL.md` and `skill.json` under the `ai` registration's `skills_dirs`, by default `/etc/nucleo/ai-skills`.
-  - Skills are loaded when the service starts. `Skill::load` checks each one.
-  - An AI job copies its skill into `<job>/skill/`. The job record keeps the name, the version, and the SHA-256 of `SKILL.md`, `skill.json` and `params.json`.
-  - At every call, `AiHub` checks that the job's copy still matches its record. If not, the call fails with `skill_changed`.
+- **Skills.** Nucleo holds skills as folders (`SKILL.md` and `skill.json`) under the `ai` registration's `skills_dirs`, by default `/etc/nucleo/ai-skills`.
+  - It builds the system message from `SKILL.md`, gathers the context from the skill's recipe, and checks the answer: JSON schema, citations, numbers.
+  - The job keeps a copy of the skill and its SHA-256 (`skill_changed`).
 - **Images.**
-  - Images are absolute paths the asking user can read on nusbf. There is no upload.
-  - They must be PNG, JPEG or WebP, at most 10 MB each, and at most 10 per call. `nucleo-ai` resizes them to 1344 px on the longest side.
-  - Only MUNGE users may call `POST /api/v1/ai/requests`. A service client (clients.json) is refused there.
-- **Video.** Neither recorded nor live video is built.
-- **Production.** The AI link is off. There is no `ai.json` in `/etc/nucleo/apps` and no `[ai]` section in `nucleo.conf`. mff-ai's internal endpoint is not deployed.
+  - Images are absolute paths on nusbf that the asking user can read. They must be PNG, JPEG or WebP, at most 10 MB each, and at most 10 per call.
+  - Only MUNGE users may call `POST /api/v1/ai/requests`.
+- **Calls.** Each call to mff-ai is one question and one answer. There is no conversation, no video and no upload.
+- **Production.** The AI link is off. There is no `ai.json` registration and no `[ai]` section. mff-ai's internal endpoint is not deployed.
 - **Instrument agents** (TemControl, Scouteum):
-  - They sign requests with an HMAC key, make outbound HTTP calls only, and send JSON bodies of at most 256 KiB (4 MiB for `/events` and `/log`).
-  - Nothing connects to the instrument PC.
+  - They sign requests with an HMAC key and make outbound HTTP calls only.
+  - JSON bodies are at most 256 KiB (4 MiB for `/events` and `/log`).
+  - Agents long-poll `/agent/poll` for up to 25 s.
 
-## 1. Skills stored, edited and read in mff-ai
+## 1. The user's decisions (01/12/2026)
 
-### 1.1 The rule
+1. **Nucleo holds no skills.**
+   - There is no skill fetching, no cache, no `/etc/nucleo/ai-skills` and no skill check route in Nucleo.
+   - Nucleo passes the skill's **name** with the images and data. **mff-ai applies the skill and checks its output.**
+   - Skills are stored, edited and listed in the MFF AI module (mff-ai's database).
+2. **Instrument AI jobs run as `namlb`**, with the local operator recorded.
+3. **One conversation per task.**
+   - An AI request from an instrument holds **one AI conversation for the whole task**, until it is finished: several frames, back and forth.
+   - **Thinking mode first; fast mode later.**
 
-mff-ai's database is the only place skills live.
-- People write and edit them in the MFF AI module.
-- Nucleo keeps no skill folder of its own. `skills_dirs` and `/etc/nucleo/ai-skills` are removed, with no fallback to them.
-- The `skills/` examples in this repository are imported into mff-ai once and then deleted from the repository.
+## 2. What Nucleo does, and what it no longer does
 
-The file format stays as agreed in `ai-link.md` Q11. It is mff-ai's `SKILL.md` plus Nucleo's `skill.json`, plus reference files.
+**Nucleo does:**
+- relays an instrument's request to mff-ai;
+- passes the instrument's frames, measurements and state;
+- keeps the conversation's turns in a job folder;
+- writes the three records (no text, Q13);
+- delivers the answers to the agent and to MFF's instrument GUI;
+- enforces access: which instrument, whose account, the limits.
 
-### 1.2 What mff-ai keeps (mff-ai builds it)
+**Nucleo no longer does:**
+- read, store or check skills;
+- build a system message from `SKILL.md`;
+- check answers against a schema, citations or numbers (mff-ai does, per decision 1).
 
-- **One row per skill.** It holds the name, a kind (`chat` or `nucleo`), enabled, the audience, and the current version.
-- **One row per version.** It holds `SKILL.md`, `skill.json`, the reference files, `sha256` (of the bundle, defined below), who saved it, and when.
-  - Versions are **immutable**: every save makes a new version number.
-  - A version is never deleted, so any old job can be traced and re-run.
-- **Enabling.** Only an admin enables a skill (Q10). A disabled skill is not offered and is refused if asked for.
+**Removed from Nucleo when this is built** (a breaking change, **0.16.0**, with no fallback):
+- `Skill.h/.cpp`;
+- `skills_dirs` in the `ai` registration;
+- the `skills/` examples, to be given to mff-ai to import if wanted;
+- the `skill_changed` check;
+- `nucleo-ai`'s schema, citation and number checks;
+- the skill-folder parts of `ai-link.md`.
 
-### 1.3 How Nucleo gets them: on use, with a cache by version
+**Open point for master and mff-ai: Nucleo's own data as context.**
+- Today, a skill's recipe tells Nucleo which project and job data to gather (`job-explain`, `methods-draft`). With no skills in Nucleo, the recipe cannot come from a skill file.
+- Proposed: the **request** names the data as typed inputs (`project`, `jobs`, `job_files`).
+  - Nucleo gathers a fixed, documented set for each type: the job record, parameters, times, and log tails within a size cap. It checks that the asker may read it, and sends the items numbered and labelled.
+  - mff-ai's skill decides what to do with them.
+- This keeps the user's rule that a user sees only their own data, decided in Nucleo before anything reaches the model.
+- Instrument conversations (§3) need none of this: their context is what the agent sends.
 
-mff-ai adds two routes to its internal API, called with the same Nucleo service token as `/complete`:
+## 3. AI conversations from instruments
 
-| Route | Answer |
-|---|---|
-| `GET /api/ai/internal/skills?kind=nucleo` | `[{name, version, sha256, enabled, title, roles}]`, the list only |
-| `GET /api/ai/internal/skills/{name}/versions/{version}` | `{name, version, sha256, skill_md, skill_json, files: {<name>: <base64>}}` |
+### 3.1 The skill list (from the MFF AI module)
 
-How Nucleo uses them:
+- **`POST /api/v1/instruments/{name}/agent/ai/skills {}`** (signed) returns mff-ai's list as it is.
+  - Nucleo asks mff-ai each time and keeps nothing.
+  - It passes the instrument's name, so **mff-ai decides which skills an instrument may use** (for example a skill audience `instrument:temcontrol`), and Nucleo holds no list of its own.
+- **mff-ai adds** `GET /api/ai/internal/skills?instrument=<name>`, returning `[{name, title, description, version, inputs, output_schema, thinking}]`, called with Nucleo's service token.
+- MFF's own pages read the same list from mff-ai directly.
+- If mff-ai cannot be reached, the answer is `503 ai_unavailable`.
 
-1. **On each AI request**, Nucleo reads the list.
-   - It keeps the list for at most 30 s (a setting), so a burst of requests makes one call.
-   - The skill must be listed, enabled, and of kind `nucleo`.
-2. **If that version is not in Nucleo's cache**, Nucleo fetches it.
-   - It checks the SHA-256 and runs `Skill::load`'s checks, the same checks as today.
-   - It then writes the version to `<root>/.nucleo/ai/skills/<name>/<version>/`.
-   - The cache is write-once per version. A version that fails the checks is refused with its reason, and the reason is sent back to the caller.
-3. **The job copies that version** into `<job>/skill/` as today.
-   - The record keeps name, version and SHA-256s, as today.
-   - `skill_changed` keeps working unchanged.
-4. **A re-run** uses the version the job was made with. It comes from the cache, or is fetched by version number.
-5. **If mff-ai cannot be reached**, the request is refused with `ai_unavailable`.
-   - No stale skill is used, and no call could be made anyway.
-   - Running jobs already hold their copy.
-6. **`GET /api/v1/ai/skills`** returns mff-ai's list, filtered by the caller's roles as today.
-
-**Why on use and not mirrored:** an edit in MFF takes effect for the next request, within 30 s, with no restart and no sync job. The cache by version means a given version is fetched only once.
-
-**`SHA-256` of the bundle:** the SHA-256 of the canonical JSON `{skill_md, skill_json, files}`, with keys sorted and files sorted by name. The definition is shared by both sides, so either one can check it.
-
-### 1.4 One check, written once
-
-mff-ai's editor should show Nucleo's own errors on save, so that a skill saved in MFF never fails later in Nucleo.
-- **New route:** `POST /api/v1/ai/skills/check {skill_md, skill_json, files}` returns `{ok, errors[]}`.
-  - It is the same code as the cache's check.
-  - Its only effect is the answer.
-- The MFF service client gets this route in clients.json, in an `ai` entry. Today's client gate allows only app routes, so this is a gate addition.
-
-### 1.5 Apps' own skills and drafts
-
-- **App skills.** An app that needs a skill (CrystalEye drop scoring, Scouteum loop finding) ships its `SKILL.md` and `skill.json` in its repository.
-  - An admin imports them into mff-ai, or the app's install does it through an mff-ai admin route.
-  - From then on, MFF is where they are edited.
-  - Proposed: this import route is mff-ai's.
-- **`skill-builder` drafts** (not built). They become disabled versions in mff-ai, kind `nucleo`, which an admin reviews and enables in MFF. The drafts folder under `.nucleo/ai-skills/drafts` is dropped from the design.
-
-### 1.6 Version and records
-
-- **Version.** The change removes `skills_dirs` from the `ai` registration, a breaking configuration change. It would be **0.16.0** (MINOR while Nucleo is 0.x).
-- **Records.** They are unchanged: name, version and SHA-256, never text.
-
-## 2. Image upload from a PC (TemControl, Scouteum, the web)
-
-There are two kinds of caller. Neither can give a path on nusbf.
-
-### 2.1 Instrument agents (HMAC, Windows)
-
-- **New: `POST /api/v1/instruments/{name}/agent/ai/images`.**
-  - The body is JSON, like every other agent route: `{"image": {"type": "image/jpeg|image/png|image/webp", "b64": "..."}, "meta": {...}}`.
-  - It is signed with the same HMAC over the whole body, so the image, its measurements and its state are all covered by one signature.
-  - The limit is 14 MiB on this route only (a 10 MB image in base64, plus `meta` up to 64 KiB). The other agent routes keep 256 KiB and 4 MiB.
-  - Answer: `201 {"image": "<id>", "sha256", "width", "height"}`. The SHA-256 is of the decoded image bytes.
-- **Checks.**
-  - The image is decoded (`QImage`): anything that does not decode is refused.
-  - At most 50 Mpx (estimate of a safe ceiling against decompression bombs).
-  - The image is stored as received. Metadata goes with it, so the SHA-256 matches the PC's.
-- **Storage.**
-  - Uploads go to `<root>/.nucleo/instruments/<name>/ai-uploads/<ddMMyyyy>/<id>.<ext>`, owned by `nucleo`.
-  - An upload not used by a job within 24 h is deleted.
-  - A job that uses it gets its own copy in the job folder, owned by the job's user, through `nucleo-launch` as today's job files.
-- **New: `POST /api/v1/instruments/{name}/agent/ai/requests {"skill", "inputs": {"images": [{"upload": "<id>"}], ...}, "request_id"}`.**
-  - It returns the job.
-  - When the job ends, the result is put in the instrument's stream as an `ai_result` entry. The agent already polls, so it needs no second poll loop.
-- **Which skills.** A new field in the instrument's registration, `ai_skills: [...]`, lists the only skills its agent may ask for.
-
-**For the user to decide: whose job is it?**
-- Requirement 8 says every job runs as a real Unix user, but an agent has no MUNGE user.
-- Proposed: the instrument's registration names `ai_user` (a Unix account, today `namlb`), the same idea as MFF's users list.
-- `on_behalf_of` (the local operator's name) is recorded, not used for access, as for commands.
-
-### 2.2 Web users (through MFF)
-
-- **New: `POST /api/v1/ai/uploads`.** It takes raw image bytes, with the same checks, limits and 24 h expiry as §2.1.
-  - The upload is kept for the asking user in `<root>/.nucleo/ai/uploads/<user>/`.
-  - A job may use only the asking user's own uploads.
-- **The MFF service client** gets `ai/uploads` and `ai/requests` for the skills listed in its clients.json `ai` entry, run as the `X-Nucleo-On-Behalf-Of` account as for submit.
-  - Today `ai-link.md` §13 still says token clients use `X-Nucleo-User`. That is out of date: 0.15.0 refuses it. This plan replaces it.
-- **Inputs.** Paths on nusbf stay possible as an input type for MUNGE users (desktop apps on nusbf).
-
-## 3. Live frames to the AI, and who does live loop centring
-
-### 3.1 Latency, honestly
-
-- **Large model (estimate, to be replaced by mff-ai's measurements).**
-  - Qwen3.6 27B at bf16 on GPU 3 sees one image of 1344 px as roughly 1 000–2 500 image tokens.
-  - With a short JSON answer (≤ 50 tokens) on an idle GPU, that is probably **about 1–3 s per frame**.
-  - The model shares one FIFO queue with chats: 8 answers at once, no priority (mff-ai). When people are chatting, add seconds to minutes.
-  - About 1.8 GB of GPU 3 is free (mff-ai), so a second vision model cannot be loaded beside it.
-- **What live centring needs (estimate):** a loop step every 50–200 ms, steady, with no network or queue in the loop. Even an idle large model is about 10× too slow, and it is not steady.
-
-**Recommendation: two tiers.** This is my earlier idea, now with the reason above.
-
-| Tier | Where | Does | Speed (estimate) |
-|---|---|---|---|
-| 1. Small detector | on the instrument PC, inside Scouteum or TemControl | finds the loop and the crystal and gives the pixel position; drives the centring loop | tens of ms per frame on CPU for a nano-size YOLO-type model at 640 px |
-| 2. Large model | GPU6 through Nucleo | slow checks: "is there a crystal?", "is it centred?", "which candidate?", "describe the loop"; also labelling help for tier 1 | 1–3 s idle, more when busy |
-
-Why the detector belongs on the PC, beyond speed:
-- the local operator keeps control (instruments.md §4.1), and motion decisions stay on the instrument;
-- the loop keeps working when nusbf, GPU6 or the network is busy or down.
-
-### 3.2 Frames to Nucleo: sessions with only the latest frame
-
-There is no continuous video to Nucleo or to the AI. The agent sends only the frames that need the large model:
-
-- `POST /api/v1/instruments/{name}/agent/ai/sessions {"skill", "min_interval_s": 2, "max_duration_s": 3600}` returns `{session}`.
-- `POST …/agent/ai/sessions/{id}/frame` takes one frame. Its exact shape is in §3.4.
-  - **At most one frame is analysed at a time, and at most one waits.** A new frame replaces the waiting one, so stale frames are dropped, never queued.
-  - Frames closer together than `min_interval_s` are refused with `429` and `retry_after_s`.
-- Each result goes into the instrument's stream as `ai_result` with the frame id. It carries the times: upload, wait in Nucleo, wait in mff-ai's queue, generation. The tiers can then be judged on measured numbers.
-- `POST …/sessions/{id}/stop`, or the time limit, ends the session.
-  - A session is one Nucleo AI job, so it gets the job folder, the records and `results.jsonl`, as in the stream job design (ai-link.md §6).
-  - Frames are kept only if the skill says so.
-- **Not proposed:** Nucleo pulling RTSP from the PC. It would make Nucleo connect into the instrument network, against the agent rule. It would also send far more frames than the model can take.
-- **mff-ai's side:** jobs share the chat queue. A priority lane for short vision jobs (Q5 asked for a lower-priority job lane) is mff-ai's decision. Measured times from §3.2 will show whether it is needed.
-
-### 3.4 TemControl's frames and answers
-
-TemControl's proposal (via master, 01/12/2026):
-- frames of 808×608 greyscale JPEG, 30–150 KB, with a 404×304 option;
-- single frames, or 1–2 fps;
-- its own measurements (beam centroid, offset, radius, brightness, saturation) and the microscope state;
-- an answer `{frame_id, skill, observation, advice, action{type,dx,dy,units}, confidence, done, stop_reason}`, with TemControl enforcing its own action allow-list and limits.
-
-**Confirmed, with the following shape.**
-
-**The skill list.** The list a TemControl GUI shows comes from the MFF AI module, through Nucleo:
-- `POST /api/v1/instruments/{name}/agent/ai/skills {}` returns `{"skills": [{name, version, title, description, inputs, output_schema}]}`.
-  - The list is mff-ai's enabled skills of kind `nucleo` (§1.3) that are also in the instrument's `ai_skills`.
-  - It is signed like every agent call.
-- MFF's own pages read the same list from mff-ai directly. Nucleo's `GET /api/v1/ai/skills` gives the same list, filtered by the caller's roles.
-
-**Opening a session:**
+### 3.2 Opening a conversation
 
 ```
-POST /api/v1/instruments/temcontrol/agent/ai/sessions
+POST /api/v1/instruments/temcontrol/agent/ai/conversations
 {"skill": "beam-centre", "mode": "suggest" | "loop", "on_behalf_of": "<local operator>",
- "min_interval_s": 0.5, "max_duration_s": 1800, "keep_frames": false}
-→ 201 {"session": "s-…", "skill": "beam-centre", "skill_version": 3, "job": "AI/J12"}
+ "task": "<short text from the operator, optional, ≤ 2 000 chars>",
+ "limits": {"max_turns": 40, "max_duration_s": 1800, "idle_s": 300}}
+→ 201 {"conversation": "c-…", "job": "AI/J12", "skill": "beam-centre", "skill_version": 7}
 ```
 
-`mode` is recorded and passed to the skill as an input. It does not change how Nucleo treats the frames.
+1. Nucleo checks:
+   - the agent's signature and network;
+   - the instrument's `ai_user` (today `namlb`, decision 2) and that the AI link is on;
+   - the limits, against the instrument's and the service's maxima.
+2. Nucleo creates **one AI job** in `ai_user`'s `AI` project and records `on_behalf_of` (the operator) in the job and the records.
+   - The job runs until the conversation ends.
+   - It counts against `[ai] max_jobs`.
+3. Nucleo asks mff-ai to open the conversation:
+   - **mff-ai adds** `POST /api/ai/internal/conversations {skill, thinking, user: "namlb", on_behalf_of, purpose: "nucleo:temcontrol/<job>", task}`, answering `{conversation, skill_version}`.
+   - **mff-ai holds the conversation** (the messages, the skill as the system message, the model). It returns the skill version it used, which Nucleo records.
+   - Nucleo never sees or keeps the skill text.
 
-**One frame:**
+### 3.3 A turn: one frame (or none) and the agent's data
+
+There is **one turn at a time.** The agent sends a turn, waits for the answer, acts within its own limits, then sends the next turn. This is the "back and forth" of decision 3.
 
 ```
-POST /api/v1/instruments/temcontrol/agent/ai/sessions/s-…/frame
-{"frame_id": "<agent's id, ≤ 64 chars>", "time": "<ISO 8601 UTC>",
- "image": {"type": "image/jpeg", "b64": "..."},
+POST /api/v1/instruments/temcontrol/agent/ai/conversations/c-…/turns
+{"turn": 5, "time": "<ISO 8601 UTC>",
+ "image": {"type": "image/jpeg", "b64": "..."},          // optional; at most one frame per turn
  "measurements": {"beam_centroid": [x, y], "offset": [dx, dy], "radius": r, "brightness": b, "saturation": s},
  "state": {...microscope state...},
- "wait_s": 0..5}
+ "last_action": {"type": "shift_beam", "dx": 12, "dy": -4, "units": "px", "done": true, "error": null},
+ "text": "<operator's or agent's note, optional, ≤ 2 000 chars>",
+ "wait_s": 0..60}
 ```
 
-- **Limits.** The body is at most 1 MiB on this route (150 KB in base64 is about 200 KB). `measurements` and `state` are at most 32 KiB each, as free JSON.
-- **What the model sees.** `measurements` and `state` go into the context as numbered, labelled items, as data and never as instructions.
-- **No resize.** An image of 808×608 is under the 1344 px limit, so it is sent as it is.
-- **Answers to the frame POST:**
-  - `202 {"frame_id", "queued": true, "replaced": "<frame_id dropped>" | null}`: at most one frame is analysed and one waits; a newer frame replaces the waiting one.
-  - With `wait_s` > 0, if the result is ready within that time, `200 {"result": …}` (below), which saves a round trip in a loop.
-  - `429 {"retry_after_s"}`: closer than `min_interval_s`.
-  - `409 session_ended`.
+- **`turn`** counts up from 1.
+  - Sending the same number again returns the same answer without asking the AI again, so a turn is safe to retry after a network error.
+  - A number out of order is refused with `409 turn_out_of_order`.
+  - A turn sent while the previous one is still being answered is refused with `409 turn_busy`.
+- **Limits.**
+  - The body is at most 1 MiB, so a 150 KB JPEG in base64 fits with room to spare.
+  - One image per turn: PNG, JPEG or WebP, decoded and checked by Nucleo, at most 10 MB (mff-ai's limit) and 50 Mpx.
+  - `measurements`, `state` and `last_action` are free JSON, at most 32 KiB each.
+  - Text is checked by mff-ai's guard as mff-ai decides per user level (mff-ai's rule today: off for administrators, which `namlb` is).
+- **What Nucleo sends to mff-ai:**
+  - **mff-ai adds** `POST /api/ai/internal/conversations/{id}/turns {image, data: {measurements, state, last_action}, text}`.
+  - The data goes as labelled data, never as instructions.
+  - The answer is `{answer, valid, errors, model, thinking, tokens, times}`.
+- **Answers to the turn POST:**
+  - `202 {"turn": 5, "pending": true}`, then the answer through `/poll` (below);
+  - or, with `wait_s` > 0 and the answer ready in time, `200 {"result": …}` directly.
 
-**The result, one per analysed frame:**
+**The result of a turn:**
 
 ```
-{"session": "s-…", "frame_id": "…", "skill": "beam-centre", "skill_version": 3,
- "answer": {"frame_id": "…", "skill": "beam-centre", "observation": "…", "advice": "…",
+{"conversation": "c-…", "turn": 5, "skill": "beam-centre", "skill_version": 7,
+ "answer": {"frame_id": "…", "observation": "…", "advice": "…",
             "action": {"type": "shift_beam", "dx": 12, "dy": -4, "units": "px"},
             "confidence": "high", "done": false, "stop_reason": null},
  "valid": true, "errors": [],
- "times_ms": {"upload": …, "wait_nucleo": …, "wait_ai": …, "generation": …, "total": …}}
+ "times_ms": {"nucleo": …, "ai_queue": …, "thinking": …, "answer": …, "total": …}}
 ```
 
-- **The answer.** It is the skill's own output, checked against the skill's `output.schema`. TemControl's shape above becomes that schema in the `beam-centre` skill.
-  - An answer that fails the schema, after the one retry, comes with `"valid": false`, the reasons in `errors`, and no `answer`.
-  - Nucleo **never acts** on `action`: it neither interprets it nor sends it as a command. TemControl applies its own allow-list and limits, and the local operator comes first.
-- **Delivery.**
-  - Results come inline (`wait_s`) or in the agent's `/poll` answer as `"ai_results": [...]`.
-    - `/poll` is answered at once when a result is ready, as it already is for lease changes.
-    - An agent that asked with `wait_s` gets that result only inline: it is not delivered again in `/poll`.
-  - Results also go into the instrument's stream as `ai_result` entries, for MFF's TemControl GUI.
+- **The answer's shape is the skill's**, defined and checked in mff-ai. TemControl's proposal (`frame_id, skill, observation, advice, action{type,dx,dy,units}, confidence, done, stop_reason`) is the `beam-centre` skill's output schema.
+- An answer mff-ai finds invalid comes with `"valid": false` and its `errors`. Nucleo passes on what mff-ai says.
+- **Nucleo never acts on `action`.** It does not interpret it and never sends it as an instrument command. TemControl applies its own allow-list and limits, and the local operator comes first.
+- **Thinking.** The thinking text stays in mff-ai, like chats.
+  - Nucleo receives and keeps only the final answer and the thinking time and tokens.
+  - If mff-ai prefers to return the thinking, it goes only to the job folder, never to the records or logs.
+- **Delivery.** In the agent's `/poll` answer as `"ai_results": [...]`. `/poll` is answered at once when a result is ready, as it already is for lease changes. Also into the instrument's stream as an `ai_result` entry, for MFF's TemControl GUI.
 
-**Latency against TemControl's needs (estimate).**
-- At 808×608 grey, the image is roughly 600–1 000 image tokens. The answer is about 100 tokens of JSON with short text.
-- On an idle GPU 3 that is probably **about 1–2 s**, so **suggest mode at ≤ 2 s looks reachable when idle**.
-- A **closed loop at about 1 s per step is not assured**: it sits at the low edge even when idle, and chats share one FIFO queue with no priority.
-- 404×304 roughly quarters the image tokens and should help; mff-ai's measurements will tell by how much.
+### 3.4 Ending a conversation
 
-Recommendation:
-- **suggest:** the large model, as above.
-- **loop:** TemControl closes the loop on its own measured centroid and offset, which need no AI. The large model's `advice` or `done` checks every few steps, or when the measurement is unsure (saturated, beam off the screen).
-- Running the loop on every AI answer only if mff-ai's timings show it, and only with a priority lane in mff-ai for short vision calls (mff-ai's decision).
+A conversation ends when:
+- the agent closes it (`POST …/conversations/c-…/close {"reason": "done" | "stopped" | "operator"}`);
+- a limit is reached (`max_turns`, `max_duration_s`, or `idle_s` with no turn);
+- the local operator takes control (§4.1 of instruments.md), when the conversation was in `loop` mode;
+- mff-ai ends it.
 
-### 3.5 Training the PC detector (later; for the user to decide)
+An answer with `done: true` does not close it. The agent decides, because only the agent knows whether the action worked.
 
-- **Labels.**
-  - A session can keep each frame with tier 1's box, tier 2's verdict, and the operator's final centred position, which the agent sends as the label.
-  - They are kept as a dataset in Scouteum's project folder, as ordinary job outputs.
-- **Pre-labelling.** The large model could propose boxes for unlabelled frames. Whether Qwen3.6 gives usable boxes is **not known: it must be measured** before relying on it.
-- **Training.**
-  - It is an ordinary Nucleo SLURM job on GPUs 0–2, a task of Scouteum's tools program, run as the user. Nucleo needs nothing new for it.
-  - The output is an ONNX model with a version and its metrics.
-- **Getting the model to the PC.** A new agent route, `GET …/agent/models/{name}/{version}`, signed as usual. The PC never reaches into nusbf's file system.
+Nucleo then:
+- closes mff-ai's conversation;
+- writes the job's result (the turns, the reason, and the time of each turn);
+- finishes the job: succeeded, cancelled (stopped), or failed with the reason.
 
-## 4. Who builds what
+### 3.5 The job folder and the records
+
+- **The job folder** (owned by `namlb`, decision 2) holds:
+  - `conversation.json` (skill, version, mode, operator, limits);
+  - per turn, `turns/<n>.request.json`, `turns/<n>.answer.json` and `turns/<n>.jpg` (the frame as sent);
+  - the usual `job.json`, `events.jsonl`, `timing.json` and `resources.json`.
+- **The records and logs** keep no text (Q13): instrument, operator, skill and version, turns, tokens, thinking tokens, images, times, the end reason.
+- **Frames.** Kept by default, because they are the material for the detector's labels (§4.3). An instrument may set `ai_keep_frames: false`.
+
+### 3.6 One-off questions
+
+A single image with a single answer is a conversation of one turn that the agent closes after it. No separate upload route is needed for instruments.
+
+## 4. Latency, and who closes the centring loop
+
+### 4.1 What to expect (estimate, to be replaced by mff-ai's measurements)
+
+- **Image size.** An 808×608 greyscale frame is roughly 600–1 000 image tokens; 404×304 is about a quarter of that.
+- **Thinking mode** (decision 3) adds hundreds to a few thousand tokens before the answer. mff-ai allows 8 192 tokens when thinking.
+  - At the speed a 27B model at bf16 produces tokens on one GPU, a thinking turn is likely **about 5–30 s**, not 1–2 s.
+  - So **suggest at ≤ 2 s and a loop at ~1 s per step are not reachable in thinking mode.** They become targets for fast mode later.
+- **Context.** The conversation's context grows with every turn: a frame is about 1 000 tokens, plus the answers.
+  - The 262 144-token context holds many turns. Each turn's reading time grows unless vLLM's prefix caching reuses the earlier turns (mff-ai's setting, not checked).
+  - Proposed to mff-ai: keep only the last few frames as images in the conversation, and replace older ones by their `observation` text.
+- **Queue.** Jobs share one FIFO queue with chats (8 at once, 1 per person, no priority: mff-ai). A conversation holds one place for its whole life. Whether it needs a lane of its own is mff-ai's decision.
+
+### 4.2 Recommendation
+
+- **First (thinking mode):**
+  - suggest mode, the operator in charge, one turn every several seconds;
+  - the AI explains and advises;
+  - TemControl moves only within its own limits.
+- **The closed loop:** TemControl closes it on its **own measured centroid and offset**, which need no AI. The AI conversation advises, checks progress and says `done`. The AI drives each step only when fast mode and mff-ai's timings show about 1 s per turn.
+- **Scouteum's loop centring:** a **small detector on the PC** (YOLO-type, tens of ms per frame on CPU: estimate) drives the motion. A conversation with the large model does the slower checks, such as "is there a crystal?", "is it centred?" or "which candidate?". The local operator keeps control, and the loop works when nusbf, GPU6 or the network is busy.
+
+### 4.3 Training the PC detector (later; for the user to decide)
+
+- **Labels.** The saved frames, with each turn's `observation` and `action`, plus the final centred position the agent reports in `last_action`, form a labelled set in the job folders.
+- **Pre-labelling.** The large model proposing boxes for unlabelled frames is **not known to work: it must be measured** before relying on it.
+- **Training.** An ordinary Nucleo SLURM job on GPUs 0–2, as a task of the instrument app's tools program. Nucleo needs nothing new for it. The output is an ONNX model with its metrics.
+- **Getting the model to the PC:** a new signed agent route, `GET …/agent/models/{name}/{version}`.
+
+## 5. Web users (unchanged proposal, not yet decided)
+
+MFF web users who want an AI answer about Nucleo's own data (a failed job, a draft of materials and methods) would use:
+- `POST /api/v1/ai/requests {skill, inputs}`, with the skill name passed to mff-ai as in §2;
+- and `POST /api/v1/ai/uploads` for an image from their PC.
+
+Both are opened to MFF's service client and run as the `X-Nucleo-On-Behalf-Of` account. Chats about anything else are mff-ai's own and do not involve Nucleo.
+
+## 6. Who builds what
 
 | Who | What |
 |---|---|
-| mff-ai | skill and version tables, editor, the two internal skill routes, the import route, enabling; vision timings; whether there is a priority lane |
-| Nucleo | skills fetched by version and cached (§1.3); the check route (§1.4); `skills_dirs` removed; uploads for agents and users (§2); agent AI requests and results in the stream; frame sessions (§3.2); the agent skill list and TemControl frames (§3.4); the model route (§3.5); docs and tests |
-| Scouteum, TemControl | the tier 1 detector and the centring loop; calls to the upload, request and session routes; the labels |
-| User / master | the decisions in §5 |
+| mff-ai | skills (store, editor, versions, which instrument may use which); the skill list route; conversations (open, turn, close) with the skill applied and the output checked; thinking now, fast mode later; vision timings; prefix caching and a lane for conversations if needed |
+| Nucleo | removal of its skill handling (0.16.0); the agent routes (skills, conversations, turns, close); `ai_user` and limits in the instrument registration; the job folder and records of a conversation; delivery through `/poll` and the stream; typed data inputs for web requests (§2); docs and tests |
+| TemControl, Scouteum | the conversation calls; their own action allow-list and limits; TemControl's closed loop on its own measurements; Scouteum's detector; the labels |
+| User / master | the open points in §7 |
 
 **Suggested order:**
-1. Skills from mff-ai, which needs mff-ai's routes first.
-2. Uploads (web and agent).
-3. Frame sessions, once mff-ai's timings are in.
-4. Dataset, training and model download.
+1. mff-ai's conversation and skill-list routes, with Nucleo's removal of skills, together.
+2. Nucleo's agent conversation routes, tried with TemControl in suggest mode, thinking on.
+3. Fast mode and the closed loop, once timings are known.
+4. Detector, labels and training.
 
-## 5. Decisions for the user
+## 7. Still open (for master, mff-ai or the user)
 
-1. Is mff-ai the only skill store, with `/etc/nucleo/ai-skills` and `skills_dirs` removed? *(Recommended: yes.)*
-2. Are skills fetched on use with a 30 s list cache and an immutable cache by version? *(Recommended: yes.)*
-3. Whose account runs AI jobs from an instrument agent: a fixed `ai_user` per instrument, `namlb` today? *(Recommended: yes, with the operator recorded as `on_behalf_of`.)*
-4. Is the upload limit 10 MB per image with a 24 h expiry for unused uploads? *(Recommended: yes, matching mff-ai's limit.)*
-5. Live loop centring by a small detector on the PC, with the large model for slower checks and labelling help? *(Recommended: yes.)*
-6. Frame sessions that keep only the latest frame, at least 2 s apart, at most 1 h? *(Recommended: yes; revisit once mff-ai's timings are known.)*
-7. Detector training as a Scouteum SLURM task, and model download through the agent API? *(Recommended: yes, as a later step.)*
-8. TemControl's frames and answers as in §3.4: JSON with a base64 JPEG and its measurements, the answer as the skill's schema, and Nucleo never acting on `action`? *(Recommended: yes.)* Is suggest mode the first target, with the closed loop on TemControl's own measurements until mff-ai's timings show ~1 s per AI step? *(Recommended: yes.)*
+1. **Nucleo's own data as context without skill recipes** (§2): the request names typed data inputs and Nucleo gathers a fixed set for each type? *(Recommended: yes.)*
+2. **Which skills an instrument may use:** decided in mff-ai (a skill audience per instrument) rather than in Nucleo's registration? *(Recommended: in mff-ai, so Nucleo holds no list.)*
+3. **Conversation limits by default:** 40 turns, 30 min, 5 min idle, one turn at a time? *(Recommended: yes, revisit after the first trials.)*
+4. **Frames kept by default** in the job folder for labels (§3.5)? *(Recommended: yes.)*
+5. **Thinking text:** kept only in mff-ai (Nucleo gets the final answer only)? *(Recommended: yes.)*
+6. **Older frames in a long conversation** replaced by their text (mff-ai's side, §4.1)? *(Recommended: yes, last 3 frames kept as images.)*
+7. **Scouteum's loop centring** by a small detector on the PC, with the conversation for checks? *(Recommended: yes.)*
