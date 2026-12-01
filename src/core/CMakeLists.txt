@@ -1,6 +1,6 @@
 configure_file(Version.h.in ${CMAKE_CURRENT_BINARY_DIR}/include/nucleo/core/Version.h)
 add_library(nucleo-core SHARED
-    JobState.cpp Job.cpp Project.cpp Commands.cpp JsonFile.cpp Time.cpp Paths.cpp TaskSpec.cpp Registration.cpp Skill.cpp AppTable.cpp)
+    JobState.cpp Job.cpp Project.cpp Commands.cpp JsonFile.cpp Time.cpp Paths.cpp TaskSpec.cpp Registration.cpp Skill.cpp AppTable.cpp TrainingCases.cpp)
 add_library(Nucleo::Core ALIAS nucleo-core)
 target_include_directories(nucleo-core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

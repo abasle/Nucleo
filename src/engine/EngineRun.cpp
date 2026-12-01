@@ -586,6 +586,7 @@ void Engine::finishCommit(const QString &k, const QString &causeIn, const QStrin
         commit(job, JobState::Cancelled, QStringLiteral("cancel"), QStringLiteral("service"));
     } else if (cause.isEmpty()) {
         commit(job, JobState::Succeeded, QStringLiteral("outputs_recorded"), QStringLiteral("service"));
+        applyJobTraining(job); // training.jsonl, recorded only for a job that succeeded (docs/training-store.md §7)
     } else {
         if (cause != QLatin1String("tables_not_recorded"))
             job.error = cause == QLatin1String("outputs_invalid")

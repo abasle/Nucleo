@@ -1,4 +1,6 @@
 #include "Instruments.h"
+
+#include "nucleo/core/TrainingCases.h"
 #include "SimulatedTem.h"
 #include "InstrumentLog.h"
 #include "InstrumentDb.h"
@@ -925,7 +927,7 @@ bool InstrumentHub::load(const Config &config, QString *error)
         return false;
     }
     static const QRegularExpression nameRx(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
-    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s"};
+    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "training_cases"};
     for (const QString &file : reg.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
         const QString path = reg.filePath(file);
         InstrumentConfig c;
@@ -950,6 +952,13 @@ bool InstrumentHub::load(const Config &config, QString *error)
         c.defaultTimeoutS = i.value("default_timeout_s").toInt(60);
         c.ackTimeoutS = i.value("ack_timeout_s").toInt(10);
         for (const auto &x : i.value("controllers").toArray()) c.controllers << x.toString();
+        for (const auto &x : i.value("training_cases").toArray()) {
+            if (trainingCase(x.toString()).isEmpty()) {
+                if (error) *error = QStringLiteral("%1: training_cases: \"%2\" is not a case of the training store (docs/training-store.md §3.1)").arg(path, x.toString());
+                return false;
+            }
+            c.trainingCases << x.toString();
+        }
         for (const auto &x : i.value("agent_networks").toArray()) {
             const auto subnet = QHostAddress::parseSubnet(x.toString());
             if (subnet.first.isNull()) {

@@ -1,4 +1,5 @@
 #include "nucleo/core/Registration.h"
+#include "nucleo/core/TrainingCases.h"
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Version.h"
 
@@ -61,6 +62,13 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
             return false;
         }
         r.fileRoots.insert(it.key(), QDir::cleanPath(dir));
+    }
+    for (const auto &c : o.value("training_cases").toArray()) {
+        if (trainingCase(c.toString()).isEmpty()) {
+            if (error) *error = QStringLiteral("%1: training_cases: \"%2\" is not a case of the training store (docs/training-store.md §3.1)").arg(path, c.toString());
+            return false;
+        }
+        r.trainingCases << c.toString();
     }
     r.envVars = env.value("vars").toObject();
     r.configFile = absolute(o.value("config").toString());

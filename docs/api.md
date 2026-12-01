@@ -37,6 +37,8 @@ A client entry with a missing field is left out, with a warning in the service l
 - `X-Nucleo-On-Behalf-Of: <the MFF user>`: required, and one of the client's `users`. The job runs as that Unix account. It is recorded in `job.json` (`submitted_by.on_behalf_of`) and in `requests-<ddMMyyyy>.jsonl`.
 - `X-Nucleo-Client: web` (optional).
 - `X-Nucleo-User` is refused with a token: the account is the one named by `X-Nucleo-On-Behalf-Of`.
+- `X-Nucleo-Actor: <the person>` (0.16.0, optional; required on `/training`): the person who acts. It is always percent-decoded as UTF-8, and it is recorded, not used for access. On a quick request it is `marked_by` and `${actor}` of the request's training writes.
+- On `/api/v1/training/...` a client sends `X-Nucleo-Actor` and no `X-Nucleo-On-Behalf-Of`. Its clients.json entry needs `"training": {"read", "write": [cases], "review"}` (`docs/training-store.md` §4).
 
 **What a service client may do:**
 - `GET /apps` (only its apps), and any `GET` under its apps;

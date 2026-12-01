@@ -59,6 +59,9 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.aiMaxJobs = s.value("ai/max_jobs", c.aiMaxJobs).toInt();
     c.aiWaitS = s.value("ai/wait_s", c.aiWaitS).toInt();
     c.aiMaxCallMb = s.value("ai/max_call_mb", c.aiMaxCallMb).toInt();
+    c.trainingRoot = s.value("training/root").toString();
+    c.trainingReviewers = list(s, "training/reviewers");
+    c.trainingMaxImageMb = s.value("training/max_image_mb", c.trainingMaxImageMb).toLongLong();
     if (s.status() != QSettings::NoError) {
         if (error) *error = QStringLiteral("cannot read %1").arg(path);
         return false;

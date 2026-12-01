@@ -32,6 +32,8 @@ struct Registration {
     // quick_table_inputs: per quick request, the reads the service makes before running it; the rows reach the
     // tools program as args["table_inputs"][<as or table>] (docs/app-tables.md §3.2).
     QHash<QString, QJsonArray> quickTableInputs;
+    // training_cases: the AI training-data cases its quick requests and jobs may write (docs/training-store.md §7).
+    QStringList trainingCases;
     const AppTable *appTable(const QString &name) const;
     QJsonObject raw;
     QHash<QString, TaskSpec> tasks;

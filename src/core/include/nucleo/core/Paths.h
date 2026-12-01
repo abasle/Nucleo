@@ -57,6 +57,8 @@ inline constexpr char kIo[] = "io.json";
 inline constexpr char kAttempts[] = "attempts";
 inline constexpr char kTables[] = "tables.jsonl";            // app table writes (tools), docs/app-tables.md
 inline constexpr char kTablesState[] = "tables_state.json";  // how far the service applied them (Nucleo)
+inline constexpr char kTraining[] = "training.jsonl";        // AI training-data writes (tools), docs/training-store.md §7
+inline constexpr char kTrainingState[] = "training_state.json"; // what the service recorded from them (Nucleo)
 inline constexpr char kTableInputPrefix[] = "table_input_";  // table_input_<name>.jsonl: rows read before the start (Nucleo)
 }
 

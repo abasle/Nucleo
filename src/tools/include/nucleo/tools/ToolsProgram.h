@@ -34,7 +34,12 @@ struct QuickContext {
     {
         m_tableOps->append(QJsonObject{{"op", "update"}, {"table", table}, {"set", set}, {"where", where}});
     }
+    // AI training data (registration "training_cases", docs/training-store.md §7): recorded by the service with
+    // the table writes. An image is {"root", "path"} (read as the user from a file root) or {"sha256"}; "${actor}"
+    // in the key is the person (X-Nucleo-Actor, else the user).
+    void trainingWrite(const QJsonObject &write) const { m_trainingOps->append(write); }
     std::shared_ptr<QJsonArray> m_tableOps = std::make_shared<QJsonArray>(); // for ToolsProgram
+    std::shared_ptr<QJsonArray> m_trainingOps = std::make_shared<QJsonArray>(); // for ToolsProgram
 };
 
 // Returns true and fills *result, or false and sets *error.

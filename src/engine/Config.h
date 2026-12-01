@@ -55,6 +55,10 @@ struct Config {
     int aiWaitS = 600;           // longest wait in mff-ai's job lane per call
     int aiMaxCallMb = 32;        // largest body of one call
     QString aiDataDir;           // <root>/.nucleo/ai (derived from the root)
+    // [training] (docs/training-store.md §1): the AI training-data store; no root: the store is off.
+    QString trainingRoot;
+    QStringList trainingReviewers;
+    qint64 trainingMaxImageMb = 64;
     QString clientsFile;   // service tokens (MFF), design §11.1
     bool localMode = false; // nucleo --local: 127.0.0.1, own user only
     QString nucleoRun;   // path of nucleo-run

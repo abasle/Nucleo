@@ -1,4 +1,6 @@
 #include "Api.h"
+
+#include "nucleo/core/TrainingCases.h"
 #include "ServiceLog.h"
 
 #include "nucleo/core/Commands.h"
@@ -123,12 +125,21 @@ void Api::loadClients()
             if (subnet.first.isNull()) networksOk = false;
             else s.networks << subnet;
         }
+        const QJsonObject training = c.value("training").toObject();
+        s.trainingRead = training.value("read").toBool();
+        s.trainingReview = training.value("review").toBool();
+        bool trainingOk = true;
+        for (const auto &w : training.value("write").toArray()) {
+            if (trainingCase(w.toString()).isEmpty()) trainingOk = false;
+            s.trainingWrite << w.toString();
+        }
         const QString token = c.value("token").toString();
         QString problem;
         if (s.name.isEmpty()) problem = QStringLiteral("no name");
         else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
         else if (!usersOk) problem = QStringLiteral("no \"users\" (the Unix accounts its jobs may run as)");
-        else if (s.apps.isEmpty() && s.quick.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit) and no \"quick\"");
+        else if (s.apps.isEmpty() && s.quick.isEmpty() && !s.training()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit), no \"quick\" and no \"training\"");
+        else if (!trainingOk) problem = QStringLiteral("\"training\" \"write\" names a case the training store does not have");
         else if (!networksOk) problem = QStringLiteral("an invalid network in \"networks\"");
         else if (s.project.isEmpty()) problem = QStringLiteral("an empty \"project\"");
         if (!problem.isEmpty()) {
@@ -224,7 +235,7 @@ bool Api::allowedAddress(const QHostAddress &a) const
     return false;
 }
 
-bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error)
+bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error, bool trainingRoute)
 {
     const QString auth = QString::fromUtf8(req.value("authorization"));
     caller->client = QString::fromUtf8(req.value("x-nucleo-client"));
@@ -251,6 +262,7 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
             return false;
         }
         caller->user = QString::fromLocal8Bit(pw->pw_name);
+        caller->actor = caller->user;
         caller->via = QStringLiteral("munge");
         if (caller->client.isEmpty()) caller->client = QStringLiteral("desktop");
     } else if (auth.startsWith(QLatin1String("Bearer "))) {
@@ -271,6 +283,33 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
         if (!req.value("x-nucleo-user").isEmpty()) {
             if (error) *error = QStringLiteral("X-Nucleo-User is not used with a service token: the account is set for the client in clients.json");
             return false;
+        }
+        // X-Nucleo-Actor: the person who acts, always percent-encoded UTF-8 (docs/training-store.md §5).
+        const QByteArray actorRaw = req.value("x-nucleo-actor");
+        if (!actorRaw.isEmpty()) {
+            caller->actor = QUrl::fromPercentEncoding(actorRaw).trimmed();
+            bool clean = !caller->actor.isEmpty() && caller->actor.size() <= 128;
+            for (const QChar c : std::as_const(caller->actor)) clean = clean && c.category() != QChar::Other_Control;
+            if (!clean) {
+                if (error) *error = QStringLiteral("X-Nucleo-Actor: 1 to 128 characters (percent-encoded UTF-8), no control characters");
+                return false;
+            }
+        }
+        if (trainingRoute) {
+            // Nothing runs as an account here: the client names the person who acts.
+            if (caller->actor.isEmpty()) {
+                if (error) *error = QStringLiteral("X-Nucleo-Actor (the person who acts) is missing");
+                return false;
+            }
+            if (!s.training()) {
+                if (error) *error = QStringLiteral("service client %1 has no \"training\" entry").arg(s.name);
+                return false;
+            }
+            caller->user = QString();
+            caller->service = &s;
+            caller->via = QStringLiteral("token:") + s.name;
+            if (caller->client.isEmpty()) caller->client = QStringLiteral("web");
+            return true;
         }
         // The job runs as the Unix account whose name is the client's user (the user's decision of 30/11/2026),
         // and only for the accounts listed for the client.
@@ -358,7 +397,10 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                             && (p[5] == QLatin1String("log") || p[5] == QLatin1String("events"));
     const bool quickRequest = p.size() == 6 && p[2] == QLatin1String("apps") && p[4] == QLatin1String("quick");
     const bool appRequest = p.size() >= 4 && p[2] == QLatin1String("apps");
-    const qsizetype maxBody = agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
+    // A whole image (POST /training/images) may be as large as the store allows.
+    const bool trainingImage = p.size() == 4 && p[2] == QLatin1String("training") && p[3] == QLatin1String("images");
+    const qsizetype maxBody = trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
+                            : agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
     if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
     const QStringList r = p.mid(2);
@@ -371,7 +413,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     };
 
     // ---- instrument agents: own networks and HMAC signature, docs/instrument-agent.md
-    if (r.size() == 4 && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
+    if ((r.size() == 4 || (r.size() == 5 && r[3] == QLatin1String("training"))) && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
         Instrument *inst = m_instruments ? m_instruments->get(r[1]) : nullptr;
         if (!inst || inst->config().simulated()) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
         bool inNetwork = false;
@@ -392,6 +434,11 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
             if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
         };
+        if (r.size() == 5) {
+            log->insert("training", r[4]);
+            agentTraining(inst, r[4], body, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
+            return;
+        }
         if (r[3] == QLatin1String("hello")) { inst->hello(body, addr); reply(200, inst->status()); return; }
         if (r[3] == QLatin1String("poll")) {
             inst->poll(body.value("agent").toString(), body.value("wait").toInt(25), addr,
@@ -428,11 +475,26 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     }
     Caller caller;
     QString e;
-    if (!identify(req, &caller, &e)) { fail(401, "forbidden", e); return; }
+    const bool trainingRoute = r.value(0) == QLatin1String("training");
+    if (!identify(req, &caller, &e, trainingRoute)) { fail(401, "forbidden", e); return; }
     log->insert("user", caller.user);
     log->insert("client", caller.client);
     log->insert("via", caller.via);
     if (caller.service) log->insert("on_behalf_of", caller.onBehalfOf);
+    if (caller.service && !caller.actor.isEmpty()) log->insert("actor", caller.actor);
+    if (trainingRoute) {
+        training(r, req, query, caller, [reply](int status, const QJsonObject &o) mutable { reply(status, o); },
+                 [responder, log, timer](const QByteArray &data, const QString &type) mutable {
+                     log->insert("status", 200);
+                     log->insert("bytes", double(data.size()));
+                     log->insert("ms", double(timer.elapsed()));
+                     ServiceLog::request(*log);
+                     QHttpHeaders h;
+                     h.append("Content-Type", type.toUtf8());
+                     responder->write(data, h, Status::Ok);
+                 });
+        return;
+    }
 
     QJsonObject body;
     if (!req.body().isEmpty()) {
@@ -659,7 +721,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         // ?project=<folder>[&job=J<n>]: the request runs in that folder and may write app files there.
         m_engine->quick(app, user, r[3], body, [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
             if (res.ok()) reply(200, out); else replyResult(res);
-        }, query.queryItemValue("project", QUrl::FullyDecoded), query.queryItemValue("job", QUrl::FullyDecoded));
+        }, query.queryItemValue("project", QUrl::FullyDecoded), query.queryItemValue("job", QUrl::FullyDecoded),
+           caller.service ? caller.actor : QString());
         return;
     }
     if (section == QLatin1String("files") && r.size() >= 5 && GET) {

@@ -78,6 +78,8 @@ manager.post(req, body);
 
 ## 4. Endpoints (all `POST`, base `/api/v1/instruments/<name>/agent`)
 
+The AI training-data routes (`training/cases`, `training/chunks`, `training/records`, `training/append`, `training/complete`, `training/get`; 0.16.0) are in `docs/training-store.md` §6. They need `"training_cases"` in the instrument's registration.
+
 | Path | Body | Answer |
 |---|---|---|
 | `/hello` | `{"agent": "<agent id>", "version": "<program version>", "commands": [{"name", "description", "args": [{"name", "type", "range"}]}]}` | 200, the instrument status |

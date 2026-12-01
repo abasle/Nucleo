@@ -25,6 +25,11 @@ struct ServiceClient {
     QHash<QString, QStringList> apps;        // app -> tasks it may submit ("*": every task)
     QHash<QString, QStringList> quick;       // app -> quick requests it may call (named; none by default)
     QList<QPair<QHostAddress, int>> networks; // where its requests may come from (empty: [http] allowed_networks)
+    // "training" (docs/training-store.md §4.3): read every record, write these cases, review.
+    bool trainingRead = false;
+    bool trainingReview = false;
+    QStringList trainingWrite;
+    bool training() const { return trainingRead || trainingReview || !trainingWrite.isEmpty(); }
 };
 
 // Who is asking (design §11.1).
@@ -34,6 +39,7 @@ struct Caller {
     QString host;
     QString via;    // munge | token:<name>
     QString onBehalfOf;                     // X-Nucleo-On-Behalf-Of (service clients)
+    QString actor;                          // X-Nucleo-Actor (service clients): the person who acts; recorded only
     const ServiceClient *service = nullptr; // set for a service token
 };
 
@@ -48,10 +54,17 @@ public:
 private:
     void dispatch(const QHttpServerRequest &req, QHttpServerResponder &responder);
     bool allowedAddress(const QHostAddress &a) const;
-    bool identify(const QHttpServerRequest &req, Caller *caller, QString *error);
+    // trainingRoute: /training, where a service client names the person (X-Nucleo-Actor) and acts for no account.
+    bool identify(const QHttpServerRequest &req, Caller *caller, QString *error, bool trainingRoute);
     // Agent request signature (docs/instruments.md §6).
     bool verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error);
     void loadClients();
+    // /api/v1/training/... (docs/training-store.md §4), after identify.
+    void training(const QStringList &r, const QHttpServerRequest &req, const QUrlQuery &query, const Caller &caller,
+                  const std::function<void(int, const QJsonObject &)> &reply, const std::function<void(const QByteArray &, const QString &)> &replyBytes);
+    // /api/v1/instruments/<name>/agent/training/<op> (§6), after the signature.
+    void agentTraining(Instrument *inst, const QString &op, const QJsonObject &body, const std::function<void(int, const QJsonObject &)> &reply);
+    bool isReviewer(const Caller &caller) const;
     // POST/GET /apps/<app>/submit (docs/api.md §3).
     void submit(const QString &app, const QString &user, const Caller &caller, const QJsonObject &body, const QUrlQuery &query,
                 bool post, const std::function<void(int, const QJsonObject &)> &reply);

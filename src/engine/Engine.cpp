@@ -39,6 +39,9 @@ Engine::Engine(Config config, QObject *parent)
     connect(&m_sampleTimer, &QTimer::timeout, this, &Engine::sampleLocal);
     connect(&m_tablesTimer, &QTimer::timeout, this, &Engine::tablesTick);
     connect(&m_heartbeat, &QTimer::timeout, this, &Engine::heartbeat);
+    connect(&m_trainingTimer, &QTimer::timeout, this, [this] {
+        if (m_training) qInfo().noquote() << "training store check:" << QJsonDocument(m_training->check()).toJson(QJsonDocument::Compact);
+    });
 }
 
 Engine::~Engine() { stop(); }
@@ -101,6 +104,17 @@ bool Engine::start(QString *error)
         QString e;
         if (m_recorder.mariaUsed() && !m_recorder.mariadb(app.app, &e))
             qWarning().noquote() << "MariaDB record unavailable for" << app.app << ":" << e;
+    }
+    if (!m_config.trainingRoot.isEmpty()) {
+        TrainingSettings ts{m_config.trainingRoot, m_config.trainingReviewers, m_config.trainingMaxImageMb};
+        if (m_config.localMode) ts.reviewers << serviceUser(); // a local Nucleo's user is its only reviewer
+        m_training = std::make_unique<TrainingStore>(ts);
+        if (!m_training->open(error)) {
+            m_training.reset();
+            return false;
+        }
+        qInfo().noquote() << "training store" << m_config.trainingRoot;
+        m_trainingTimer.start(24 * 3600 * 1000);
     }
     recover();
     m_tick.start(1000);
@@ -911,7 +925,7 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
 }
 
 void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done,
-                   const QString &folder, const QString &jobName)
+                   const QString &folder, const QString &jobName, const QString &actor)
 {
     const Registration *reg = nullptr;
     if (Result r = appFor(app, user, &reg); !r.ok()) { done(r, {}); return; }
@@ -962,7 +976,7 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
             if (tableReads.isEmpty()) {
                 QJsonObject withRows = clean;
                 withRows.insert(QStringLiteral("table_inputs"), *rows);
-                runQuick(reg, user, name, launchArgs, withRows, done);
+                runQuick(reg, user, name, launchArgs, withRows, done, actor);
                 return;
             }
             runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces), [r, rows] { return readQuickInputs(r, rows.get()); },
@@ -973,12 +987,12 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
                 }
                 QJsonObject withRows = clean;
                 withRows.insert(QStringLiteral("table_inputs"), *rows);
-                runQuick(reg, user, name, launchArgs, withRows, done);
+                runQuick(reg, user, name, launchArgs, withRows, done, actor);
             });
         });
         return;
     }
-    runQuick(reg, user, name, launchArgs, clean, done);
+    runQuick(reg, user, name, launchArgs, clean, done, actor);
 }
 
 namespace {
@@ -1062,7 +1076,7 @@ void Engine::fetchServiceRows(const QString &app, const QString &user, const QSt
 }
 
 void Engine::runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
-                      const QJsonObject &args, QuickDone done)
+                      const QJsonObject &args, QuickDone done, const QString &actor)
 {
     const QString app = reg->app;
     const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
@@ -1088,21 +1102,109 @@ void Engine::runQuick(const Registration *reg, const QString &user, const QStrin
         }
         QJsonObject result = d.object();
         const QJsonArray writes = result.take(QStringLiteral("_table_writes")).toArray();
-        if (writes.isEmpty()) { done({}, result); return; }
+        const QJsonArray trainingIn = result.take(QStringLiteral("_training_writes")).toArray();
         // The request's table writes, all or none, before the answer (a score per key press).
         const QList<AppTable> tables = reg->appTables;
         const Config config = m_config;
-        runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces),
-                       [app, user, tables, config, writes] { return applyQuickWrites(app, user, tables, config, writes); },
-                       [=](const TablesOutcome &o) {
-            if (!o.error.isEmpty()) {
-                done(Result::fail(502, "tables_not_recorded", QStringLiteral("%1 quick %2: nothing written: %3").arg(app, name, o.error)), {});
+        auto applyTables = [=](std::function<void(const Result &, QJsonObject)> next) {
+            if (writes.isEmpty()) { next({}, result); return; }
+            runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces),
+                           [app, user, tables, config, writes] { return applyQuickWrites(app, user, tables, config, writes); },
+                           [=](const TablesOutcome &o) {
+                if (!o.error.isEmpty()) {
+                    next(Result::fail(502, "tables_not_recorded", QStringLiteral("%1 quick %2: nothing written: %3").arg(app, name, o.error)), {});
+                    return;
+                }
+                QJsonObject answer = result;
+                answer.insert(QStringLiteral("table_writes"), QJsonObject{{"rows", double(o.offset)}});
+                next({}, answer);
+            });
+        };
+        if (trainingIn.isEmpty()) {
+            applyTables([done](const Result &r, const QJsonObject &a) { done(r, a); });
+            return;
+        }
+        // Training writes (docs/training-store.md §7): checked and their images stored first, then the table
+        // writes, then the records. ${actor} in a key is the person: X-Nucleo-Actor, else the user.
+        const QString person = actor.isEmpty() ? user : actor;
+        auto items = std::make_shared<QJsonArray>();
+        for (const auto &v : trainingIn) {
+            QJsonObject w = v.toObject();
+            if (w.value("key").isString()) w.insert("key", w.value("key").toString().replace(QStringLiteral("${actor}"), person));
+            items->append(w);
+        }
+        if (!m_training) {
+            QJsonArray res;
+            for (const auto &v : std::as_const(*items))
+                res.append(QJsonObject{{"result", "skipped"}, {"reason", "training_off"}, {"key", v.toObject().value("key")}});
+            applyTables([done, res](const Result &r, QJsonObject a) {
+                if (!r.ok()) { done(r, {}); return; }
+                a.insert(QStringLiteral("training_writes"), res);
+                done({}, a);
+            });
+            return;
+        }
+        const TrainingActor ta{person, QStringLiteral("quick:") + name, app, {}, {}};
+        const QStringList allowed = reg->trainingCases;
+        // Each write: {"write"} ready, or {"failed": reason} (an update that failed does not block the request).
+        auto prepared = std::make_shared<QList<QJsonObject>>();
+        auto step = std::make_shared<std::function<void(int)>>();
+        *step = [=](int i) {
+            if (i == items->size()) {
+                applyTables([=](const Result &r, QJsonObject a) {
+                    if (!r.ok()) { done(r, {}); return; }
+                    QJsonArray res;
+                    for (const QJsonObject &pw : std::as_const(*prepared)) {
+                        if (pw.contains("failed")) {
+                            res.append(QJsonObject{{"result", "failed"}, {"reason", pw.value("failed")}, {"key", pw.value("key")}});
+                            continue;
+                        }
+                        QJsonObject out;
+                        const Result wr = m_training ? m_training->write(pw.value("write").toObject(), ta, &out)
+                                                     : Result::fail(503, "training_off", QStringLiteral("the training store is off"));
+                        if (!wr.ok()) res.append(QJsonObject{{"result", "failed"}, {"reason", wr.message}, {"key", pw.value("key")}});
+                        else res.append(QJsonObject{{"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}});
+                    }
+                    a.insert(QStringLiteral("training_writes"), res);
+                    QTimer::singleShot(0, this, [step] { *step = nullptr; }); // breaks the cycle once this call returns
+                    done({}, a);
+                });
                 return;
             }
-            QJsonObject answer = result;
-            answer.insert(QStringLiteral("table_writes"), QJsonObject{{"rows", double(o.offset)}});
-            done({}, answer);
-        });
+            const QJsonObject w = items->at(i).toObject();
+            const bool updateOnly = w.value("op").toString() == QLatin1String("update");
+            auto failed = [=](const QString &why) {
+                if (!updateOnly) {
+                    QTimer::singleShot(0, this, [step] { *step = nullptr; });
+                    done(Result::fail(502, "training_not_recorded", QStringLiteral("%1 quick %2: nothing written: training write %3: %4").arg(app, name).arg(i).arg(why)), {});
+                    return;
+                }
+                prepared->append(QJsonObject{{"failed", why}, {"key", w.value("key")}});
+                (*step)(i + 1);
+            };
+            if (!allowed.contains(w.value("case").toString())) {
+                failed(QStringLiteral("app %1 declares no training case %2 (registration training_cases)").arg(app, w.value("case").toString()));
+                return;
+            }
+            // An update of a record that is not there needs no image.
+            QString existing;
+            if (updateOnly && m_training && !m_training->findKey(w.value("case").toString(), w.value("key").toString(), &existing).ok()) {
+                QJsonObject bare = w;
+                bare.remove(QStringLiteral("image"));
+                bare.remove(QStringLiteral("images"));
+                prepared->append(QJsonObject{{"write", bare}, {"key", w.value("key")}});
+                (*step)(i + 1);
+                return;
+            }
+            resolveTrainingImages(app, user, QString(), w, [=](const QString &error, const QJsonObject &resolved) {
+                if (!error.isEmpty()) { failed(error); return; }
+                if (!m_training) { failed(QStringLiteral("the training store is off")); return; }
+                if (Result r = m_training->checkWrite(resolved, ta); !r.ok()) { failed(r.message); return; }
+                prepared->append(QJsonObject{{"write", resolved}, {"key", w.value("key")}});
+                (*step)(i + 1);
+            });
+        };
+        (*step)(0);
     });
     connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError pe) {
         if (pe != QProcess::FailedToStart) return;
@@ -1171,6 +1273,134 @@ QJsonObject Engine::status() const
     return {{"version", QStringLiteral(NUCLEO_VERSION)}, {"instance", m_instance}, {"user", serviceUser()},
             {"host", QSysInfo::machineHostName()}, {"apps", apps}, {"active_jobs", jobs}, {"local_cpus_used", cpus},
             {"local_cpus_max", m_config.maxCpus}, {"records_behind", QJsonArray::fromStringList(m_recorder.behind())}};
+}
+
+void Engine::resolveTrainingImages(const QString &app, const QString &user, const QString &jobDir, const QJsonObject &write,
+                                   std::function<void(const QString &error, const QJsonObject &resolved)> done)
+{
+    QJsonArray in;
+    if (write.contains("image")) {
+        if (write.contains("images")) { done(QStringLiteral("give \"image\" or \"images\", not both"), {}); return; }
+        in.append(write.value("image"));
+    } else if (write.contains("images")) {
+        in = write.value("images").toArray();
+    } else {
+        done({}, write);
+        return;
+    }
+    auto out = std::make_shared<QJsonArray>();
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [=](int i) {
+        auto finish = [=](const QString &error) {
+            QTimer::singleShot(0, this, [step] { *step = nullptr; });
+            if (!error.isEmpty()) { done(error, {}); return; }
+            QJsonObject w = write;
+            w.remove(QStringLiteral("image"));
+            w.insert(QStringLiteral("images"), *out);
+            done({}, w);
+        };
+        if (i == in.size()) { finish({}); return; }
+        QJsonObject e = in.at(i).toObject();
+        auto stored = [=](const QByteArray &bytes, const QString &name) mutable {
+            if (!m_training) { finish(QStringLiteral("the training store is off")); return; }
+            QJsonObject info;
+            if (Result r = m_training->putImage(bytes, user, &info); !r.ok()) { finish(QStringLiteral("image %1: %2").arg(i).arg(r.message)); return; }
+            e.remove(QStringLiteral("root"));
+            e.remove(QStringLiteral("path"));
+            e.remove(QStringLiteral("file"));
+            if (!e.contains("name")) e.insert("name", name);
+            e.insert("sha256", info.value("sha256"));
+            out->append(e);
+            (*step)(i + 1);
+        };
+        if (e.contains("root")) {
+            const QString root = e.value("root").toString(), path = e.value("path").toString();
+            readAppFile(app, user, root, path, [=](const Result &r, const QByteArray &data) mutable {
+                if (!r.ok()) { finish(QStringLiteral("image %1 (%2/%3): %4").arg(i).arg(root, path, r.message)); return; }
+                stored(data, QFileInfo(path).fileName());
+            });
+            return;
+        }
+        if (e.contains("file")) {
+            const QString rel = e.value("file").toString();
+            if (jobDir.isEmpty()) { finish(QStringLiteral("image %1: \"file\" is for a job's training.jsonl").arg(i)); return; }
+            if (rel.isEmpty() || rel.startsWith(QLatin1Char('/')) || rel.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+                finish(QStringLiteral("image %1: file is a path inside the job folder, without ..").arg(i));
+                return;
+            }
+            QFile f;
+            QString err;
+            if (!openForRead(jobDir + QLatin1Char('/') + rel, &f, &err)) { finish(QStringLiteral("image %1: %2").arg(i).arg(err)); return; }
+            if (f.size() > m_config.trainingMaxImageMb * 1024 * 1024) { finish(QStringLiteral("image %1: larger than %2 MB").arg(i).arg(m_config.trainingMaxImageMb)); return; }
+            stored(f.readAll(), QFileInfo(rel).fileName());
+            return;
+        }
+        if (e.contains("sha256")) {
+            out->append(e);
+            (*step)(i + 1);
+            return;
+        }
+        finish(QStringLiteral("image %1: {root, path}, {file} or {sha256}").arg(i));
+    };
+    (*step)(0);
+}
+
+void Engine::applyJobTraining(const Job &job)
+{
+    const QString dir = dirOf(job);
+    const QString path = jf(dir, jobfile::kTraining);
+    if (!QFileInfo::exists(path)) return;
+    const QString statePath = jf(dir, jobfile::kTrainingState);
+    if (!m_training) {
+        writeJsonAtomic(statePath, {{"store", "off"}}, nullptr);
+        return;
+    }
+    QFile f;
+    QString e;
+    if (!openForRead(path, &f, &e)) {
+        writeJsonAtomic(statePath, {{"store", "on"}, {"error", e}}, nullptr);
+        return;
+    }
+    QList<QByteArray> lines;
+    for (const QByteArray &l : f.readAll().split('\n'))
+        if (!l.trimmed().isEmpty()) lines << l;
+    const auto regIt = m_apps.constFind(job.app);
+    const QStringList allowed = regIt == m_apps.constEnd() ? QStringList() : regIt->trainingCases;
+    const TrainingActor ta{job.user, QStringLiteral("job:%1/%2/%3").arg(job.user, job.project, job.name), job.app, {}, {}};
+    const QString k = key(job);
+    auto results = std::make_shared<QJsonArray>();
+    auto applied = std::make_shared<int>(0);
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [=](int i) {
+        if (i == lines.size()) {
+            QTimer::singleShot(0, this, [step] { *step = nullptr; });
+            writeJsonAtomic(statePath, {{"store", "on"}, {"lines", int(lines.size())}, {"applied", *applied}, {"results", *results}}, nullptr);
+            qInfo().noquote() << k << "training records:" << *applied << "of" << lines.size() << "lines applied";
+            return;
+        }
+        auto record = [=](const QJsonObject &r) {
+            results->append(r);
+            (*step)(i + 1);
+        };
+        const QJsonDocument d = QJsonDocument::fromJson(lines.at(i));
+        if (!d.isObject()) { record({{"line", i + 1}, {"result", "failed"}, {"reason", "not a JSON object"}}); return; }
+        QJsonObject w = d.object();
+        if (w.value("key").isString()) w.insert("key", w.value("key").toString().replace(QStringLiteral("${actor}"), job.user));
+        if (!allowed.contains(w.value("case").toString())) {
+            record({{"line", i + 1}, {"result", "failed"}, {"key", w.value("key")},
+                    {"reason", QStringLiteral("app %1 declares no training case %2 (registration training_cases)").arg(job.app, w.value("case").toString())}});
+            return;
+        }
+        resolveTrainingImages(job.app, job.user, dir, w, [=](const QString &error, const QJsonObject &resolved) {
+            if (!error.isEmpty()) { record({{"line", i + 1}, {"result", "failed"}, {"key", w.value("key")}, {"reason", error}}); return; }
+            QJsonObject out;
+            const Result r = m_training ? m_training->write(resolved, ta, &out) : Result::fail(503, "training_off", QStringLiteral("the training store is off"));
+            if (!r.ok()) { record({{"line", i + 1}, {"result", "failed"}, {"key", w.value("key")}, {"reason", r.message}}); return; }
+            if (out.value("result").toString() != QLatin1String("skipped")) ++*applied;
+            record({{"line", i + 1}, {"result", out.value("result")}, {"id", out.value("id")}, {"key", out.value("key")}});
+        });
+    };
+    (*step)(0);
 }
 
 } // namespace nucleo

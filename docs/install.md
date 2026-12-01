@@ -134,6 +134,15 @@ The key is copied by the user to the instrument PC, into a file readable only by
 
 AI link (`docs/ai-link.md` §13), when the user switches it on: MFF's admin issues the service token and installs it as `/etc/nucleo/ai.token` (0600 nucleo:nucleo, never printed or copied into messages); the skills go to `/etc/nucleo/ai-skills` (root:root 0755; the shipped examples are in `/opt/nucleo/<version>/share/nucleo/ai-skills`); `/opt/nucleo/<version>/share/nucleo/apps-available/ai.json` is copied to `/etc/nucleo/apps/ai.json`; `nucleo.conf` gets an `[ai]` section with the endpoint MFF's backend serves on nusbf (`http://127.0.0.1:5000/api/ai/internal`: production backend port 5000, checked by master 29/11/2026; core's mount `/api` plus mff-ai's `/ai/internal`), `token_file`, `allowed_hosts=127.0.0.1` and `max_jobs=2`; then `systemctl restart nucleo`. Without `/etc/nucleo/apps/ai.json` or an `[ai] endpoint` the AI link stays off.
 
+AI training-data store (`docs/training-store.md`, 0.16.0), when the user switches it on:
+- `install -d -o nucleo -g nucleo -m 0750 /home/local/nusbf/MFF-core/ai-training`;
+- `nucleo.conf` gets `[training]` with `root=/home/local/nusbf/MFF-core/ai-training`, `reviewers=` and `max_image_mb=64`;
+- MFF's client entry in `clients.json` gets `"training": {"read": true, "review": true}`;
+- an instrument's registration gets `"training_cases": [...]`;
+- then `systemctl restart nucleo`.
+
+Without `[training] root` the store is off. The image plugins it needs (JPEG, WebP, TIFF) are in `/opt/nucleo/<version>/lib/nucleo/plugins/imageformats`.
+
 No app is registered yet (`/etc/nucleo/apps` empty) until CrystalEye's tools exist; the demo app is used only for the acceptance test (§7).
 
 ## 5. sudoers

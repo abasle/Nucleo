@@ -1,8 +1,10 @@
 #pragma once
 #include "Config.h"
+#include "Result.h"
 #include "Launcher.h"
 #include "Recorder.h"
 #include "TableIo.h"
+#include "TrainingStore.h"
 
 #include "nucleo/core/Job.h"
 #include "nucleo/core/Project.h"
@@ -23,19 +25,6 @@
 
 namespace nucleo {
 
-// Outcome of an engine operation; `code` is empty on success (design §11.2 error codes).
-struct Result {
-    int http = 200;
-    QString code;
-    QString message;
-    QJsonObject details;
-    bool ok() const { return code.isEmpty(); }
-    static Result fail(int http, const QString &code, const QString &message, const QJsonObject &details = {})
-    {
-        return Result{http, code, message, details};
-    }
-    QJsonObject toJson() const { return {{"error", QJsonObject{{"code", code}, {"message", message}, {"details", details}}}}; }
-};
 
 // The service's job engine: projects, jobs, scheduler, local and SLURM runners, recovery,
 // check-and-repair. Single-threaded (Qt event loop). The web API calls into it.
@@ -52,6 +41,8 @@ public:
     void stop();
 
     const Config &config() const { return m_config; }
+    // The AI training-data store (docs/training-store.md), or null when [training] root is not set.
+    TrainingStore *training() const { return m_training.get(); }
     const QHash<QString, Registration> &apps() const { return m_apps; }
     QString serviceUser() const { return m_launcher.serviceUser(); }
     bool isAdmin(const QString &user) const { return m_config.admins.contains(user); }
@@ -101,8 +92,9 @@ public:
 
     using QuickDone = std::function<void(const Result &, const QJsonObject &)>;
     // folder/job (optional): the quick request runs in that project or job folder (cwd and --dir) and may write app files there.
+    // actor (optional): the person a service client acts for (X-Nucleo-Actor), marked_by of its training writes.
     void quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done,
-               const QString &folder = {}, const QString &job = {});
+               const QString &folder = {}, const QString &job = {}, const QString &actor = {});
     // A file under one of the app's file_roots, read as the user through nucleo-launch (at most 256 MiB).
     using FileDone = std::function<void(const Result &, const QByteArray &data)>;
     void readAppFile(const QString &app, const QString &user, const QString &root, const QString &path, FileDone done);
@@ -171,7 +163,13 @@ private:
     void fetchServiceRows(const QString &app, const QString &user, const QString &quickName, const QJsonArray &reads, const QJsonObject &args,
                           std::function<void(const QString &, const QJsonObject &)> done);
     void runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
-                  const QJsonObject &args, QuickDone done);
+                  const QJsonObject &args, QuickDone done, const QString &actor);
+    // A training write's images ("image" or "images": {root, path} read as the user, {file} in the job folder,
+    // {sha256}) stored, and the write given back with "images" named by sha256 (docs/training-store.md §7).
+    void resolveTrainingImages(const QString &app, const QString &user, const QString &jobDir, const QJsonObject &write,
+                               std::function<void(const QString &error, const QJsonObject &resolved)> done);
+    // A succeeded job's training.jsonl, recorded in the store; the outcome in training_state.json.
+    void applyJobTraining(const Job &job);
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
     TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
     void cancelThroughFinishing(Active *a);
@@ -207,6 +205,8 @@ private:
     QHash<QString, QString> m_tablesError;
     QSet<QString> m_tableReads; // "<job key>#<n>" being read
     QNetworkAccessManager m_net; // service sources
+    std::unique_ptr<TrainingStore> m_training;
+    QTimer m_trainingTimer; // the store's daily check
     QHash<QString, ProjectOp> m_ops;   // by id
     QSet<QString> m_busyProjects;      // "<user>/<folder>" with an operation running
     bool checkLocation(const QString &user, const QString &location, QString *canonical, QString *error) const;     // an apply failed while running: the job fails at its end

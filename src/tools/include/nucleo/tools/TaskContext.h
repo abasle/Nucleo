@@ -63,6 +63,10 @@ public:
     // A commit point: what was written since the last one is applied in one transaction. Lines after the last
     // commit point are applied only when the job succeeds.
     void tableCommit();
+    // AI training data (registration "training_cases", docs/training-store.md §7): one write per call, appended to
+    // training.jsonl; Nucleo records them once the job has succeeded. An image is {"file": "<path in the job folder>"},
+    // {"root", "path"} (a file_roots file) or {"sha256"}.
+    void trainingWrite(const QJsonObject &write);
     static QJsonObject ref(const QString &table, const QJsonObject &key) { return {{"$ref", QJsonObject{{"table", table}, {"key", key}}}}; }
     static QJsonObject now() { return {{"$now", true}}; }
     // Rows the service read before the start (the task's "table_inputs"): table_input_<table>.jsonl.
@@ -96,6 +100,7 @@ private:
     QString m_phaseName;
     QString m_phaseStart;
     std::unique_ptr<QFile> m_tables;
+    std::unique_ptr<QFile> m_training;
     int m_tableRequests = 0;
     void tableLine(const QJsonObject &line);
 };

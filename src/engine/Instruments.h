@@ -31,6 +31,7 @@ struct InstrumentConfig {
     QString keyFile;
     QByteArray key; // HMAC key (base64-decoded content of <name>.key)
     QStringList controllers;
+    QStringList trainingCases; // the AI training-data cases its agent may write (docs/training-store.md §6)
     int defaultTimeoutS = 60;
     int ackTimeoutS = 10;
     bool simulated() const { return !simulator.isEmpty(); }

@@ -1,7 +1,7 @@
 // nucleo: the Nucleo service (design §4).
 //   nucleo [--config FILE] serve
 //   nucleo [--config FILE] check [--app A] [--user U] [--project P] [--repair]
-//   nucleo --local --storage DIR --apps DIR [--port N]     (desktop "local" option, design §12.1)
+//   nucleo --local --storage DIR --apps DIR [--port N] [--training-root DIR]   (desktop "local" option, design §12.1)
 //   nucleo --init [--config FILE]                          (asks for the storage root)
 //   nucleo --version
 #include "AiHub.h"
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
         config.maxCpus = QThread::idealThreadCount();
         config.projectParents = {QStringLiteral("*")}; // a local Nucleo: any folder the user can write
         if (config.storageRoot.isEmpty() || config.registrationDirs.first().isEmpty()) {
-            err << "usage: nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE]\n";
+            err << "usage: nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE] [--training-root DIR]\n";
             return 2;
         }
         // App-table targets of a local Nucleo: the user's own databases and login files (docs/app-tables.md §6).
@@ -96,6 +96,8 @@ int main(int argc, char **argv)
         // Service clients of a local Nucleo (docs/api.md §2): to test a client such as MFF's backend on one machine.
         // Their "user" must be the user running this Nucleo.
         config.clientsFile = option(a, QStringLiteral("--clients"));
+        // The AI training-data store of a local Nucleo (docs/training-store.md §1); its user is the only reviewer.
+        config.trainingRoot = option(a, QStringLiteral("--training-root"));
     } else if (!Config::load(configPath, &config, &error)) {
         err << "nucleo: " << error << '\n';
         return 2;

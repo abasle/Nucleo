@@ -2,6 +2,25 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.16.0 (01/12/2026)
+
+Added: the AI training-data store (the user's request of 01/12/2026, via master; `docs/training-store.md`).
+- **Format 1.** Images are stored once, by SHA-256. Each record is a folder with `record.json` (the truth), `events.jsonl`, `history.jsonl` and `revisions/<n>.json`, plus a SQLite index rebuilt from the folders (`POST /training/check`).
+- **Records.** Ten cases are built in: crystal drops, loop and X-ray centring, diffraction classes, data collections, four cryo-EM levels, and TEM beam centring. A record holds marks (points, boxes, polygons), a 0–9 score, a class, links (by id, by case and key, or to an outside object), validation (unchecked, validated, edited, rejected), and every revision.
+- **A writer's re-send.** A write from the record's writer changes only what differs from what that writer sent last time, so re-importing does not undo a reviewer's edit.
+- **The API.** `/api/v1/training`: cases, images (whole, chunked and resumable, previews with 16-bit greyscale stretched from the 2nd to the 98th percentile), records (create, upsert, update; list with filters, get, events, history, revisions), reviewers' edits and validation, and appends to and completion of episodes.
+- **Service clients.** A `"training": {"read", "write", "review"}` entry in clients.json. They send `X-Nucleo-Actor`, the person, always percent-decoded.
+- **Instrument agents.** Signed `…/agent/training/<op>` routes (cases, chunks, records, append, complete, get) for the cases in the instrument's `training_cases`. Every step of an episode's upload can be repeated safely.
+- **Apps.** A registration's `training_cases`.
+  - Quick requests return `_training_writes` (`QuickContext::trainingWrite`). Images come from a file root (read as the user) and `${actor}` in keys. They are applied with the table writes, and an update-only write that fails does not block the request.
+  - Jobs write `training.jsonl` (`TaskContext::trainingWrite`). It is recorded when the job succeeds, with `training_state.json`.
+- **Store off.** With no `[training] root`, `/training` answers `404 training_off`, quick requests still run with their training writes reported `skipped`, and jobs get `{"store": "off"}`.
+- **Settings.** `[training] root`, `reviewers` and `max_image_mb` in `nucleo.conf`, and `nucleo --local --training-root DIR`.
+- **Image plugins.** JPEG, WebP and TIFF plugins are now in Nucleo's own plugin folder. TIFF is built from Qt's sources with Qt's bundled libtiff, because Qt's binary plugin needs libtiff.so.5, which Debian 13 lacks.
+- **Tests.** `tests/training_test.py` (80 checks), with a test app `traintest` (quick request `mark`, task `export`).
+
+Not deployed: production has no `[training]` section, so the store is off there until the user decides.
+
 ## 0.15.1 (30/11/2026)
 
 Fixed (security; found while answering mff-doppio):

@@ -139,6 +139,9 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - `tasks_dir` is optional: an app may have quick requests only (then `project_model` `many_jobs`, `main_task` null). With `project_model: main_job`, `main_task` must name one of its tasks.
 - `quick_requests`: the only names the API forwards (dots allowed: `plates.list`).
 - `file_roots`: read-only folders served by name, `GET /apps/<app>/files/<root>/<relative path>`, read **as the asking user** (§7).
+- `training_cases` (0.16.0): the AI training-data cases the app's quick requests and jobs may write (`docs/training-store.md` §7).
+  - A quick request calls `QuickContext::trainingWrite({...})`, applied by the service with its table writes.
+  - A task calls `TaskContext::trainingWrite({...})`; the line goes to `training.jsonl` and is recorded when the job succeeds, with the outcome in `training_state.json`.
 - `environment.source`: shell scripts sourced (`. script`) before the tools program; `modules`: `module load` lines (no environment modules on nusbf today).
 - Relative paths are taken from the registration file's folder.
 

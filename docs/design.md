@@ -703,3 +703,7 @@ Not done yet:
 ## 18. Production install
 
 The procedure (for review, nothing installed yet): `docs/install.md`. Recommended: programs in `/opt/nucleo/<version>` (root-owned parents, Qt bundled), exported read-only to the SLURM nodes; storage root `/home/local/nusbf/MFF-core/nucleo` (1730 nucleo:DomainUsers with default ACLs for `namlb` and `nucleo`); `/etc/nucleo/sudoers.d` rule for `nucleo-launch` only; systemd unit with `KillMode=process`; port 8740 opened to 192.168.1.0/24.
+
+## 19. AI training-data store (0.16.0, 01/12/2026)
+
+The user's request of 01/12/2026 (via master): human-marked images build up for later training. Nucleo owns the format and the API, and writes every record; apps, instruments and MFF go through it. The design, format and API are in `docs/training-store.md`. It is built and tested (`tests/training_test.py`, 80 checks) and not deployed.
