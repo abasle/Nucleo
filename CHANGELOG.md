@@ -6,7 +6,7 @@ Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR 
 
 Added (asked by master for CryoEM's EPU import tab, cryoem 0.1.79):
 - A service client's named quick request may give `?project=<folder>`, one of the on-behalf-of user's projects of that app. It then runs in that project's folder, as a window's picker does. CREMP's `atlases.list` and `collections.list` need it: run by hand with cremp-tools 1.0.837 and no folder, `atlases.list` answers "this request needs a project folder and a job name such as J1". `?job=` stays refused (403); a project that is not that user's answers 404.
-- `clients_test.py` checks all three, and that a client reads a finished job's `outputs.json` (`GET …/files/outputs.json`, allowed to service clients since 0.6.0 as any GET under their apps): 39 checks.
+- `clients_test.py` checks all three, and that a client reads a finished job's `outputs.json` (`GET …/files/outputs.json`, allowed to service clients as any GET under their apps): 39 checks.
 
 Production:
 - `tools/production-config.sh` holds MFF's client lists: `MFF_APPS` (now with cremp `import_epu`, `copy_epu`) and `MFF_QUICK` (now with cremp `atlases.list`, `collections.list`). `update-production.sh` writes them into `clients.json`.
