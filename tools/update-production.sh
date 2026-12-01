@@ -14,8 +14,10 @@
 #
 # What it does (each step prints what it did; nothing secret is ever printed):
 #   1. installs /opt/nucleo/<version> (root-owned; the old version stays for rollback)
-#   2. rewrites /etc/nucleo/nucleo.conf (tools/production-config.sh): table targets cryoem, mx and crystaleye, clients_file
+#   2. rewrites /etc/nucleo/nucleo.conf (tools/production-config.sh): table targets cryoem, mx and crystaleye, clients_file,
+#      and [training] (its folder made nucleo:nucleo 0750) unless TRAINING_ROOT= is given empty
 #   3. the MFF service client: a token in /etc/nucleo/mff.token (root only, made once) and /etc/nucleo/clients.json
+#      (with "training" read and review when the store is on)
 #   4. the sudoers rule and the systemd unit point at the new version
 #   5. the apps' registrations listed in APPS below (each checked: every program and file it names root-owned)
 #   6. restart and checks: health and version, check-and-repair, the journal, the MFF token, MUNGE as namlb
@@ -52,6 +54,14 @@ if [ "${1:-}" = "--rollback" ]; then
     if [ -f "$STATE/added-apps" ]; then
         while read -r app; do [ -n "$app" ] && mv "/etc/nucleo/apps/$app.json" "$STATE/$app.json.removed"; done < "$STATE/added-apps"
     fi
+    # Registrations the upgrade replaced come back (saved in step 5 as <app>.json; clients.json is not one).
+    for f in "$STATE"/*.json; do
+        [ -f "$f" ] || continue
+        app=$(basename "$f" .json)
+        [ "$app" = clients ] && continue
+        install -o root -g root -m 0644 "$f" "/etc/nucleo/apps/$app.json"
+        echo "   registration $app restored"
+    done
     systemctl daemon-reload
     systemctl restart nucleo
     for i in $(seq 1 40); do curl -sf "$URL/health" >/dev/null && break; sleep 0.5; done
@@ -140,7 +150,7 @@ else
 fi
 chown root:root /etc/nucleo/mff.token; chmod 0600 /etc/nucleo/mff.token
 [ -f /etc/nucleo/clients.json ] && cp -a /etc/nucleo/clients.json "$STATE/clients.json"
-MFF_USERS="$MFF_USERS" python3 - <<'EOF'
+MFF_USERS="$MFF_USERS" TRAINING_ROOT="$TRAINING_ROOT" python3 - <<'EOF'
 import json, os
 token = open("/etc/nucleo/mff.token").read().strip()
 users = [u.strip() for u in os.environ["MFF_USERS"].split(",") if u.strip()]
@@ -148,12 +158,16 @@ client = {"name": "mff", "token": token, "users": users,
           "apps": {"guidamx": ["rawscan"], "cremp": ["rawdata_scan"]},
           "quick": {"crystaleye": ["formats.list", "screens.list", "barcode.check"]},
           "networks": ["127.0.0.1/32"], "project": "MFF scans"}
+# The training store's pages in MFF (mff-ai): read and review every record (docs/training-store.md §5).
+if os.environ["TRAINING_ROOT"]:
+    client["training"] = {"read": True, "write": [], "review": True}
 fd = os.open("/etc/nucleo/clients.json.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     json.dump({"clients": [client]}, f, indent=1)
 os.replace("/etc/nucleo/clients.json.new", "/etc/nucleo/clients.json")
 print("   /etc/nucleo/clients.json: client mff for users", users, "apps guidamx:rawscan, cremp:rawdata_scan,",
-      "quick crystaleye:formats.list,screens.list,barcode.check, from 127.0.0.1")
+      "quick crystaleye:formats.list,screens.list,barcode.check, from 127.0.0.1,",
+      "training read and review" if "training" in client else "no training")
 EOF
 chown nucleo:nucleo /etc/nucleo/clients.json; chmod 0600 /etc/nucleo/clients.json
 
@@ -239,6 +253,11 @@ journalctl -u nucleo --since "-1 min" --no-pager | grep -E "Nucleo [0-9]|web API
 hdr=$(mktemp); chmod 600 "$hdr"
 printf 'Authorization: Bearer %s\n' "$(cat /etc/nucleo/mff.token)" > "$hdr"
 echo "   as MFF (token, on behalf of namlb): $(curl -s -H @"$hdr" -H 'X-Nucleo-On-Behalf-Of: namlb' "$URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
+if [ -n "$TRAINING_ROOT" ]; then
+    echo "   training store $TRAINING_ROOT: $(stat -c '%U:%G %a' "$TRAINING_ROOT"); as MFF: $(curl -s -H @"$hdr" -H 'X-Nucleo-Actor: namlb' "$URL/training/cases" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("cases",[])), "cases")')"
+else
+    echo "   training store: off"
+fi
 rm -f "$hdr"
 echo "   as namlb (MUNGE): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
 

@@ -134,12 +134,12 @@ The key is copied by the user to the instrument PC, into a file readable only by
 
 AI link (`docs/ai-link.md` §13), when the user switches it on: MFF's admin issues the service token and installs it as `/etc/nucleo/ai.token` (0600 nucleo:nucleo, never printed or copied into messages); the skills go to `/etc/nucleo/ai-skills` (root:root 0755; the shipped examples are in `/opt/nucleo/<version>/share/nucleo/ai-skills`); `/opt/nucleo/<version>/share/nucleo/apps-available/ai.json` is copied to `/etc/nucleo/apps/ai.json`; `nucleo.conf` gets an `[ai]` section with the endpoint MFF's backend serves on nusbf (`http://127.0.0.1:5000/api/ai/internal`: production backend port 5000, checked by master 29/11/2026; core's mount `/api` plus mff-ai's `/ai/internal`), `token_file`, `allowed_hosts=127.0.0.1` and `max_jobs=2`; then `systemctl restart nucleo`. Without `/etc/nucleo/apps/ai.json` or an `[ai] endpoint` the AI link stays off.
 
-AI training-data store (`docs/training-store.md`, 0.16.0), when the user switches it on:
+AI training-data store (`docs/training-store.md`, 0.16.0; switched on by the user on 01/12/2026). `tools/production-config.sh` and `update-production.sh` do it unless `TRAINING_ROOT=` is given empty:
 - `install -d -o nucleo -g nucleo -m 0750 /home/local/nusbf/MFF-core/ai-training`;
-- `nucleo.conf` gets `[training]` with `root=/home/local/nusbf/MFF-core/ai-training`, `reviewers=` and `max_image_mb=64`;
-- MFF's client entry in `clients.json` gets `"training": {"read": true, "review": true}`;
-- an instrument's registration gets `"training_cases": [...]`;
-- then `systemctl restart nucleo`.
+- `nucleo.conf` gets `[training]` with `root=/home/local/nusbf/MFF-core/ai-training`, `reviewers=` (`TRAINING_REVIEWERS`; admins review anyway) and `max_image_mb=64`;
+- MFF's client entry in `clients.json` gets `"training": {"read": true, "write": [], "review": true}`.
+
+An instrument's registration gets `"training_cases": [...]` by hand (root), then `systemctl restart nucleo`.
 
 Without `[training] root` the store is off. The image plugins it needs (JPEG, WebP, TIFF) are in `/opt/nucleo/<version>/lib/nucleo/plugins/imageformats`.
 
@@ -227,12 +227,12 @@ The storage root and `/opt/nucleo` can stay (no process uses them once the servi
 After a release build for `/opt/nucleo/<version>` and ctest (as namlb), run `sudo bash tools/update-production.sh` (0.11.1). It:
 
 - installs the programs into `/opt/nucleo/<version>`, root-owned; the old version stays;
-- rewrites `nucleo.conf` from `tools/production-config.sh`, with the table targets `cryoem` and `mx`, `users=namlb`, and `clients_file`;
-- writes the MFF service client: a token made once into `/etc/nucleo/mff.token` (root, 0600) and `/etc/nucleo/clients.json` (nucleo, 0600);
+- rewrites `nucleo.conf` from `tools/production-config.sh`, with the table targets `cryoem`, `mx` and `crystaleye`, `users=namlb`, `clients_file` and `[training]` (§4);
+- writes the MFF service client: a token made once into `/etc/nucleo/mff.token` (root, 0600) and `/etc/nucleo/clients.json` (nucleo, 0600), with `"training"` read and review;
 - points the sudoers rule (checked with `visudo -cf`) and the systemd unit at the new version;
 - registers the apps given in `CREMP_APP` / `GUIDAMX_APP` / `CRYSTALEYE_APP` (`"<app>|<release build>|<installed registration>"`), only when every program, file and library they name is root-owned with root-owned folders above it;
 - restarts and checks: health and version, check-and-repair, the journal, a call with the MFF token, and one with namlb's MUNGE credential.
 
 `--apps-only` keeps the installed version, read from the systemd unit, whatever the repo is at. It needs no build and installs no Nucleo, and leaves the sudoers rule and the unit as they are. It does the configuration, the MFF client, the apps in `CREMP_APP` / `GUIDAMX_APP`, the restart and the checks, so registering an app never depends on the repo's version.
 
-Everything it changes is first copied to `/etc/nucleo/upgrade-<ddMMyyyy-HHMMSS>/`. `sudo bash tools/update-production.sh --rollback` puts back the latest backup (configuration, sudoers rule, unit, and the registrations it added) and restarts. `/opt/nucleo/<old version>` is still there.
+Everything it changes is first copied to `/etc/nucleo/upgrade-<ddMMyyyy-HHMMSS>/`. `sudo bash tools/update-production.sh --rollback` puts back the latest backup (configuration, sudoers rule, unit, the registrations it replaced, and the registrations it added are set aside) and restarts. `/opt/nucleo/<old version>` is still there.

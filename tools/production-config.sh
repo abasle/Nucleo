@@ -8,6 +8,10 @@ PROJECT_PARENTS="${PROJECT_PARENTS:-}"
 # The Unix accounts MFF may act for, and whose jobs may write the facility tables (the user's decision of
 # 30/11/2026: for now only namlb).
 MFF_USERS="${MFF_USERS:-namlb}"
+# The AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Set
+# TRAINING_ROOT= (empty) to leave it off. Admins review anyway; TRAINING_REVIEWERS adds other Unix users.
+TRAINING_ROOT="${TRAINING_ROOT-/home/local/nusbf/MFF-core/ai-training}"
+TRAINING_REVIEWERS="${TRAINING_REVIEWERS:-}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
@@ -58,6 +62,16 @@ login_file=/etc/nucleo/db/crystaleye.login
 apps=crystaleye
 users=$MFF_USERS
 EOF
+    if [ -n "$TRAINING_ROOT" ]; then
+        install -d -o nucleo -g nucleo -m 0750 "$TRAINING_ROOT"
+        cat >> /etc/nucleo/nucleo.conf <<EOF
+; The AI training-data store (docs/training-store.md).
+[training]
+root=$TRAINING_ROOT
+reviewers=$TRAINING_REVIEWERS
+max_image_mb=64
+EOF
+    fi
     chown root:root /etc/nucleo/nucleo.conf; chmod 0644 /etc/nucleo/nucleo.conf
 }
 
