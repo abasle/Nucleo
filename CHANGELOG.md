@@ -2,6 +2,15 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.19.0 (01/12/2026)
+
+Added (asked by master for CryoEM's EPU import tab, cryoem 0.1.79):
+- A service client's named quick request may give `?project=<folder>`, one of the on-behalf-of user's projects of that app. It then runs in that project's folder, as a window's picker does. CREMP's `atlases.list` and `collections.list` need it: run by hand with cremp-tools 1.0.837 and no folder, `atlases.list` answers "this request needs a project folder and a job name such as J1". `?job=` stays refused (403); a project that is not that user's answers 404.
+- `clients_test.py` checks all three (38 checks).
+
+Production:
+- `tools/production-config.sh` holds MFF's client lists: `MFF_APPS` (now with cremp `import_epu`, `copy_epu`) and `MFF_QUICK` (now with cremp `atlases.list`, `collections.list`). `update-production.sh` writes them into `clients.json`.
+
 ## 0.18.0 (01/12/2026)
 
 Added (the user's order of 01/12/2026, via master: port the old CREMP's 48 projects and 356 jobs into the new CREMP; asked by cremp):

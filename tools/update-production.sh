@@ -150,13 +150,13 @@ else
 fi
 chown root:root /etc/nucleo/mff.token; chmod 0600 /etc/nucleo/mff.token
 [ -f /etc/nucleo/clients.json ] && cp -a /etc/nucleo/clients.json "$STATE/clients.json"
-MFF_USERS="$MFF_USERS" TRAINING_ROOT="$TRAINING_ROOT" python3 - <<'EOF'
+MFF_USERS="$MFF_USERS" MFF_APPS="$MFF_APPS" MFF_QUICK="$MFF_QUICK" TRAINING_ROOT="$TRAINING_ROOT" python3 - <<'EOF'
 import json, os
 token = open("/etc/nucleo/mff.token").read().strip()
 users = [u.strip() for u in os.environ["MFF_USERS"].split(",") if u.strip()]
 client = {"name": "mff", "token": token, "users": users,
-          "apps": {"guidamx": ["rawscan"], "cremp": ["rawdata_scan"]},
-          "quick": {"crystaleye": ["formats.list", "screens.list", "barcode.check"]},
+          "apps": json.loads(os.environ["MFF_APPS"]),
+          "quick": json.loads(os.environ["MFF_QUICK"]),
           "networks": ["127.0.0.1/32"], "project": "MFF scans"}
 # The training store's pages in MFF (mff-ai): read and review every record (docs/training-store.md §5).
 if os.environ["TRAINING_ROOT"]:
@@ -165,8 +165,7 @@ fd = os.open("/etc/nucleo/clients.json.new", os.O_WRONLY | os.O_CREAT | os.O_TRU
 with os.fdopen(fd, "w") as f:
     json.dump({"clients": [client]}, f, indent=1)
 os.replace("/etc/nucleo/clients.json.new", "/etc/nucleo/clients.json")
-print("   /etc/nucleo/clients.json: client mff for users", users, "apps guidamx:rawscan, cremp:rawdata_scan,",
-      "quick crystaleye:formats.list,screens.list,barcode.check, from 127.0.0.1,",
+print("   /etc/nucleo/clients.json: client mff for users", users, "apps", client["apps"], "quick", client["quick"], "from 127.0.0.1,",
       "training read and review" if "training" in client else "no training")
 EOF
 chown nucleo:nucleo /etc/nucleo/clients.json; chmod 0600 /etc/nucleo/clients.json

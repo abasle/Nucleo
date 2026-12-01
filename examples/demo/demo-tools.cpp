@@ -2,6 +2,7 @@
 #include "nucleo/tools/TaskContext.h"
 #include "nucleo/tools/ToolsProgram.h"
 
+#include <QDir>
 #include <QFile>
 #include <QSysInfo>
 #include <QThread>
@@ -94,7 +95,7 @@ int main(int argc, char **argv)
         const QString name = args.value("name").toString();
         if (name.isEmpty()) { *error = QStringLiteral("args.name is required"); return false; }
         const struct passwd *pw = getpwuid(getuid());
-        *result = {{"hello", name}, {"host", QSysInfo::machineHostName()}, {"user", pw ? pw->pw_name : "?"}};
+        *result = {{"hello", name}, {"host", QSysInfo::machineHostName()}, {"user", pw ? pw->pw_name : "?"}, {"cwd", QDir::currentPath()}};
         return true;
     });
     return program.exec(argc, argv);

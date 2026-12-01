@@ -28,7 +28,7 @@ All paths under `/api/v1`, HTTP + JSON, trusted network only, progress by pollin
 - `apps`: app → the tasks it may submit (`["*"]` for every task).
 - `networks` (optional): where its requests may come from; otherwise the service's `allowed_networks` apply.
 - `project` (optional, default `MFF`): the name of that user's project its jobs go into, one per app, made on first submit.
-- `quick` (optional, 0.15.0): app → the quick requests it may call, for example `{"crystaleye": ["formats.list", "screens.list", "barcode.check"]}`. Each runs as the on-behalf-of user, in no project or job folder.
+- `quick` (optional, 0.15.0): app → the quick requests it may call, for example `{"crystaleye": ["formats.list", "screens.list", "barcode.check"]}`. Each runs as the on-behalf-of user, in no folder or (0.19.0) in one of that user's projects, never in a job folder.
 
 A client entry with a missing field is left out, with a warning in the service log.
 
@@ -44,7 +44,7 @@ A client entry with a missing field is left out, with a warning in the service l
 - `GET /apps` (only its apps), and any `GET` under its apps;
 - `POST /apps/{app}/submit` (§3);
 - `POST …/jobs/{j}/cancel`;
-- `POST /apps/{app}/quick/{name}` for the quick requests named in its `quick` (0.15.0), without `?project=` or `?job=`. The body is the request's arguments. The answer is the tools program's JSON object, or `502 tools_failed`, `502 table_inputs_failed` or `502 tables_not_recorded`, as for any quick request.
+- `POST /apps/{app}/quick/{name}` for the quick requests named in its `quick` (0.15.0). The body is the request's arguments. With `?project=<folder>` (0.19.0), one of the on-behalf-of user's projects of that app, it runs in that project's folder, as a window's picker does (`options_from`, for example CREMP's `atlases.list` reading the picked import job). `?job=` is refused (403); a project that is not that user's answers 404. The answer is the tools program's JSON object, or `502 tools_failed`, `502 table_inputs_failed` or `502 tables_not_recorded`, as for any quick request.
 
 Anything else is `403`. A token is never an admin, even when its account is one.
 

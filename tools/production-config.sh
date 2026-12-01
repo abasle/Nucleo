@@ -8,6 +8,11 @@ PROJECT_PARENTS="${PROJECT_PARENTS:-}"
 # The Unix accounts MFF may act for, and whose jobs may write the facility tables (the user's decision of
 # 30/11/2026: for now only namlb).
 MFF_USERS="${MFF_USERS:-namlb}"
+# What MFF's service client may submit (app: tasks) and which quick requests it may call (app: names), as JSON.
+# CryoEM's EPU import tab (cryoem 0.1.79, 01/12/2026): CREMP's import_epu and copy_epu, and the pickers
+# atlases.list and collections.list (called with ?project=, Nucleo 0.19.0).
+MFF_APPS='{"guidamx": ["rawscan"], "cremp": ["rawdata_scan", "import_epu", "copy_epu"]}'
+MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check"], "cremp": ["atlases.list", "collections.list"]}'
 # The AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Set
 # TRAINING_ROOT= (empty) to leave it off. Admins review anyway; TRAINING_REVIEWERS adds other Unix users.
 TRAINING_ROOT="${TRAINING_ROOT-/home/local/nusbf/MFF-core/ai-training}"

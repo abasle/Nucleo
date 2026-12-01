@@ -527,9 +527,10 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (caller.service) {
         const bool appsList = r.size() == 1 && r[0] == QLatin1String("apps") && GET;
         const bool ownApp = r.value(0) == QLatin1String("apps") && caller.service->apps.contains(r.value(1));
-        // A quick request named for the client, in no project or job folder.
+        // A quick request named for the client, in no folder or in one of the user's projects of that app (0.19.0:
+        // pickers such as CREMP's atlases.list read the picked job's files from the project folder); never in a job folder.
         const bool namedQuick = r.value(0) == QLatin1String("apps") && POST && r.size() == 4 && r[2] == QLatin1String("quick")
-                                && caller.service->quick.value(r[1]).contains(r[3]) && !query.hasQueryItem("project") && !query.hasQueryItem("job");
+                                && caller.service->quick.value(r[1]).contains(r[3]) && !query.hasQueryItem("job");
         const bool allowed = appsList || namedQuick
             || (ownApp && GET)
             || (ownApp && POST && r.size() == 3 && r[2] == QLatin1String("submit"))
