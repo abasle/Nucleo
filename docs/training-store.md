@@ -9,7 +9,7 @@
 
 Service clients (MFF) do the same through the routes below. mff-ai's pages browse, show, edit and validate the records through the same API.
 
-**Status:** built in Nucleo 0.16.0 (01/12/2026), tested by `tests/training_test.py` (80 checks). It is not deployed: production has no `[training]` section, so the store is off there until the user decides.
+**Status:** built in Nucleo 0.16.0 (01/12/2026), tested by `tests/training_test.py` (81 checks). It is not deployed: production has no `[training]` section, so the store is off there until the user decides.
 
 ## 1. Where it lives
 
@@ -262,7 +262,7 @@ Callers are MUNGE users and service clients. Instrument agents have their own si
 | `POST /training/images` | the raw image bytes (`Content-Type: image/png`, `image/jpeg`, `image/webp` or `image/tiff`), at most `max_image_mb` | `200 {"sha256", "type", "width", "height", "bytes", "new"}` |
 | `POST /training/images/chunks` | `{"sha256", "type", "size", "offset", "b64"}` (each chunk ≤ 192 KiB decoded; through an agent's 256 KiB body that leaves about 190 KiB, so send 180 KiB) | `{"received", "size", "complete"}` and, once complete, `"image": {...}` |
 | `POST /training/images/chunks` | `{"sha256"}` (no `b64`) | `{"received", "size", "complete"}`: where to resume |
-| `GET /training/images/{sha256}` | `?max=256\|512\|1024\|2048` for a scaled JPEG; a 16-bit greyscale image is stretched from its 2nd to its 98th percentile | the bytes |
+| `GET /training/images/{sha256}` | `?max=256\|512\|1024\|2048` for a scaled JPEG; a 16-bit greyscale image (PNG or TIFF) is stretched from its 2nd to its 98th percentile | the bytes |
 
 **Checks:**
 - The type comes from the bytes, not from `Content-Type`, and must be one of the four.

@@ -17,7 +17,7 @@ Added: the AI training-data store (the user's request of 01/12/2026, via master;
 - **Store off.** With no `[training] root`, `/training` answers `404 training_off`, quick requests still run with their training writes reported `skipped`, and jobs get `{"store": "off"}`.
 - **Settings.** `[training] root`, `reviewers` and `max_image_mb` in `nucleo.conf`, and `nucleo --local --training-root DIR`.
 - **Image plugins.** JPEG, WebP and TIFF plugins are now in Nucleo's own plugin folder. TIFF is built from Qt's sources with Qt's bundled libtiff, because Qt's binary plugin needs libtiff.so.5, which Debian 13 lacks.
-- **Tests.** `tests/training_test.py` (80 checks), with a test app `traintest` (quick request `mark`, task `export`).
+- **Tests.** `tests/training_test.py` (81 checks, including 16-bit greyscale PNG and TIFF previews), with a test app `traintest` (quick request `mark`, task `export`).
 
 Not deployed: production has no `[training]` section, so the store is off there until the user decides.
 

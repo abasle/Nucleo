@@ -36,6 +36,15 @@ def png(w, h, colour=(200, 30, 30)):
     return b.getvalue()
 
 
+def png16(w, h, lo, hi):
+    # A 16-bit greyscale PNG using only lo..hi (CREMP's images): dark unless stretched.
+    img = Image.new("I;16", (w, h))
+    img.putdata([lo + (x * (hi - lo)) // max(1, w - 1) for y in range(h) for x in range(w)])
+    b = io.BytesIO()
+    img.save(b, "PNG")
+    return b.getvalue()
+
+
 def tiff16(w, h, lo, hi):
     # A 16-bit greyscale TIFF using only lo..hi: dark unless stretched.
     img = Image.new("I;16", (w, h))
@@ -205,6 +214,14 @@ try:
     lo, hi = prev.getextrema() if prev else (0, 0)
     check("16-bit TIFF: stored, and its preview stretched (not black)", st == 200 and timg.get("type") == "image/tiff" and st2 == 200
           and lo < 40 and hi > 215, (st, timg, st2, lo, hi))
+
+    p16 = png16(64, 32, 1000, 1100)
+    st, pimg = call("POST", "/training/images", who=TOKEN, raw_body=p16, ctype="image/png")
+    st2, data, ct = call("GET", f"/training/images/{pimg.get('sha256')}?max=256", who=TOKEN, raw=True)
+    prev = Image.open(io.BytesIO(data)).convert("L") if st2 == 200 else None
+    lo, hi = prev.getextrema() if prev else (0, 0)
+    check("16-bit PNG: stored, and its preview stretched (not black)", st == 200 and pimg.get("type") == "image/png" and st2 == 200
+          and lo < 40 and hi > 215, (st, pimg, st2, lo, hi))
 
     # ---- records through the service client
     subject = {"barcode": "CE001", "plate_id": 5521, "drop": 1, "well": "A1"}
