@@ -75,6 +75,10 @@ struct Job {
     QString error;
     QString nucleoVersion;
     QString toolsVersion;
+    // A job adopted from another program's folder (docs/adopt.md): what it was there, as given, plus
+    // {"kind": "adopted", "time", "by"}. Empty for a job made by Nucleo.
+    QJsonObject origin;
+    bool rerunnable = true; // false: a rerun is refused (an adopted job whose task cannot run any more)
 
     QJsonObject toJson() const;
     // Refuses an unknown schema or state (no fallback readers).

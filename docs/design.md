@@ -153,6 +153,7 @@ Transitions (the only ones allowed; `JobState::canMove(from, to)` in `nucleo-cor
 - A job whose parent was re-run after the child finished gets `stale: true` in `job.json` (shown on the job card). It is not re-run automatically.
 - Cancelling or failing a job fails its `waiting` children with cause `parent_failed:<J>` / `parent_cancelled:<J>`; running children are not touched. (In CREMP such children stayed `waiting_parent` for ever.)
 - Parent links form a directed acyclic graph per project. Every `job_picker` parameter value is a parent (as in CREMP), plus any extra parents in the request. Setting parents or parameters refuses a change that would make a cycle (`cycle` error); CREMP had no check. Parents must be in the same project.
+- A job adopted from another program's folder (`docs/adopt.md`, 0.18.0) has `origin` (what it was there) and may have `"rerunnable": false`: a re-run is then refused with `409 not_rerunnable`.
 - Copy: a new `draft` with the same task, parameters and parents. Delete: only `draft` or terminal jobs. A job with children answers `has_children`, unless `?children=delete` (every job below it goes too) or `?children=keep` (0.10.0, the user's decision of 30/11/2026: only this job goes, as in CREMP; its children still name it, and a waiting child stays waiting). The folder is removed and the rows deleted. Job numbers are never reused: `project.json` keeps `next_job`.
 - Notes: `job.json` has a `notes` text editable in any state, kept apart from parameters (CREMP appended lifecycle notes into `params.notes`).
 - Each start of a job gets a new `run_id` (UUID) written in `job.json` and passed to the tools program. Nucleo ignores any result whose `run_id` is not the job's current one (CREMP's stale-worker check, kept).
@@ -237,7 +238,9 @@ Times inside JSON files are ISO 8601 UTC (internal storage). Times shown to peop
   "exit_code": null,
   "error": null,
   "nucleo_version": "1.0.0",
-  "tools_version": "2.0.0+g1a2b3c4"
+  "tools_version": "2.0.0+g1a2b3c4",
+  "origin": null,
+  "rerunnable": true
 }
 ```
 

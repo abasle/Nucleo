@@ -139,6 +139,15 @@ bool Recorder::create(Job &job, const QString &by, QString *error)
     return true;
 }
 
+bool Recorder::adopt(const Job &job, const QString &dir, const QJsonObject &timing, QString *error)
+{
+    if (!writeJsonAtomic(file(dir, jobfile::kJob), job.toJson(), error))
+        return false;
+    const QJsonObject event{{"time", job.updated}, {"from", QString()}, {"to", toString(job.state)}, {"cause", "adopted"},
+                            {"by", job.submittedBy.user}};
+    return appendJsonLine(file(dir, jobfile::kEvents), event, error) && writeJsonAtomic(file(dir, jobfile::kTiming), timing, error);
+}
+
 bool Recorder::commit(Job &job, std::optional<JobState> to, const QString &cause, const QString &by, QString *error)
 {
     const QString dir = jobDir(job);

@@ -39,6 +39,10 @@ public:
     // A project deleted or archived: its MariaDB rows go (its SQLite file went with its folder).
     void removeProject(const QString &user, const QString &app, const QString &folder);
 
+    // An adopted job (docs/adopt.md): its first job.json, events.jsonl (one "adopted" event) and timing.json,
+    // written into `dir` (the job's folder while it is still being prepared under another name). The caller
+    // renames the folder into place and then calls rebuildJob.
+    bool adopt(const Job &job, const QString &dir, const QJsonObject &timing, QString *error);
     // Rebuilds a job's rows in both SQL records from its files. Returns false with *error on failure.
     bool rebuildJob(const Job &job, QString *error);
     bool rebuildProject(const Project &p, QString *error);

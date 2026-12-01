@@ -2,6 +2,16 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.18.0 (01/12/2026)
+
+Added (the user's order of 01/12/2026, via master: port the old CREMP's 48 projects and 356 jobs into the new CREMP; asked by cremp):
+- `nucleo --local --storage DIR --apps DIR adopt --manifest FILE [--dry-run]` (`docs/adopt.md`). Another program's project and job folders become Nucleo projects and jobs. The app's converter writes the manifest; Nucleo writes `project.json`, `job.json`, `params.json`, `outputs.json` (when given), `events.jsonl`, `timing.json` and the SQLite record, and owns the numbering.
+  - P and J numbers can be kept, gaps included; `next_project` and `next_job` move past them.
+  - Files are copied (`cp -a`), hard-linked or moved, into a hidden folder renamed into place when complete. Names Nucleo writes (`job.json`, `timing.json`, `slurm_script.sh`, …) must be renamed by the manifest.
+  - Everything is checked before anything is written. A second run skips what was adopted with the same origin, so a stopped run can be run again.
+- `job.json` and `project.json`: `origin` (null for what Nucleo made itself). `job.json`: `rerunnable` (true by default); `false` makes `POST …/rerun` answer `409 not_rerunnable`.
+- `tests/adopt_test.py` (41 checks).
+
 ## 0.17.1 (01/12/2026)
 
 Fixed (found by mff-core):

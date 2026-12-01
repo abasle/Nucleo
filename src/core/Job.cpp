@@ -78,6 +78,7 @@ QJsonObject Job::toJson() const
         {"exit_code", exitCode ? QJsonValue(*exitCode) : QJsonValue()},
         {"error", strOrNull(error)}, {"nucleo_version", nucleoVersion},
         {"tools_version", strOrNull(toolsVersion)},
+        {"origin", origin.isEmpty() ? QJsonValue() : QJsonValue(origin)}, {"rerunnable", rerunnable},
     };
     return o;
 }
@@ -120,6 +121,8 @@ bool Job::fromJson(const QJsonObject &o, Job *out, QString *error)
     j.error = o.value("error").toString();
     j.nucleoVersion = o.value("nucleo_version").toString();
     j.toolsVersion = o.value("tools_version").toString();
+    j.origin = o.value("origin").toObject();
+    j.rerunnable = o.value("rerunnable").toBool(true);
     if (j.name.isEmpty() || j.task.isEmpty() || j.project.isEmpty() || j.app.isEmpty() || j.user.isEmpty()) {
         if (error) *error = QStringLiteral("job.json lacks app, user, project, job or task");
         return false;

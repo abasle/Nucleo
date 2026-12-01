@@ -6,7 +6,7 @@ QJsonObject Project::toJson() const
 {
     return {{"schema", kSchema}, {"app", app}, {"user", user}, {"folder", folder}, {"name", name},
             {"number", number}, {"created", created}, {"updated", updated}, {"archived", archived},
-            {"next_job", nextJob}, {"info", info}};
+            {"next_job", nextJob}, {"info", info}, {"origin", origin.isEmpty() ? QJsonValue() : QJsonValue(origin)}};
 }
 
 bool Project::fromJson(const QJsonObject &o, Project *out, QString *error)
@@ -26,6 +26,7 @@ bool Project::fromJson(const QJsonObject &o, Project *out, QString *error)
     p.archived = o.value("archived").toBool();
     p.nextJob = o.value("next_job").toInt(1);
     p.info = o.value("info").toObject();
+    p.origin = o.value("origin").toObject();
     if (p.folder.isEmpty() || p.app.isEmpty() || p.user.isEmpty() || p.number < 1) {
         if (error) *error = QStringLiteral("project.json lacks app, user, folder or number");
         return false;

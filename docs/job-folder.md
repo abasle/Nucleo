@@ -4,7 +4,7 @@ Every job's folder holds the same files; the list with who writes each (Nucleo o
 
 | File | Written by | Content |
 |---|---|---|
-| `job.json` | Nucleo | the job record, the truth (state, parents, execution, run id) |
+| `job.json` | Nucleo | the job record, the truth (state, parents, execution, run id; `origin` and `rerunnable` for an adopted job, `adopt.md`) |
 | `params.json` | Nucleo | the parameters as validated (defaults filled in) |
 | `inputs.json` | Nucleo | the parents: job, task, state, folder, their `outputs.json` |
 | `command.txt`, `rerun.sh` | Nucleo | the exact command; a script to run it again by hand |

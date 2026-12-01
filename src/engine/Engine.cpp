@@ -836,6 +836,8 @@ Result Engine::jobAction(const QString &app, const QString &user, const QString 
         if (!commit(job, pause ? JobState::Paused : JobState::Running, action, by.user, &r)) return r;
     } else if (action == QLatin1String("rerun")) {
         if (!isTerminal(job.state)) return bad(QStringLiteral("it is %1").arg(toString(job.state)));
+        if (!job.rerunnable)
+            return Result::fail(409, "not_rerunnable", QStringLiteral("%1 was adopted from another program and cannot be run again").arg(name));
         const QString dir = dirOf(job);
         const QString dest = dir + QStringLiteral("/attempts/") + QString::number(job.attempt);
         QDir().mkpath(dest);

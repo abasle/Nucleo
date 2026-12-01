@@ -2,6 +2,7 @@
 //   nucleo [--config FILE] serve
 //   nucleo [--config FILE] check [--app A] [--user U] [--project P] [--repair]
 //   nucleo --local --storage DIR --apps DIR [--port N] [--training-root DIR]   (desktop "local" option, design §12.1)
+//   nucleo --local --storage DIR --apps DIR adopt --manifest FILE [--dry-run]  (another program's folders, docs/adopt.md)
 //   nucleo --init [--config FILE]                          (asks for the storage root)
 //   nucleo --version
 #include "AiHub.h"
@@ -10,6 +11,7 @@
 #include "Instruments.h"
 #include "ServiceLog.h"
 
+#include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Version.h"
 
 #include <QCoreApplication>
@@ -122,11 +124,37 @@ int main(int argc, char **argv)
     // Nucleo uses no TLS and loads no TLS backend plugin: Qt Network's warnings about it are noise.
     QLoggingCategory::setFilterRules(QStringLiteral("qt.network.ssl.warning=false"));
 
-    const QString cmd = a.size() > 1 && !a.at(1).startsWith(QLatin1String("--")) ? a.at(1)
-                      : a.contains(QStringLiteral("--local")) ? QStringLiteral("serve") : QString();
-    // Skip the value of --config when it comes first.
-    const qsizetype ci = a.indexOf(QStringLiteral("--config"));
-    const QString command = ci == 1 && a.size() > 3 ? a.at(3) : cmd;
+    // The command: the first argument that is neither an option nor an option's value; `serve` for --local.
+    static const QStringList withValue{QStringLiteral("--config"), QStringLiteral("--storage"), QStringLiteral("--apps"),
+        QStringLiteral("--port"), QStringLiteral("--table-targets"), QStringLiteral("--clients"), QStringLiteral("--training-root"),
+        QStringLiteral("--app"), QStringLiteral("--user"), QStringLiteral("--project"), QStringLiteral("--manifest")};
+    QString command;
+    for (qsizetype i = 1; i < a.size(); ++i) {
+        if (withValue.contains(a.at(i))) { ++i; continue; }
+        if (a.at(i).startsWith(QLatin1String("--"))) continue;
+        command = a.at(i);
+        break;
+    }
+    if (command.isEmpty() && config.localMode) command = QStringLiteral("serve");
+
+    if (command == QLatin1String("adopt")) {
+        if (!config.localMode) {
+            err << "nucleo: adopt works on a local storage (nucleo --local --storage DIR --apps DIR adopt ...)\n";
+            return 2;
+        }
+        const QString manifest = option(a, QStringLiteral("--manifest"));
+        QJsonObject m;
+        if (manifest.isEmpty() || !readJsonObject(manifest, &m, &error)) {
+            err << "nucleo: adopt --manifest FILE [--dry-run]" << (error.isEmpty() ? QString() : QStringLiteral(": ") + error) << '\n';
+            return 2;
+        }
+        Engine engine(config);
+        if (!engine.loadApps(&error)) { err << "nucleo: " << error << '\n'; return 2; }
+        const QJsonObject report = engine.adopt(m, a.contains(QStringLiteral("--dry-run")));
+        out << QJsonDocument(report).toJson(QJsonDocument::Indented);
+        engine.stop();
+        return report.value("ok").toBool() ? 0 : 1;
+    }
 
     if (command == QLatin1String("check")) {
         Engine engine(config);
@@ -148,7 +176,9 @@ int main(int argc, char **argv)
     }
     if (command != QLatin1String("serve")) {
         err << "usage: nucleo [--config FILE] serve | check [--app A] [--user U] [--project P] [--repair]\n"
-               "       nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE] | --init [--config FILE] | --version\n";
+               "       nucleo --local --storage DIR --apps DIR [--port N] [--table-targets FILE] [--clients FILE] [--training-root DIR]\n"
+               "       nucleo --local --storage DIR --apps DIR adopt --manifest FILE [--dry-run]\n"
+               "       nucleo --init [--config FILE] | --version\n";
         return 2;
     }
 

@@ -99,6 +99,10 @@ public:
     using FileDone = std::function<void(const Result &, const QByteArray &data)>;
     void readAppFile(const QString &app, const QString &user, const QString &root, const QString &path, FileDone done);
 
+    // Adopts another program's project and job folders (docs/adopt.md): checks the whole manifest, then writes.
+    // Run by `nucleo --local ... adopt` as the storage's user, with no other Nucleo using these projects.
+    QJsonObject adopt(const QJsonObject &manifest, bool dryRun);
+
     // Check-and-repair (design §10.2). Empty filters mean all.
     QJsonObject check(const QString &app, const QString &user, const QString &folder, bool repair);
 

@@ -17,6 +17,7 @@ struct Project {
     bool archived = false;
     int nextJob = 1; // job numbers are never reused
     QJsonObject info; // the app's own fields (e.g. CREMP's owner name and notes), kept as given
+    QJsonObject origin; // a project adopted from another program (docs/adopt.md): what it was there; empty otherwise
     // Not in project.json: a project placed outside the root whose folder is no longer where its link points
     // (moved by hand); listed from the copy in <root>/<user>/.nucleo/placed/ so that it can be re-pointed.
     bool folderMissing = false;
