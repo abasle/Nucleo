@@ -27,6 +27,9 @@ constexpr char kCases[] = R"JSON([
  {"name": "cryoem_micrograph", "title": "Cryo-EM micrographs", "score": [0, 9],
   "classes": ["good", "bad", "empty", "ice", "drift", "other"], "labels": [],
   "subject_required": ["session"], "images_min": 1, "links": {"hole": ["cryoem_hole"], "square": ["cryoem_square"]}},
+ {"name": "crystal_volume", "title": "Crystal outlines and volume from rotation views", "score": null, "classes": [],
+  "labels": ["crystal", "loop"], "subject_required": [], "images_min": 1,
+  "links": {"centring": ["loop_centring"], "collection": ["data_collection"]}},
  {"name": "beam_centring", "title": "TEM beam-centring episodes", "score": null, "classes": ["centred", "failed", "stopped", "refused"],
   "labels": [], "subject_required": ["session"], "images_min": 0, "links": {}}
 ])JSON";

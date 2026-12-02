@@ -127,6 +127,7 @@ Service clients (MFF) do the same through the routes below. mff-ai's pages brows
 | `cryoem_hole` | holes (later) | 0–9 | — | free | `session` | `square` → cryoem_square |
 | `cryoem_micrograph` | micrographs (later) | 0–9 | `good`, `bad`, `empty`, `ice`, `drift`, `other` | free | `session` | `hole` → cryoem_hole; `square` → cryoem_square |
 | `beam_centring` | TemControl beam-centring episodes | — | `centred`, `failed`, `stopped`, `refused` | free | `session` | — |
+| `crystal_volume` | Scouteum: a mounted crystal's outline in each rotation view, and its volume (0.20.0) | — | — | `crystal`, `loop` | — | `centring` → loop_centring; `collection` → data_collection |
 
 - "Free" mark labels are plain names: `[a-z0-9_]`, 1–32 characters.
 - `beam_centring` classes:
@@ -185,6 +186,7 @@ An episode is one record that grows while it is uploaded (`"complete": false`). 
 3. **Append the steps** the same way: `{"events": [{"index": 0, "time": "…", "kind": "ai_proposal", "data": {...}}]}`.
    - Events are at most 32 KiB each and 100 000 per record, kept in `events.jsonl`.
    - `kind` is a plain name chosen by the writer, for example `ai_proposal`, `operator_choice`, `applied`, `refused` or `result`.
+   - **Marks** (0.20.0) are appended the same way, by their index in `marks`: `{"marks": [{"index": 4, "image": 4, "kind": "polygon", ...}]}`. An episode can send each view with its outline in one append, which keeps every request small (an instrument agent's body is at most 256 KiB, §6). Each mark is checked as in §3.2, against the record's images including those of the same append.
 4. **Update** marks, class, score and `data` (the result) as for any record.
 5. **Complete** it: `POST …/complete`. A complete record takes no more appends.
 
@@ -199,7 +201,12 @@ Appends do not change `revision` or make a revision copy. `history.jsonl` gets o
   - `rejected`: a reviewer says it must not be used.
   - With the status, Nucleo records `by`, `at` and `note`.
 - **Who sets it.** Only reviewers set `validated` or `rejected` (`POST …/validation`). A reviewer's edit (`PATCH`) sets `edited`.
-- **A writer's change.** When the record's own writer changes marks, score, class, images or subject of a checked record (validated, edited or rejected), the status goes back to `unchecked`. The previous status stays in the history.
+- **A verdict per image** (0.20.0), for an episode of many views such as `crystal_volume`: `POST …/validation {"revision", "images": [{"index": 3, "status": "rejected", "note": "cuts the crystal"}, ...]}`, with or without the record's own `status`.
+  - The verdicts are kept in `validation.images`: `[{"index", "status", "by", "at", "note"}]`, one per image that has one, in index order. `unchecked` removes an image's verdict.
+  - Without `status`, the record's own status, `by`, `at` and `note` stay as they were.
+  - The history line names the images changed: `"images": [{"index", "status"}]`.
+  - A reviewer's edit (`PATCH`, for example one redrawn outline) keeps them.
+- **A writer's change.** When the record's own writer changes marks, score, class, images or subject of a checked record (validated, edited or rejected, or with verdicts on images), the status goes back to `unchecked` and the verdicts on images are cleared. The previous status stays in the history.
 - **Records are never deleted.** A wrong one is `rejected`.
 - **`history.jsonl`.** One line per change: `{revision, at, by, via, op, fields, note}`. `op` is one of `create`, `update`, `review_edit`, `validate`, `append` or `complete`. `fields` lists what changed.
 - **`revisions/<n>.json`.** The whole record at revision `n`, so any earlier state can be shown.
@@ -218,9 +225,9 @@ Callers are MUNGE users and service clients. A request body on these routes may 
 | `GET /training/records/{id}` | | the record (without events) |
 | `GET /training/records/{id}/events` | `after` (index), `limit` (≤ 5 000) | `{"events": [...], "count"}` |
 | `PATCH /training/records/{id}` | `{"revision", "note"?, ...fields}`, the fields at the top level: a reviewer's edit (status `edited`) | the record; `409 revision_conflict` when `revision` is not the current one |
-| `POST /training/records/{id}/append` | `{"images"?: [...], "events"?: [...]}` | `{"image_count", "event_count"}` |
+| `POST /training/records/{id}/append` | `{"images"?: [...], "events"?: [...], "marks"?: [...]}` | `{"image_count", "event_count", "mark_count"}` |
 | `POST /training/records/{id}/complete` | `{}` | the record |
-| `POST /training/records/{id}/validation` | `{"revision", "status": "validated" \| "rejected" \| "unchecked", "note"?}` | the record |
+| `POST /training/records/{id}/validation` | `{"revision", "status"?: "validated" \| "rejected" \| "unchecked", "note"?, "images"?: [{"index", "status", "note"?}]}` (status, images or both) | the record |
 | `GET /training/records/{id}/history` | | `{"history": [...]}` |
 | `GET /training/records/{id}/revisions/{n}` | | the record at revision n |
 | `POST /training/check` | admin | `{"records", "indexed", "repaired", "images_removed", "parts_removed"}` |
@@ -373,6 +380,12 @@ The app's registration declares `"training_cases": ["crystal_drop"]`.
 - **Scouteum:** registration `training_cases: ["loop_centring", "xray_centring", "diffraction_class", "data_collection"]`.
   - Every centring is one `loop_centring` record: the optical image(s), `marks` with the clicked or centre points, goniometer angles in each image's `meta`, and `marked_by` the operator.
   - X-ray centrings, diffraction classes and collections link to it by key (§3.3).
+- **Scouteum, crystal volume (0.20.0):** `training_cases` adds `"crystal_volume"`. One episode per rotation run:
+  - each view is an image with `"role": "view"` and `"meta": {"angle_deg": …}`, in rotation order;
+  - its outline is one polygon mark on that image, `label` `crystal`, with `data` such as `{"source": "vlm+sam" | "opencv" | "human", "prompt": {…}, "agreement": 0.93}`. A mark's `score` is the case's score scale, and this case has none, so a per-view agreement goes in `data`;
+  - each view and its outline go in one append (§3.4);
+  - the result goes in `data`, for example `{"volume_um3", "calibration": {"um_per_px", "axis": {"x_px", "tilt_deg"}, "centre_px"}, "agreement", "views", "outliers"}`, then `complete`;
+  - in MFF, a verdict per view and one for the record (§3.5). 72 outlines of 300 points each are about 0.44 MB as compact JSON (measured). A polygon may have up to 10 000 points and a record up to 10 000 marks; records of 1500 and 3000 marks were tested (0.17.0, mff-ai).
 - **TemControl:** `training_cases: ["beam_centring"]`. One episode per centring attempt (§3.4, §6):
   - the 808×608 frames with camera settings, measurements and microscope state in each frame's `meta`;
   - the steps as events;

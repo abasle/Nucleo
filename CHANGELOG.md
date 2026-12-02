@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.20.0 (02/12/2026)
+
+Added to the training store (asked by mff-ai for the user's crystal-volume plan of 02/12/2026):
+- Case `crystal_volume`: Scouteum's rotation views of a mounted crystal, one outline per view, and the volume. Labels `crystal` and `loop`; links `centring` → loop_centring and `collection` → data_collection.
+- **Verdicts per image:** `POST …/validation` takes `"images": [{"index", "status", "note"?}]`, with or without the record's own `status`. They are kept in `validation.images` and named in the history line. A reviewer's edit keeps them; a writer's change to the reviewed fields clears them, with the status.
+- **Marks in appends:** `POST …/append` takes `"marks"`, by index as images, so an episode sends each view with its outline. The answer adds `mark_count`.
+- `training_test.py`: a 3-view episode with 200-point outlines, retries and conflicts, verdicts per view, a redrawn outline, and the writer's re-send (100 checks).
+
 ## 0.19.0 (01/12/2026)
 
 Added (asked by master for CryoEM's EPU import tab, cryoem 0.1.79):

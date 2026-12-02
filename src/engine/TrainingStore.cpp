@@ -13,6 +13,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QJsonDocument>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -721,7 +722,7 @@ Result TrainingStore::prepare(const QJsonObject &w, const TrainingActor &a, Prep
         p->previousStatus = rec.value("validation").toObject().value("status").toString();
         bool reviewed = false;
         for (const QString &f : p->changed) reviewed = reviewed || kReviewed.contains(f);
-        if (reviewed && p->previousStatus != QLatin1String("unchecked"))
+        if (reviewed && (p->previousStatus != QLatin1String("unchecked") || !rec.value("validation").toObject().value("images").toArray().isEmpty()))
             rec.insert("validation", QJsonObject{{"status", "unchecked"}, {"by", QJsonValue()}, {"at", QJsonValue()}, {"note", QJsonValue()}});
     }
     p->rec = rec;
@@ -1057,7 +1058,10 @@ Result TrainingStore::reviewEdit(const QString &id, const QJsonObject &body, con
     rec.insert("revision", rec.value("revision").toInt() + 1);
     rec.insert("updated", now);
     rec.insert("updated_by", by);
-    rec.insert("validation", QJsonObject{{"status", "edited"}, {"by", by}, {"at", now}, {"note", note.isString() ? note : QJsonValue()}});
+    QJsonObject edited{{"status", "edited"}, {"by", by}, {"at", now}, {"note", note.isString() ? note : QJsonValue()}};
+    const QJsonArray verdicts = rec.value("validation").toObject().value("images").toArray(); // per-view verdicts stay
+    if (!verdicts.isEmpty()) edited.insert("images", verdicts);
+    rec.insert("validation", edited);
     QString e;
     if (!save(rec, folder, {{"revision", rec.value("revision")}, {"at", now}, {"by", by}, {"via", via}, {"op", "review_edit"},
                             {"fields", QJsonArray::fromStringList(changed)}, {"status", QJsonObject{{"from", from}, {"to", "edited"}}},
@@ -1074,9 +1078,18 @@ Result TrainingStore::validate(const QString &id, const QJsonObject &body, const
     QJsonObject rec;
     QString folder;
     if (Result r = load(id, &rec, &folder); !r.ok()) return r;
-    const QString status = body.value("status").toString();
-    if (status != QLatin1String("validated") && status != QLatin1String("rejected") && status != QLatin1String("unchecked"))
-        return bad(QStringLiteral("status: validated, rejected or unchecked"));
+    for (auto it = body.begin(); it != body.end(); ++it)
+        if (it.key() != QLatin1String("revision") && it.key() != QLatin1String("status") && it.key() != QLatin1String("note") && it.key() != QLatin1String("images"))
+            return bad(QStringLiteral("unknown field \"%1\"").arg(it.key()));
+    auto okStatus = [](const QString &s) { return s == QLatin1String("validated") || s == QLatin1String("rejected") || s == QLatin1String("unchecked"); };
+    // The record's verdict, or verdicts on single images (one per view of an episode, §3.5), or both.
+    const QJsonObject current = rec.value("validation").toObject();
+    const bool hasStatus = body.contains("status");
+    const QString status = hasStatus ? body.value("status").toString() : current.value("status").toString();
+    if (hasStatus && !okStatus(status)) return bad(QStringLiteral("status: validated, rejected or unchecked"));
+    if (!hasStatus && !body.contains("images")) return bad(QStringLiteral("status, images or both"));
+    if (body.contains("images") && (!body.value("images").isArray() || body.value("images").toArray().isEmpty()))
+        return bad(QStringLiteral("images: a non-empty list of {index, status, note?}"));
     if (!body.value("revision").isDouble()) return bad(QStringLiteral("revision: the revision you checked"));
     if (body.value("revision").toInt() != rec.value("revision").toInt())
         return Result::fail(409, QStringLiteral("revision_conflict"), QStringLiteral("record %1 is at revision %2").arg(id).arg(rec.value("revision").toInt()),
@@ -1084,15 +1097,44 @@ Result TrainingStore::validate(const QString &id, const QJsonObject &body, const
     const QJsonValue note = body.value("note");
     if (!note.isUndefined() && !note.isNull() && (!note.isString() || note.toString().size() > 2000)) return bad(QStringLiteral("note: at most 2000 characters"));
     const QString now = isoNow();
-    const QString from = rec.value("validation").toObject().value("status").toString();
+    const int imageCount = int(rec.value("images").toArray().size());
+    QMap<int, QJsonObject> verdicts;
+    for (const auto &v : current.value("images").toArray()) verdicts.insert(v.toObject().value("index").toInt(), v.toObject());
+    QJsonArray changedImages;
+    QSet<int> seen;
+    for (const auto &v : body.value("images").toArray()) {
+        const QJsonObject in = v.toObject();
+        for (auto it = in.begin(); it != in.end(); ++it)
+            if (it.key() != QLatin1String("index") && it.key() != QLatin1String("status") && it.key() != QLatin1String("note"))
+                return bad(QStringLiteral("images: unknown field \"%1\"").arg(it.key()));
+        const int index = in.value("index").toInt(-1);
+        if (!in.value("index").isDouble() || index < 0 || index >= imageCount)
+            return bad(QStringLiteral("images: index %1 is not an image of the record (%2)").arg(in.value("index").toVariant().toString()).arg(imageCount));
+        if (seen.contains(index)) return bad(QStringLiteral("images: index %1 twice").arg(index));
+        seen.insert(index);
+        const QString s = in.value("status").toString();
+        if (!okStatus(s)) return bad(QStringLiteral("images[%1].status: validated, rejected or unchecked").arg(index));
+        const QJsonValue n = in.value("note");
+        if (!n.isUndefined() && !n.isNull() && (!n.isString() || n.toString().size() > 2000)) return bad(QStringLiteral("images[%1].note: at most 2000 characters").arg(index));
+        if (s == QLatin1String("unchecked")) verdicts.remove(index);
+        else verdicts.insert(index, QJsonObject{{"index", index}, {"status", s}, {"by", by}, {"at", now}, {"note", n.isString() ? n : QJsonValue()}});
+        changedImages.append(QJsonObject{{"index", index}, {"status", s}});
+    }
+    const QString from = current.value("status").toString();
     rec.insert("revision", rec.value("revision").toInt() + 1);
     rec.insert("updated", now);
     rec.insert("updated_by", by);
-    rec.insert("validation", QJsonObject{{"status", status}, {"by", by}, {"at", now}, {"note", note.isString() ? note : QJsonValue()}});
+    QJsonObject validation = hasStatus ? QJsonObject{{"status", status}, {"by", by}, {"at", now}, {"note", note.isString() ? note : QJsonValue()}}
+                                       : QJsonObject{{"status", status}, {"by", current.value("by")}, {"at", current.value("at")}, {"note", current.value("note")}};
+    QJsonArray verdictList;
+    for (const QJsonObject &v : std::as_const(verdicts)) verdictList.append(v);
+    if (!verdictList.isEmpty()) validation.insert("images", verdictList);
+    rec.insert("validation", validation);
+    QJsonObject line{{"revision", rec.value("revision")}, {"at", now}, {"by", by}, {"via", via}, {"op", "validate"}, {"fields", QJsonArray()}};
+    if (hasStatus) { line.insert("status", QJsonObject{{"from", from}, {"to", status}}); line.insert("note", note.isString() ? note : QJsonValue()); }
+    if (!changedImages.isEmpty()) line.insert("images", changedImages);
     QString e;
-    if (!save(rec, folder, {{"revision", rec.value("revision")}, {"at", now}, {"by", by}, {"via", via}, {"op", "validate"},
-                            {"fields", QJsonArray()}, {"status", QJsonObject{{"from", from}, {"to", status}}}, {"note", note.isString() ? note : QJsonValue()}},
-              true, &e))
+    if (!save(rec, folder, line, true, &e))
         return Result::fail(500, QStringLiteral("internal"), e);
     rec.remove(QStringLiteral("writer_sent"));
     *record = rec;
@@ -1106,14 +1148,15 @@ Result TrainingStore::append(const QString &id, const QJsonObject &body, const T
     if (Result r = load(id, &rec, &folder); !r.ok()) return r;
     if (!sameWriter(rec, a)) return Result::fail(403, QStringLiteral("forbidden"), QStringLiteral("record %1 was written by another source").arg(id));
     for (auto it = body.begin(); it != body.end(); ++it)
-        if (it.key() != QLatin1String("images") && it.key() != QLatin1String("events") && it.key() != QLatin1String("id")
+        if (it.key() != QLatin1String("images") && it.key() != QLatin1String("events") && it.key() != QLatin1String("marks") && it.key() != QLatin1String("id")
             && it.key() != QLatin1String("case") && it.key() != QLatin1String("key"))
             return bad(QStringLiteral("unknown field \"%1\"").arg(it.key()));
     QJsonArray images = rec.value("images").toArray();
     const QString eventsPath = m_settings.root + QLatin1Char('/') + folder + QStringLiteral("/events.jsonl");
     const QStringList existing = body.contains("events") ? readLines(eventsPath) : QStringList();
     int eventCount = int(existing.size());
-    auto counts = [&] { return QJsonObject{{"image_count", int(images.size())}, {"event_count", eventCount}}; };
+    QJsonArray marks = rec.value("marks").toArray();
+    auto counts = [&] { return QJsonObject{{"image_count", int(images.size())}, {"event_count", eventCount}, {"mark_count", int(marks.size())}}; };
     // Check everything first: an append is all or nothing.
     int addImages = 0;
     QList<QJsonObject> newImages;
@@ -1156,7 +1199,34 @@ Result TrainingStore::append(const QString &id, const QJsonObject &body, const T
         }
         newEvents << line;
     }
-    if (addImages == 0 && newEvents.isEmpty()) {
+    // Marks (0.20.0): an episode's outlines come with its views, one append at a time; by index, as images.
+    QList<QJsonObject> newMarks;
+    for (const auto &v : body.value("marks").toArray()) {
+        QJsonObject m = v.toObject();
+        const int index = m.value("index").toInt(-1);
+        const bool hasIndex = m.value("index").isDouble();
+        m.remove(QStringLiteral("index"));
+        const int have = int(marks.size()) + int(newMarks.size());
+        if (!hasIndex || index < 0 || index > have)
+            return Result::fail(409, QStringLiteral("conflict"), QStringLiteral("mark index %1: the record has %2").arg(index).arg(have), counts());
+        if (index < have) {
+            const QJsonObject old = index < marks.size() ? marks.at(index).toObject() : newMarks.at(index - marks.size());
+            if (old != m) return Result::fail(409, QStringLiteral("conflict"), QStringLiteral("mark index %1 holds another entry").arg(index), counts());
+            continue;
+        }
+        newMarks << m;
+    }
+    if (!newMarks.isEmpty()) {
+        if (marks.size() + newMarks.size() > kMaxMarks) return bad(QStringLiteral("at most %1 marks").arg(kMaxMarks));
+        QJsonObject candidate = rec;
+        QJsonArray allImages = images, allMarks = marks;
+        for (const QJsonObject &n : std::as_const(newImages)) allImages.append(n);
+        for (const QJsonObject &m : std::as_const(newMarks)) allMarks.append(m);
+        candidate.insert("images", allImages);
+        candidate.insert("marks", allMarks);
+        if (Result r = checkRecord(trainingCase(rec.value("case").toString()), candidate, false); !r.ok()) return r;
+    }
+    if (addImages == 0 && newEvents.isEmpty() && newMarks.isEmpty()) {
         *answer = counts();
         return {};
     }
@@ -1169,11 +1239,13 @@ Result TrainingStore::append(const QString &id, const QJsonObject &body, const T
     }
     eventCount += int(newEvents.size());
     for (const QJsonObject &n : std::as_const(newImages)) images.append(n);
+    for (const QJsonObject &m : std::as_const(newMarks)) marks.append(m);
     rec.insert("images", images);
+    rec.insert("marks", marks);
     rec.insert("event_count", eventCount);
     rec.insert("updated", isoNow());
     if (!save(rec, folder, {{"revision", rec.value("revision")}, {"at", rec.value("updated")}, {"by", a.person.isEmpty() ? QJsonValue() : QJsonValue(a.person)},
-                            {"via", a.via}, {"op", "append"}, {"images", addImages}, {"events", int(newEvents.size())}},
+                            {"via", a.via}, {"op", "append"}, {"images", addImages}, {"events", int(newEvents.size())}, {"marks", int(newMarks.size())}},
               false, &e))
         return Result::fail(500, QStringLiteral("internal"), e);
     *answer = counts();

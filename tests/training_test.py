@@ -70,7 +70,7 @@ os.makedirs(instruments)
 KEY = os.urandom(32)
 with open(os.path.join(instruments, "scope.json"), "w") as f:
     json.dump({"title": "Test scope", "agent_networks": ["127.0.0.1/32"], "controllers": [USER],
-               "training_cases": ["beam_centring", "loop_centring", "xray_centring"]}, f)
+               "training_cases": ["beam_centring", "loop_centring", "xray_centring", "crystal_volume"]}, f)
 with open(os.path.join(instruments, "scope.key"), "w") as f:
     f.write(base64.b64encode(KEY).decode())
 with open(os.path.join(instruments, "other.json"), "w") as f:
@@ -187,7 +187,7 @@ try:
     # ---- cases and access
     st, o = call("GET", "/training/cases", who=TOKEN)
     names = [c["name"] for c in o.get("cases", [])]
-    check("cases: 10, built in", st == 200 and len(names) == 10 and "crystal_drop" in names and "beam_centring" in names, o)
+    check("cases: 11, built in", st == 200 and len(names) == 11 and "crystal_volume" in names and "beam_centring" in names, o)
     st, o = call("GET", "/training/cases", who=TOKEN, actor=None)
     check("a service client without X-Nucleo-Actor: 401", st == 401 and "X-Nucleo-Actor" in o["error"]["message"], o)
 
@@ -424,15 +424,15 @@ try:
     check("agent: episode created open, marked_by null, source instrument", st == 201 and o["record"]["complete"] is False
           and o["record"]["marked_by"] is None and o["record"]["source"]["instrument"] == "scope", o)
     st, o = agent("cases", {})
-    check("agent: its cases", st == 200 and sorted(c["name"] for c in o["cases"]) == ["beam_centring", "loop_centring", "xray_centring"], o)
+    check("agent: its cases", st == 200 and sorted(c["name"] for c in o["cases"]) == ["beam_centring", "crystal_volume", "loop_centring", "xray_centring"], o)
     appended = {"case": "beam_centring", "key": "ep-1",
                 "images": [{"index": i, "sha256": shas[i], "meta": {"exposure_ms": 10 * i}} for i in range(3)],
                 "events": [{"index": 0, "time": "2026-12-01T10:00:00.000Z", "kind": "ai_proposal", "data": {"dx": 3}},
                            {"index": 1, "time": "2026-12-01T10:00:01.000Z", "kind": "applied", "data": {}}]}
     st, o = agent("append", appended)
-    check("agent: append 3 frames and 2 events", st == 200 and o == {"image_count": 3, "event_count": 2}, o)
+    check("agent: append 3 frames and 2 events", st == 200 and o == {"image_count": 3, "event_count": 2, "mark_count": 0}, o)
     st, o = agent("append", appended)
-    check("agent: the same append again (a retry): nothing duplicated", st == 200 and o == {"image_count": 3, "event_count": 2}, o)
+    check("agent: the same append again (a retry): nothing duplicated", st == 200 and o == {"image_count": 3, "event_count": 2, "mark_count": 0}, o)
     st, o = agent("append", {"case": "beam_centring", "key": "ep-1", "images": [{"index": 1, "sha256": shas[0]}]})
     check("agent: another entry at an index taken: 409", st == 409 and o["error"]["details"].get("image_count") == 3, o)
     st, o = agent("append", {"case": "beam_centring", "key": "ep-1", "events": [{"index": 5, "kind": "x"}]})
@@ -447,7 +447,7 @@ try:
     st3, o3 = agent("records", dict(ep, op="update", **{"class": "centred"}, marks=[{"image": 2, "kind": "point", "x": 40, "y": 30, "units": "px"}]))
     st4, o4 = agent("complete", {"case": "beam_centring", "key": "ep-1"})
     check("agent: the whole upload repeated after complete: no error, nothing duplicated", (st1, st2, st3, st4) == (200, 200, 200, 200)
-          and o1.get("result") == "unchanged" and o2 == {"image_count": 3, "event_count": 2} and o3.get("result") == "unchanged"
+          and o1.get("result") == "unchanged" and o2 == {"image_count": 3, "event_count": 2, "mark_count": 1} and o3.get("result") == "unchanged"
           and o4.get("revision") == o["revision"], (o1, o2, o3, o4))
     st, o = agent("append", {"case": "beam_centring", "key": "ep-1", "events": [{"index": 2, "kind": "late"}]})
     check("agent: a new entry after complete: 409", st == 409, o)
@@ -462,13 +462,73 @@ try:
     st, o = call("GET", f"/training/records/{epid}/events?after=0", who=READER)
     check("events after index 0", st == 200 and o.get("count") == 2 and [e["kind"] for e in o["events"]] == ["applied"], o)
 
+    # ---- a crystal-volume episode (0.20.0): views with their outlines appended together, verdicts per view
+    def outline(i, n=200):
+        import math
+        return [[round(0.5 + 0.2 * math.cos(2 * math.pi * k / n) * (1 + 0.1 * i), 6), round(0.5 + 0.15 * math.sin(2 * math.pi * k / n), 6)] for k in range(n)]
+    cv = {"op": "upsert", "case": "crystal_volume", "key": "rot-1", "complete": False, "marked_by": "operator1",
+          "subject": {"sample": "lyso-3", "puck": "P7", "pin": 4}}
+    st, o = agent("records", cv)
+    check("crystal_volume: episode created", st == 201 and o["record"]["case"] == "crystal_volume", o)
+    for i in range(3):
+        view = {"case": "crystal_volume", "key": "rot-1",
+                "images": [{"index": i, "sha256": shas[i], "role": "view", "meta": {"angle_deg": 120 * i}}],
+                "marks": [{"index": i, "image": i, "kind": "polygon", "points": outline(i), "units": "fraction", "label": "crystal",
+                           "data": {"source": "vlm+sam", "agreement": 0.9, "prompt": {"kind": "point", "x": 0.5, "y": 0.5}}}]}
+        st, o = agent("append", view)
+    check("crystal_volume: 3 views appended, each with its 200-point outline", st == 200 and o == {"image_count": 3, "event_count": 0, "mark_count": 3}, o)
+    st, o = agent("append", view)
+    check("crystal_volume: the last view again (a retry): nothing duplicated", st == 200 and o.get("mark_count") == 3, o)
+    bad_view = dict(view, marks=[dict(view["marks"][0], label="crystal", points=outline(9))])
+    st, o = agent("append", bad_view)
+    check("crystal_volume: another outline at a mark index taken: 409", st == 409 and o["error"]["details"].get("mark_count") == 3, o)
+    st, o = agent("append", {"case": "crystal_volume", "key": "rot-1", "marks": [{"index": 3, "image": 7, "kind": "point", "x": 0.1, "y": 0.1}]})
+    check("crystal_volume: a mark on an image the record does not have: 400", st == 400, o)
+    st, o = agent("append", {"case": "crystal_volume", "key": "rot-1", "marks": [{"index": 3, "image": 0, "kind": "point", "x": 0.1, "y": 0.1, "label": "drop"}]})
+    check("crystal_volume: a label not of the case: 400", st == 400, o)
+    st, o = agent("records", dict(cv, op="update", data={"volume_um3": 1.2e5, "agreement": 0.88, "views": 3, "outliers": [],
+                                                       "calibration": {"um_per_px": 1.6, "axis": {"x_px": 400, "tilt_deg": 0.3}, "centre_px": [400, 300]}}))
+    check("crystal_volume: volume and calibration in data", st == 200 and o.get("result") == "updated", o)
+    st, o = agent("complete", {"case": "crystal_volume", "key": "rot-1"})
+    check("crystal_volume: complete", st == 200 and o.get("complete") is True and len(o.get("marks", [])) == 3, o)
+    cvid, cvrev = o.get("id"), o.get("revision")
+    st, o = call("POST", f"/training/records/{cvid}/validation", {"revision": cvrev, "images": [{"index": 0, "status": "validated"},
+                 {"index": 2, "status": "rejected", "note": "outline cuts the crystal"}]})
+    vi = o.get("validation", {}).get("images", [])
+    check("verdicts per view: kept in validation.images, the record's own status unchanged",
+          st == 200 and o["validation"]["status"] == "unchecked" and [(v["index"], v["status"]) for v in vi] == [(0, "validated"), (2, "rejected")]
+          and vi[1].get("note") == "outline cuts the crystal" and vi[0].get("by") == USER, o)
+    cvrev = o.get("revision")
+    st, o = call("POST", f"/training/records/{cvid}/validation", {"revision": cvrev, "images": [{"index": 3, "status": "validated"}]})
+    check("a verdict on an image the record does not have: 400", st == 400, o)
+    st, o = call("POST", f"/training/records/{cvid}/validation", {"revision": cvrev, "images": [{"index": 0, "status": "validated"}, {"index": 0, "status": "rejected"}]})
+    check("the same view twice in one call: 400", st == 400, o)
+    st, o = call("POST", f"/training/records/{cvid}/validation", {"revision": cvrev, "images": [{"index": 2, "status": "unchecked"}, {"index": 1, "status": "validated"}], "status": "validated"})
+    vi = o.get("validation", {}).get("images", [])
+    check("unchecked removes a view's verdict; the record and a view validated in one call",
+          st == 200 and o["validation"]["status"] == "validated" and [(v["index"], v["status"]) for v in vi] == [(0, "validated"), (1, "validated")], o)
+    cvrev = o.get("revision")
+    st, o = call("GET", f"/training/records/{cvid}/history")
+    last = (o.get("history") or o.get("lines") or [{}])[-1]
+    check("history: the validation line names the views changed", st == 200 and last.get("op") == "validate"
+          and last.get("images") == [{"index": 2, "status": "unchecked"}, {"index": 1, "status": "validated"}], last)
+    st, rec = call("GET", f"/training/records/{cvid}")
+    marks = rec.get("marks", [])
+    marks[2] = dict(marks[2], points=outline(2, 150), data={"source": "human"})
+    st, o = call("PATCH", f"/training/records/{cvid}", {"revision": cvrev, "marks": marks, "note": "redrew view 2"})
+    check("a reviewer redraws one outline: edited, the per-view verdicts stay", st == 200 and o["validation"]["status"] == "edited"
+          and len(o["validation"].get("images", [])) == 2, o)
+    st, o = agent("records", dict(cv, op="update", marks=[dict(m, points=outline(5)) for m in rec["marks"]]))
+    check("the writer sends new outlines: back to unchecked, the per-view verdicts cleared", st == 200 and o["record"]["validation"]["status"] == "unchecked"
+          and "images" not in o["record"]["validation"], o)
+
     # ---- check
     st, o = call("POST", "/training/check")
-    check("check: every record indexed, nothing to repair", st == 200 and o.get("records") == 7 and o.get("repaired") == 0, o)
+    check("check: every record indexed, nothing to repair", st == 200 and o.get("records") == 8 and o.get("repaired") == 0, o)
     st, o = call("POST", "/training/check", who=TOKEN)
     check("check: only an admin", st == 403, o)
     recfiles = [os.path.join(dp, "record.json") for dp, _dn, fn in os.walk(f"{troot}/records") if "record.json" in fn]
-    check("one record.json per record on disk", len(recfiles) == 7, recfiles)
+    check("one record.json per record on disk", len(recfiles) == 8, recfiles)
 finally:
     svc.terminate()
     svc.wait(10)
