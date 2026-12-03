@@ -149,6 +149,7 @@ Written by the program's session, checked at build time, served with the descrip
 {
   "format": 1, "kind": "bindings", "app": "crystaleye", "screen": "main",
   "colour_roles": {"#c00000": "danger", "#2e7d32": "ok"},
+  "roots": ["wellimages"],
   "vars": {"plate": null, "drop": null},
   "reads": {
     "plates":  {"quick": "plates.list", "args": {}, "refresh": {"events": ["plates.changed"], "poll_s": 0}},
@@ -169,6 +170,8 @@ Written by the program's session, checked at build time, served with the descrip
               "actionSettings": {"on": {"triggered": [{"client": "openScreen", "screen": "setup", "as": "dialog"}]}}}
 }
 ```
+
+`roots` lists the app's file roots (registration `file_roots`) that the screen's images and PDFs come from. Core serves a root and path only when a served binding or read names that root for the screen, and refuses path traversal itself; Nucleo checks the path stays inside the root as it does today. The build check refuses a root that is not in the registration.
 
 ### 4.1 What a widget's binding may say
 
@@ -344,6 +347,19 @@ Warnings, which do not stop the build: absolute geometry, a stylesheet colour wi
 - **Instruments:** `GET /instruments/{name}` already gives `agent.version`. The bundle served is the running agent's.
 - **Range:** the formats Nucleo serves are given in `GET /health` as `"screens": {"formats": [1, 1]}`.
 
+### 5.6 What MFF may call: the served bindings are the allow-list (§13, question 3)
+
+If the user approves, a program's screens replace hand-kept lists of quick requests, tasks and commands. Both sides check:
+- **Core (agreed with mff-core):**
+  - The module's manifest lists only screens: `nucleoScreens: [{app, screens}]`.
+  - Core's backend fetches and caches the bindings itself, with its token, never from the browser.
+  - The browser may ask only for a read or step that appears in the bindings of a listed screen: the same request name, and argument keys matching that step in the binding.
+  - It also passes the module access gate and the user check.
+  - A name in no served binding is refused, even if Nucleo would accept it.
+- **Nucleo:** the client entry names screens instead of request lists, for example `"screens": {"crystaleye": ["main", "setup"]}`. Nucleo then accepts from that client only the quick requests, tasks and commands named in the bindings of those screens of the program version it runs, still only for the users in `users`.
+
+So a binding cannot be used to reach something its program's screens do not offer. The argument check is stricter than today's lists.
+
 ## 6. Lease (instrument programs)
 
 The lease exists already (`docs/instruments.md` §4.1, since 28/11/2026):
@@ -438,7 +454,9 @@ What the two inventories show for the design:
 
 1. **Closeness:** the Qt layout adapted to the browser width in MFF's compact density, not exact pixel sizes. (Recommended by Nucleo and mff-core.)
 2. **Parts built in C++:** the programs move them into `.ui` files (recommended), or MFF draws them as hand-written custom widgets.
-3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those, without hand lists. Users without access to the module, and actions outside the bindings, are still refused. Today, every quick request MFF calls must also be listed by hand in Nucleo's `clients.json`.
+3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those (§5.6). This replaces the hand lists in Nucleo's `clients.json` and core's manifests.
+   - Both core and Nucleo check it, core also checking each request's argument names.
+   - Users without access to the module are still refused.
 4. **Who may use the generated pages:** today MFF acts in Nucleo for namlb only (`MFF_USERS`). Generated CrystalEye, guida-MX and CREMP pages are only useful to facility users once that list is opened. To whom, and when?
 5. **Absolute layouts (guida-MX):** guida-MX's main window (1900×1000) and its CCP4 Cloud dialog have no layouts. Choose one:
    - (a) guida-mx first moves those two windows to layouts in Qt Creator. This is one-time work in the Qt program; it makes the Qt window resizable too and changes it slightly.
