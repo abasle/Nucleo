@@ -1,5 +1,7 @@
 # Qt `.ui` screens in MFF — design (draft for the user's approval)
 
+The user's answers so far (03/12/2026, via master): question 1 (§13), and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully.
+
 DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
 
 Nucleo leads, and owns the converter, the two file formats and the serving. mff-core owns the renderer; its design is `mff-core-screen-renderer-design.md` (shared notes, 03/12/2026), and this document takes its shapes and answers its questions (§8). Each program's session writes its bindings; for CrystalEye that is crystaleye.
@@ -39,9 +41,9 @@ A program's Qt Creator `.ui` files stay the reference. At build time, the progra
   - `QAction`s with text, shortcut, checkable and icon; menus, the menu bar, tool bars and the status bar.
   - `buddy` links between labels and fields.
   - Icons from `.qrc` resources: copied into the screens folder as files, and named in the description.
-- **What it reduces.**
-  - A stylesheet becomes at most one colour **role** per widget: `danger`, `warn`, `ok`, `muted` or `accent`. The program lists in its bindings which of its colours mean what (`"colour_roles": {"#c00000": "danger"}`). A colour with no role is a build warning and is not drawn. Fonts, borders, gradients and pixel sizes are dropped. **The MFF theme wins.**
-  - Fonts: only bold and italic are kept.
+- **What it drops: all Qt styling** (the user's rule, 03/12/2026). The pages follow MFF's CSS, the theme. What is ported faithfully is each window's organisation, where every button sits, and what it does.
+  - Stylesheets, fonts, palettes, colours, borders, gradients and pixel sizes are not written into the description.
+  - When a colour carries a meaning, it is not a style. Examples are a job's state or a failed count shown in red. The program's bindings then give it as a theme role with an expression (`role`, §4.1), as data, never as a Qt colour.
 - **Secrets never leave the build.** guida-MX's `dialogccp4cloud.ui` holds preset CCP4 Cloud ids as combo box items.
   - A binding can mark a widget `"private": true`. Its items, text and placeholder are then not written into the description, and the page fills it only from a read the program controls.
   - The converter also refuses, and fails the build on, any string that looks like a credential, unless that widget is marked private. A credential here means: a widget whose objectName contains token, key, secret or password and that has text or items, or a run of 20 or more letters and digits with no spaces, in any text or item.
@@ -83,7 +85,6 @@ Nucleo owns this format. Its shape is mff-core's §2, with these names.
 {"name": "plateCombo", "class": "QComboBox",
  "props": {"toolTip": "Plate", "editable": false, "enabled": true},
  "size": {"min": [120, 0], "max": null, "fixed": null, "policy": ["Expanding", "Fixed"], "stretch": [0, 0]},
- "style": {"role": "accent", "bold": false},
  "buddy_of": null,
  "layout": null,
  "pages": null}
@@ -148,7 +149,6 @@ Written by the program's session, checked at build time, served with the descrip
 ```json
 {
   "format": 1, "kind": "bindings", "app": "crystaleye", "screen": "main",
-  "colour_roles": {"#c00000": "danger", "#2e7d32": "ok"},
   "roots": ["wellimages"],
   "vars": {"plate": null, "drop": null},
   "reads": {
@@ -184,7 +184,7 @@ Written by the program's session, checked at build time, served with the descrip
 | `persist` | Whether the renderer keeps the value per user. Inputs are kept by default (mff-core §6). |
 | `on` | Event → a list of steps (§4.2). The events are Qt's names: `clicked`, `toggled`, `changed`, `activated`, `triggered`, `selected`, `double_clicked`. |
 | `enabled`, `visible`, `checked` | An expression (§4.3). |
-| `role` | A colour role from an expression: `{"danger": "reads.x.failed > 0"}`. |
+| `role` | A theme role (`danger`, `warn`, `ok`, `muted`, `accent`) from an expression, when a colour carries a meaning: `{"danger": "$job.state == 'failed'"}`. It is never taken from a Qt stylesheet. |
 | `custom` | The React component that draws a promoted widget, by registry name, with its `props` (expressions or paths). |
 | `needs_lease` | Instruments: disabled unless the user holds the lease (§6). It is true by default for every widget that sends a control command. |
 | `repeat` | A container drawn once per item of a read, from another screen used as a template: `{"items": "reads.jobs.jobs", "screen": "jobcard", "as": "job", "flow": "wrap"}`. In the template's bindings, `$job` is the item. CREMP's job cards (`jobcardwidget.ui`, one per job in a wrapping flow layout) are this case. |
@@ -277,7 +277,7 @@ Core ships these components once, registered under the Qt class names, and a mod
 - **`kind`:** `line`, `scatter`, `bar` or `step`.
 - **Axes:** `scale` is `linear` or `log`, and `type` is `number` or `date` (ISO strings, shown dd/MM/yyyy).
 - **`err`:** symmetric error bars, or null.
-- **`colour`:** a theme role (`accent`, `ok`, `warn`, `danger`, `muted`) or a palette index (0–9). Colours that carry meaning in data are named by the program (guida-MX's pipeline colours are palette entries listed in its bindings' `colour_roles`).
+- **`colour`:** a theme role (`accent`, `ok`, `warn`, `danger`, `muted`) or an index into the theme's chart palette (0–9). Where colours tell series apart, such as guida-MX's pipelines, the program gives each series a fixed palette index, so a pipeline keeps its colour on every chart. The theme decides the actual colours.
 - **`lines`:** limit lines (CREMP's sigma-clip limits).
 - **Size limit:** at most 20 000 points per series; the program decimates above that. Data are inline in the read's answer, within the 32 MiB read limit.
 - **Interaction** is the renderer's: zoom, pan, value on hover, double-click to reset. Nothing in the format turns it off.
@@ -299,7 +299,7 @@ It fails the build on any of these:
 - a quick request not in the registration's `quick_requests`, or a task not in its `tasks_dir`. An instrument's commands are checked against the program's `commands.json`, the list its agent publishes at `hello`.
 - an item view bound to a read with `mode: client` that the program marks as possibly large.
 
-Warnings, which do not stop the build: absolute geometry, a stylesheet colour with no role, `<connections>`, and a promoted class with no component declared.
+Warnings, which do not stop the build: absolute geometry, `<connections>`, and a promoted class with no component declared.
 
 ## 5. Serving (Nucleo)
 
@@ -384,7 +384,7 @@ This is mff-core §3–§4, which Nucleo agrees with:
 - **Splitters** are draggable, starting from the `.ui`'s sizes.
 - **Main window chrome:** the menu bar and tool bar share one strip; the status bar is a thin strip.
 - **Dialogs** are modal inside the tab. A QMessageBox is core's confirm dialog. A file dialog is the server-folder picker.
-- **Colours:** the theme, with roles from §2.
+- **Styling:** MFF's CSS only (the user's rule, 03/12/2026). No Qt styling is ported. Colours that carry a meaning come from the bindings' `role`.
 
 ## 8. Answers to mff-core's §8
 
@@ -424,7 +424,7 @@ Sources: `cremp-ui-inventory.md` and `guida-mx-ui-inventory.md` in the shared no
 | Scouteum | no live session | | | |
 
 What the two inventories show for the design:
-- **CREMP:** regular layouts, no menus, no grids, 91 stylesheets that reduce to roles. Its job page is repeated cards (`repeat`) and task-JSON forms (`task_form`). Its button rules by job state become `visible` expressions on `$job.state`.
+- **CREMP:** regular layouts, no menus, no grids. Its 91 stylesheets are dropped; the job-state colours become `role` expressions. Its job page is repeated cards (`repeat`) and task-JSON forms (`task_form`). Its button rules by job state become `visible` expressions on `$job.state`.
 - **guida-MX:** layout-free forms (scaled, §3.1). It has a secret in a `.ui` (`private`), and a results table whose columns are code (`columns` in the binding). Its plots are code (`Plot`).
 
 **Widgets built in C++.** A part of a window that is built in C++ rather than in `.ui` cannot be converted. The design's answer is that each program moves such parts into `.ui` files: a dynamic part becomes a `.ui` template plus a binding whose `items` repeat it. Otherwise the part is drawn as a custom widget. Which parts this concerns comes from §10.
@@ -454,7 +454,7 @@ What the two inventories show for the design:
 
 ## 13. Questions for the user
 
-1. **Closeness:** the Qt layout adapted to the browser width in MFF's compact density, not exact pixel sizes. (Recommended by Nucleo and mff-core.)
+1. **Closeness: ANSWERED 03/12/2026.** The layout is adapted to the browser width, not exact pixels. The pages follow the MFF app's CSS. What must be ported faithfully is the organisation of each window, where every button sits, and what it does. Qt styling is not ported.
 2. **Parts built in C++:** the programs move them into `.ui` files (recommended), or MFF draws them as hand-written custom widgets.
 3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those (§5.6). This replaces the hand lists in Nucleo's `clients.json` and core's manifests.
    - Both core and Nucleo check it, core also checking each request's argument names.
