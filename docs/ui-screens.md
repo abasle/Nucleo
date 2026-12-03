@@ -1,6 +1,6 @@
 # Qt `.ui` screens in MFF — design (draft for the user's approval)
 
-The user's answers so far (03/12/2026, via master): question 1 (§13), and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully.
+The user's answers so far (03/12/2026, via master): questions 1, 2 and 5 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully. Questions 4 and 6 are open.
 
 DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
 
@@ -99,7 +99,7 @@ Nucleo owns this format. Its shape is mff-core's §2, with these names.
 - **Absolute geometry.** A widget placed by `geometry` with no layout keeps `"geometry": [x, y, w, h]`, and its parent has `"layout": {"kind": "absolute", "size": [w, h]}`. guida-MX's main window (1900×1000) and its CCP4 Cloud dialog are built this way, with no layout at all.
   - The renderer draws such a form **scaled to the available width**, keeping every position and size in proportion, as a picture of the Qt window would be.
   - Text keeps MFF's compact size, and there is a minimum scale below which the page scrolls.
-  - The check warns. Adding layouts in Qt Creator gives a page that adapts better, but changes the Qt window too (§13, question 5).
+  - The check warns. guida-MX moves its two layout-free windows to layouts in Qt Creator (§13, question 5); the absolute drawing stays as a fallback.
 
 ### 3.2 Layout
 
@@ -455,13 +455,10 @@ What the two inventories show for the design:
 ## 13. Questions for the user
 
 1. **Closeness: ANSWERED 03/12/2026.** The layout is adapted to the browser width, not exact pixels. The pages follow the MFF app's CSS. What must be ported faithfully is the organisation of each window, where every button sits, and what it does. Qt styling is not ported.
-2. **Parts built in C++:** the programs move them into `.ui` files (recommended), or MFF draws them as hand-written custom widgets.
-3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those (§5.6). This replaces the hand lists in Nucleo's `clients.json` and core's manifests.
+2. **Parts built in C++: ANSWERED 03/12/2026.** The Qt programs move everything possible into their `.ui` files. What cannot move (plots, PDF views, image views) stays a custom widget.
+3. **Rights: DECIDED 03/12/2026 (by master).** The served bindings are the only allow-list, checked by both core and Nucleo (§5.6). This replaces the hand lists in Nucleo's `clients.json` and core's manifests.
    - Both core and Nucleo check it, core also checking each request's argument names.
    - Users without access to the module are still refused.
 4. **Who may use the generated pages:** today MFF acts in Nucleo for namlb only (`MFF_USERS`). Generated CrystalEye, guida-MX and CREMP pages are only useful to facility users once that list is opened. To whom, and when?
-5. **Absolute layouts (guida-MX):** guida-MX's main window (1900×1000) and its CCP4 Cloud dialog have no layouts. Choose one:
-   - (a) guida-mx first moves those two windows to layouts in Qt Creator. This is one-time work in the Qt program; it makes the Qt window resizable too and changes it slightly.
-   - (b) Accept a scaled drawing. On a 1366 px screen that is a scale of about 0.72: dense and small, with text no smaller than 11 px.
-   - mff-core and Nucleo recommend (a). Core draws the absolute layout either way, as a fallback with a build warning.
-6. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
+5. **Absolute layouts (guida-MX): ANSWERED 03/12/2026**, following from question 2. guida-MX converts its main window and CCP4 Cloud dialog to layouts in Qt Creator. guida-mx is told once the design is approved, not before. Core still draws an absolute layout as a fallback, with a build warning.
+6. **Still with the user:** question 4, and question 6 on live images. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
