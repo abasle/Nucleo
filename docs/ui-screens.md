@@ -223,6 +223,8 @@ list    := "[" (expr ("," expr)*)? "]"
 
 An expression with a path that does not resolve is false, and its widget shows empty.
 
+The case file carries `"grammar": 1`. Nucleo owns it. Each new version goes to mff-core as a file in the shared notes, with its sha256; core vendors a copy and checks the hash.
+
 ### 4.4 Answers of reads and steps (one convention for every program)
 
 A quick request or command used by a screen answers this object:
@@ -243,7 +245,45 @@ A quick request or command used by a screen answers this object:
 
 A promoted widget is drawn by the component registered under its class name in core's registry (mff-core §5). Image views, plate maps, plots and 3D views are written once in the module's React code. A missing component is a labelled box on the page and a build warning, but only if the binding's `custom` names a component that the module's manifest does not declare.
 
-### 4.6 The build check (`nucleo-uic --check`)
+### 4.6 Shared data shapes for built-in components
+
+Core ships these components once, registered under the Qt class names, and a module may still register its own under the same name. The programs' reads deliver their data in the shapes below, which Nucleo owns.
+
+**`task_form`: the task JSON, schema 1** (`docs/tools-guide.md` §5, `design.md` §7.2). This is the format the window's `ParameterForm` uses; no second format is made for MFF.
+- **Types:** `checkbox`, `integer`, `real`, `text`, `combobox`, `checklist`, `stringlist`, `file`, `folder`, `folder_list`, `job_picker`. Any other type is refused by Nucleo when it loads the task.
+- **Keys:** `id`, `type`, `label`, `tooltip` (the help), `default`, `default_from_prefs`, `required` (enforced at submit), `min`, `max`, `decimals`, `options` (`[{label, value}]`: the enum), `options_from` (`{quick, args}`, run in the project folder), `job_types`, `status_filter`, `filter`, `dialog_start_dir_from_prefs`, `group`, `visible_if` and `enabled_if` (`{"param", "equals"}`).
+- **Groups:** the task's `groups` (`[{id, title, collapsed}]`).
+- **Units** are part of the label, as now ("Cs (mm)"). There is no separate units key, and `depends_on` is expressed by `visible_if`, `enabled_if` and the `${id}` in `options_from` args.
+- **Folder and file kinds:** `file`, `folder` and `folder_list` use core's server-folder picker.
+- **Format number:** the task JSON's `schema`, 1 today.
+- **cremp to confirm:** its inventory mentions a `slurm_target` type in its own C++ form. That type is not in the list above, so either it is not in the task JSON Nucleo loads, or it must become a Nucleo type first.
+
+**`Plot` (QCustomPlot), plot format 1.** A read returns it inline:
+```json
+{"plot": 1, "title": "Dose per movie",
+ "x": {"label": "Movie", "scale": "linear", "type": "number", "min": null, "max": null},
+ "y": {"label": "Dose (e/Å²)", "scale": "linear"}, "y2": null,
+ "series": [{"name": "dose", "kind": "scatter", "x": [1, 2, 3], "y": [40.1, 39.8, 52.0],
+             "err": null, "axis": "y", "colour": "accent", "marker": "circle"},
+            {"name": "excluded", "kind": "scatter", "x": [3], "y": [52.0], "colour": "danger", "marker": "cross"}],
+ "lines": [{"axis": "y", "value": 45.0, "label": "upper limit", "colour": "warn"}],
+ "legend": true}
+```
+- **`kind`:** `line`, `scatter`, `bar` or `step`.
+- **Axes:** `scale` is `linear` or `log`, and `type` is `number` or `date` (ISO strings, shown dd/MM/yyyy).
+- **`err`:** symmetric error bars, or null.
+- **`colour`:** a theme role (`accent`, `ok`, `warn`, `danger`, `muted`) or a palette index (0–9). Colours that carry meaning in data are named by the program (guida-MX's pipeline colours are palette entries listed in its bindings' `colour_roles`).
+- **`lines`:** limit lines (CREMP's sigma-clip limits).
+- **Size limit:** at most 20 000 points per series; the program decimates above that. Data are inline in the read's answer, within the 32 MiB read limit.
+- **Interaction** is the renderer's: zoom, pan, value on hover, double-click to reset. Nothing in the format turns it off.
+
+**`PieChart` (guida-MX's PieChartWidget, core's DrillDownPie):** `{"pie": 1, "slices": [{"label", "value", "colour"}]}`.
+
+**`MarkedProgressBar` (CREMP):** props `{"value": 0.42, "marker": 0.15, "text": "movies 420/1000"}`. `value` and `marker` are fractions 0–1; the marker is a vertical line.
+
+**`PdfView` (QPdfView):** props `{"file": {"root": "…", "path": "…"}}` or `{"job_file": {"project", "job", "path"}}`. The PDF is fetched through core from Nucleo's file routes.
+
+### 4.7 The build check (`nucleo-uic --check`)
 
 It fails the build on any of these:
 - an interactive widget (a button, field, combo box, view, checkable group, or action) with no binding and no `local` or `unsupported`;
@@ -289,6 +329,7 @@ Warnings, which do not stop the build: absolute geometry, a stylesheet colour wi
     - job changes in that app: `{"type": "job", "project", "job", "state"}`.
   - **Instruments:** the existing `GET /instruments/{name}/stream?after=&wait=` (replies, events, state, lease).
   - Core turns either into its one SSE connection per open screen. The resume token is `seq`, with `epoch` telling a reset.
+  - Agreed with mff-core: one upstream long-poll per user and app, with that user's `X-Nucleo-On-Behalf-Of`, fanned out to that user's open screens only, never shared between users. On an `epoch` change core re-reads every read.
   - An app event names no user's data. A page that gets one re-reads through its own reads as its own user, so one user's event never shows another user's rows.
 
 ### 5.4 Images (mff-core §8, question 6)
@@ -314,7 +355,8 @@ The lease exists already (`docs/instruments.md` §4.1, since 28/11/2026):
 So the renderer's `lease` key is `GET …/lease` plus the stream entries. `lease.mine` means the remote lease's holder is this user.
 - A widget that sends a control command is disabled unless `lease.mine`. When the local operator has control, the strip says so and offers nothing.
 - **Holder.** Today the holder is the MUNGE user plus `on_behalf_of`. Core's backend is one Unix user acting for many MFF users, so `on_behalf_of` is the MFF user, as the cryoEM design already assumes.
-- **Open point:** instruments accept MUNGE controllers only. Core's backend would call them with MUNGE as its own Unix account, and that account must be in each instrument's `controllers`. The alternative is Nucleo accepting MFF's service token on `/instruments` for the instruments named in its client entry. Nucleo recommends the token, which is one way of reaching Nucleo for everything, but this is decided at the TemControl phase.
+- **Renewal (agreed with mff-core):** core's backend renews while that user's screen is open and visible, using a heartbeat from the browser. It releases the lease on close, on logout, or after two missed heartbeats.
+- **Open point:** instruments accept MUNGE controllers only. Core's backend would call them with MUNGE as its own Unix account, and that account must be in each instrument's `controllers`. The alternative is Nucleo accepting MFF's service token on `/instruments` for the instruments named in its client entry. Nucleo and mff-core both recommend the token, which is one way of reaching Nucleo for everything, with core sending only the commands its module's manifest lists. It is built at the TemControl phase.
 
 ## 7. Display and closeness
 
@@ -398,5 +440,8 @@ What the two inventories show for the design:
 2. **Parts built in C++:** the programs move them into `.ui` files (recommended), or MFF draws them as hand-written custom widgets.
 3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those, without hand lists. Users without access to the module, and actions outside the bindings, are still refused. Today, every quick request MFF calls must also be listed by hand in Nucleo's `clients.json`.
 4. **Who may use the generated pages:** today MFF acts in Nucleo for namlb only (`MFF_USERS`). Generated CrystalEye, guida-MX and CREMP pages are only useful to facility users once that list is opened. To whom, and when?
-5. **Absolute layouts (guida-MX):** draw guida-MX's layout-free main window scaled in proportion to the browser width (recommended for now). The alternative is guida-mx adding layouts in Qt Creator, which also changes the Qt window, whose look the user wants kept as on branch `frozen`.
+5. **Absolute layouts (guida-MX):** guida-MX's main window (1900×1000) and its CCP4 Cloud dialog have no layouts. Choose one:
+   - (a) guida-mx first moves those two windows to layouts in Qt Creator. This is one-time work in the Qt program; it makes the Qt window resizable too and changes it slightly.
+   - (b) Accept a scaled drawing. On a 1366 px screen that is a scale of about 0.72: dense and small, with text no smaller than 11 px.
+   - mff-core and Nucleo recommend (a). Core draws the absolute layout either way, as a fallback with a build warning.
 6. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
