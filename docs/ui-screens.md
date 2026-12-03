@@ -189,7 +189,7 @@ Written by the program's session, checked at build time, served with the descrip
 | `needs_lease` | Instruments: disabled unless the user holds the lease (§6). It is true by default for every widget that sends a control command. |
 | `repeat` | A container drawn once per item of a read, from another screen used as a template: `{"items": "reads.jobs.jobs", "screen": "jobcard", "as": "job", "flow": "wrap"}`. In the template's bindings, `$job` is the item. CREMP's job cards (`jobcardwidget.ui`, one per job in a wrapping flow layout) are this case. |
 | `context` | A right-click menu: `[{"text": "Copy", "steps": [{"client": "copy", "from": "selection"}]}]`. guida-MX's results-table Copy and CREMP's "Remove selected" are this case. |
-| `task_form` | A task's parameter form drawn from its task JSON (`GET /apps/{app}/tasks/{task}`), by the renderer's built-in form: `{"task": "$task", "project": "$project", "job": "$job", "read_only": "…"}`. CREMP's form is built in C++ from the task JSON, with no `.ui` (cremp inventory §4), so the page uses the same JSON. |
+| `task_form` | A task's parameter form drawn from its task JSON (`GET /apps/{app}/tasks/{task}`), by the renderer's built-in form: `{"task": "$task", "project": "$project", "job": "$job", "read_only": "…"}`. CREMP's window builds its form in C++ with no `.ui`, from its own older copies of 4 task files compiled into the window (`resources/tasks_json/`), not from the task JSON Nucleo loads (cremp, 03/12/2026). The page uses Nucleo's task JSON, so it follows what Nucleo validates and runs. |
 | `private` | Never publish this widget's static text or items (above, §2). |
 | `local` | Pure page state with no Nucleo call (a filter box, a tab). |
 | `unsupported` | Not drawn in MFF, with the reason (a Qt-only tool). |
@@ -259,7 +259,9 @@ Core ships these components once, registered under the Qt class names, and a mod
 - **Units** are part of the label, as now ("Cs (mm)"). There is no separate units key, and `depends_on` is expressed by `visible_if`, `enabled_if` and the `${id}` in `options_from` args.
 - **Folder and file kinds:** `file`, `folder` and `folder_list` use core's server-folder picker.
 - **Format number:** the task JSON's `schema`, 1 today.
-- **cremp to confirm:** its inventory mentions a `slurm_target` type in its own C++ form. That type is not in the list above, so either it is not in the task JSON Nucleo loads, or it must become a Nucleo type first.
+- **CREMP (cremp, 03/12/2026).** The 7 task files Nucleo loads use only checkbox, checklist, combobox, file, folder, folder_list, integer, job_picker, real and text.
+  - The `slurm_target` type (param `run_mode`) exists only in the window's own older copies. Nucleo's `execution` block does that job, so MFF needs no such type.
+  - The window's copies differ from Nucleo's files; for example, Nucleo's `import_epu` has `microscopes_json`. The page follows Nucleo's files.
 
 **`Plot` (QCustomPlot), plot format 1.** A read returns it inline:
 ```json
@@ -417,7 +419,7 @@ Sources: `cremp-ui-inventory.md` and `guida-mx-ui-inventory.md` in the shared no
 |---|---|---|---|---|
 | CrystalEye | (asked 03/12) | | | |
 | guida-MX | 4: main window (no layout, absolute geometry, 1900×1000) and 3 dialogs | vbox 5, hbox 5; main window and CCP4 Cloud dialog absolute | QPdfView | results table's 38 columns; Live Graphs tab (QGridLayout, 2 pie charts, 3 QCustomPlot); session picker dialog; ligand 2D popup |
-| CREMP | 18: main window, 9 dialogs, job card, expanded job, palette, detail, 4 results widgets | vbox 49, hbox 20, form 18; no grid | QCustomPlot, QPdfView, MarkedProgressBar | job cards in a flow layout; job parameter form (from the task JSON); results widgets; preference table rows with per-row buttons |
+| CREMP | 18: main window, 9 dialogs, job card, expanded job, palette, detail, 4 results widgets | vbox 49, hbox 20, form 18; no grid | QCustomPlot, QPdfView, MarkedProgressBar | job cards in a flow layout; job parameter form (C++, from the window's own copies of the task files); results widgets; preference table rows with per-row buttons |
 | TemControl | no live session | | | |
 | Scouteum | no live session | | | |
 
@@ -447,7 +449,7 @@ What the two inventories show for the design:
 
    **mff-core:** its spike, then its routes and `ScreenHost`.
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
-3. **guida-MX, CREMP:** new classes and custom widgets only. CREMP's job forms stay Nucleo's task JSON forms (ParameterForm), which the renderer draws from the task JSON as it does today in the window.
+3. **guida-MX, CREMP:** new classes and custom widgets only. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
 4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).
 
 ## 13. Questions for the user
