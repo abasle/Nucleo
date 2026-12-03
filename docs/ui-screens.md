@@ -1,6 +1,6 @@
 # Qt `.ui` screens in MFF — design (draft for the user's approval)
 
-The user's answers so far (03/12/2026, via master): questions 1, 2, 4 and 5 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully. Question 6 is open.
+The user's answers so far (03/12/2026, via master): questions 1, 2, 4, 5 and 6 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully.
 
 DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
 
@@ -154,7 +154,7 @@ Written by the program's session, checked at build time, served with the descrip
 {
   "format": 1, "kind": "bindings", "app": "crystaleye", "screen": "main",
   "roots": ["wellimages"],
-  "vars": {"plate": null, "drop": null},
+  "vars": {"plate": {"default": null, "persist": true}, "drop": {"default": null}, "scope": {"default": "mine", "persist": true}},
   "reads": {
     "plates":  {"quick": "plates.list", "args": {}, "refresh": {"events": ["plates.changed"], "poll_s": 0}},
     "wells":   {"quick": "plate.wells", "args": {"plate_id": "$plate"}, "when": "$plate != null"},
@@ -177,12 +177,15 @@ Written by the program's session, checked at build time, served with the descrip
 
 `roots` lists the app's file roots (registration `file_roots`) that the screen's images and PDFs come from. Core serves a root and path only when a served binding or read names that root for the screen, and refuses path traversal itself; Nucleo checks the path stays inside the root as it does today. The build check refuses a root that is not in the registration.
 
+`vars` are the screen's page variables. `persist: true` makes core keep one per user. The program's session chooses which, for example CrystalEye's staff scope and its Plate links search, sort and last choices, which are kept in QSettings today. A var without `persist` lasts while the page is open.
+
 ### 4.1 What a widget's binding may say
 
 | Key | Meaning |
 |---|---|
 | `shows` | A value to display (label text, field value, progress), as a path such as `reads.<read>.<path>`, `state.<path>` (an instrument), or `$var`. Optional `format`: `date`, `datetime`, `number:2`, `bytes` or `percent`. Dates are shown dd/MM/yyyy. |
 | `items`, `label`, `value` | The options of a combo box, list or radio group, from a read; which field is the label and which is the value. |
+| `where` | A filter on `items`, `rows` or a `repeat` list: an expression over `$it`, the list item, e.g. `"$it.picture == $picture"` (CrystalEye's marks of the shown picture). |
 | `rows`, `columns`, `mode` | Item views: the rows (a list in a read), the columns `[{key, title, format, sort}]`, and `mode` `client` (≤ 2000 rows) or `server`. In server mode the read takes `{offset, limit, sort, filter}` (mff-core §7). |
 | `var` | The screen variable the widget's value or selection is kept in (`vars`). Other bindings use it as `$name`. `$objectName` also gives a widget's current value directly. |
 | `persist` | Whether the renderer keeps the value per user. Inputs are kept by default (mff-core §6). |
@@ -260,6 +263,15 @@ CrystalEye keeps its browsing state and behaviour in a C++ class `Session`: the 
 1. **Browsing state is page variables** (`vars`), kept per user by core: selected plate, inspection, well, drop, view, filters, ticked models, plate order, scope. This includes the Plate links search and sort and the staff scope choice, which are kept in QSettings today. Simple moves use `set` and `step`.
 2. **Facts the program computes come in the answers.** Examples are whether the user may record on this picture (`can_record`, with the message why not), the drop to show after a score (`next` in `score.add`'s answer, set by a step), which marks belong to a picture, and a drop's heat colour as a role or palette index. The program keeps one place for each rule and both the window and the page use it. crystaleye adds the fields its replies lack.
 3. **Ordering and stale answers** are the renderer's general rules (§4.2).
+
+crystaleye's list of the facts its answers would add (03/12/2026; not built, to be agreed when its bindings are written):
+- `can_record` and `record_message`;
+- `next_drop` from `score.add` (with `next` and `sort` arguments);
+- `picture` on each mark and score;
+- a new `plate.heat` (level, role or palette index, and the hover text per drop, plus the threshold);
+- `counts` and a per-drop `score_summary` text;
+- `first` and `latest` flags on pictures;
+- `available` per scoring model.
 
 Nucleo hosts no per-screen session process. A program that needs more than this (none of the five, as far as the inventories show) would answer with the facts, not move its logic into bindings.
 
@@ -360,7 +372,62 @@ Warnings, which do not stop the build: absolute geometry, `<connections>`, and a
 
 - **App files:** `GET /apps/{app}/files/{root}/{path}` exists (file roots, read as the user). It gets `?max=256|512|1024|2048`, a JPEG preview as in the training store. Bindings name an image as `{"root": "wellimages", "path": "…"}`.
 - **Training images:** `GET /training/images/{sha}?max=` exists.
-- **Instrument live frames:** the frame API from the AI plan (`docs/ai-skills-images-video-plan.md`) is not built. It becomes `GET /instruments/{name}/frames/latest?max=` and `/frames/{id}`, when TemControl or Scouteum reaches this phase. A polled latest frame at 2–10 per second is the plan, as in mff-core §7.
+- **Instrument live video:** §5.8. **Instrument live frames:** the frame API from the AI plan (`docs/ai-skills-images-video-plan.md`) is not built. It becomes `GET /instruments/{name}/frames/latest?max=` and `/frames/{id}`, when TemControl or Scouteum reaches this phase. A polled latest frame at 2–10 per second is the plan, as in mff-core §7.
+
+### 5.8 Live video (the user's answer to question 6, 03/12/2026)
+
+The goal is an experience as close as possible to sitting at the instrument PC: a real video stream. When the network cannot carry it, the viewer has a control for resolution and frame rate, going down step by step to polled frames. The path is instrument PC → Nucleo → core's backend → browser. Nucleo is a relay: it never decodes or re-encodes video.
+
+**Codec and container.**
+- H.264, constrained baseline (no B-frames), encoded on the instrument PC.
+- One keyframe every second, so a new viewer starts within about a second.
+- Fragmented MP4: an init segment, then fragments of about 100 ms. Browsers play this natively through Media Source Extensions (MSE), with no plug-in.
+- Encoder: FFmpeg's `h264_mf` (Windows' own Media Foundation encoder, using the GPU where there is one), linked into `nucleo-agent`, LGPL.
+- `libx264` is not used (GPL).
+
+**Renditions and the control.**
+- The program's instrument registration lists its renditions for each stream. For TemControl's camera, for example: `[{"id": "full", "size": [808, 608], "fps": 25}, {"id": "full10", "size": [808, 608], "fps": 10}, {"id": "half", "size": [404, 304], "fps": 10}]`, then `frames`, a polled JPEG at 1–2 per second.
+- The viewer's control (resolution and rate) picks one of these.
+- Nucleo tells the agent which renditions are watched now, in its poll answer. The agent encodes **only those, at most two at once**, and stops when nobody watches.
+  - A viewer who asks for a third rendition gets the nearest one being sent.
+  - No transcoding is done on the server.
+- `frames` come from the agent's frame upload (`/frames/latest`, §5.4), not from the video.
+- **Automatic fallback.** The renderer starts at the top rendition and goes one step down when the stream stalls: its buffer runs dry twice within 10 s. It steps up again after 30 s without a stall. A choice made by the viewer stops the automatic steps until they pick "Auto" again.
+
+**Transport.** One WebSocket per hop, carrying binary fMP4 fragments plus small JSON control messages: stream start, rendition change, end.
+1. **Instrument PC → Nucleo.** The agent opens an outbound WebSocket, `GET /instruments/{name}/agent/video?stream=camera&rendition=full` with upgrade, signed like every agent request (HMAC key, §6 of `instruments.md`). No port is opened on the PC.
+   - Qt HTTP Server 6.11 has the upgrade (`QHttpServerWebSocketUpgradeResponse`), and `Qt6WebSockets` is in the Qt install. Both were checked as present on 03/12/2026; neither has been used yet.
+2. **Nucleo → core's backend.** `GET /instruments/{name}/video/{stream}?rendition=full` with upgrade. It carries MFF's token, `X-Nucleo-On-Behalf-Of` and `X-Nucleo-Screen` (§5.7).
+   - Nucleo keeps the init segment and the fragments since the last keyframe, so a new viewer starts at once.
+   - Each viewer has its own send queue. A viewer that falls more than 2 s behind is dropped to the next keyframe, never slowing the others or the agent.
+3. **Core's backend → browser.** Core's own WebSocket on MFF's origin, behind its session and its page check. The browser plays the stream through MSE in a `VideoView` component, a core built-in.
+   - One upstream per user, stream and rendition, as for events (§5.3).
+
+**Latency and bandwidth.** These are targets, to be measured in the first tests, not measured yet.
+- **Latency:** at most 500 ms from the camera to the screen on the facility network. The budget:
+  - encode 50–100 ms;
+  - each hop under 20 ms;
+  - one 100 ms fragment held at the relay;
+  - the browser's buffer kept at 100–200 ms. The renderer seeks to the live edge when it falls behind.
+- **Bandwidth, as encoder settings:**
+  - 808×608 at 25/s: about 2 Mbit/s per viewer;
+  - 808×608 at 10/s: about 1 Mbit/s;
+  - 404×304 at 10/s: about 0.3 Mbit/s;
+  - polled frames: about 50–100 KiB each.
+- The PC uploads only what is watched, at most two renditions, whatever the number of viewers. Nucleo and core fan out on nusbf.
+
+**Who may watch.**
+- Watching needs the program's page in MFF's Access page (§5.7) and a screen whose bindings show the stream: `{"custom": "VideoView", "props": {"stream": "camera"}}`, the allow-list of §5.6.
+- Watching needs no lease. Controls still do (§6).
+- The local Qt window can watch through Nucleo too, as a MUNGE controller.
+- At the TemControl phase, MFF reaches `/instruments` with its token (§6).
+
+**Recording in the run.**
+- **Always.** The instrument's run session log (`instruments.md` §5.1, §7.1) gets one entry per stream start and stop, rendition change, and viewer joining or leaving. Each entry gives the user, the rendition, the bytes sent and the frames dropped. These are also stream entries of type `video`, so the three records hold who watched what, when.
+- **The video itself.** It is kept only when the run asks: the program or the operator sets `record` for the session, and a binding can offer a Record button. Nucleo then appends the top rendition's fragments to `<storage>/.nucleo/instruments/<name>/sessions/<session>/video/<stream>-<ddMMyyyy-HHmmss>.mp4`, a playable file. At 2 Mbit/s that is about 0.9 GB per hour. How long such files are kept is not decided.
+- **Frames for AI training** stay as they are: episodes upload frames to the training store (`training-store.md` §3.4), separately from the video.
+
+**Phase.** This is built with TemControl or Scouteum (§12, phase 4). CrystalEye, guida-MX and CREMP show stored pictures only.
 
 ### 5.5 Program version (mff-core §8, question 7)
 
@@ -506,4 +573,4 @@ What the two inventories show for the design:
    - Users without access to the module are still refused.
 4. **Who may use the generated pages: ANSWERED 03/12/2026.** Nobody gets them by default. The user grants each program's page in MFF's Access page. Nucleo keeps no list of MFF users for screens: it accepts the on-behalf-of user MFF passes, who must be in the facility users' group, for the actions of the named screen (§5.7).
 5. **Absolute layouts (guida-MX): ANSWERED 03/12/2026**, following from question 2. guida-MX converts its main window and CCP4 Cloud dialog to layouts in Qt Creator. guida-mx is told once the design is approved, not before. Core still draws an absolute layout as a fallback, with a build warning.
-6. **Still with the user:** question 6 on live images. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
+6. **Live images: ANSWERED 03/12/2026.** A real video stream, as close as possible to the local machine, with a resolution and rate control down to polled frames (§5.8). mff-core's other questions, 2–5 and 7, (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
