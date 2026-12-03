@@ -1,6 +1,6 @@
 # Qt `.ui` screens in MFF — design (draft for the user's approval)
 
-The user's answers so far (03/12/2026, via master): questions 1, 2 and 5 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully. Questions 4 and 6 are open.
+The user's answers so far (03/12/2026, via master): questions 1, 2, 4 and 5 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully. Question 6 is open.
 
 DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
 
@@ -27,11 +27,11 @@ A program's Qt Creator `.ui` files stay the reference. At build time, the progra
   - **Rejected alternative:** loading the `.ui` with `QUiLoader` and walking the live widgets. That needs QtWidgets, every custom widget's plugin, and a display.
 - **CMake.** `nucleo_add_screens(<target> SCREENS main.ui setup.ui BINDINGS screens/ COMMANDS commands.json)`, from `NucleoConfig.cmake`. It:
   - runs `nucleo-uic` on each `.ui`;
-  - runs the binding check (§4.6);
+  - runs the binding check (§4.8);
   - installs `<screen>.screen.json`, `<screen>.bind.json` and the icons the screens use into `share/<app>/screens/`.
   - **A failed check fails the build.**
 - **What it keeps.**
-  - The widget tree, and every `objectName`. Every interactive widget must have a name the program chose; Qt Creator's defaults such as `pushButton_3` are reported (§4.6).
+  - The widget tree, and every `objectName`. Every interactive widget must have a name the program chose; Qt Creator's defaults such as `pushButton_3` are reported (§4.8).
   - The Qt class, with promoted widgets keeping their class name and header.
   - The properties listed in §3.3.
   - Layouts: kind, margins, spacing, stretch factors, and grid row, column and spans.
@@ -96,6 +96,9 @@ Nucleo owns this format. Its shape is mff-core's §2, with these names.
   - QSplitter has `"split": {"orientation": "horizontal", "sizes": [300, 900], "children": [Node, …]}`.
   - QScrollArea has one child node.
   - A QGroupBox is a node with a `title` and `checkable` prop, plus its layout.
+- **Nested screens.** A promoted widget whose class has its own `.ui` in the same program is an **include**: `{"name": "leftPanel", "class": "LeftPanel", "include": "leftpanel"}`. The renderer draws that screen in place, with its own bindings. CrystalEye's main window nests ten such views (LeftPanel, DropView, PlateMapView, …).
+  - An included screen shares the page variables of the top-level screen that holds it, so a plate chosen in the left panel is `$plate` in the drop view.
+  - The build check refuses an include cycle.
 - **Absolute geometry.** A widget placed by `geometry` with no layout keeps `"geometry": [x, y, w, h]`, and its parent has `"layout": {"kind": "absolute", "size": [w, h]}`. guida-MX's main window (1900×1000) and its CCP4 Cloud dialog are built this way, with no layout at all.
   - The renderer draws such a form **scaled to the available width**, keeping every position and size in proportion, as a picture of the Qt window would be.
   - Text keeps MFF's compact size, and there is a minimum scale below which the page scrolls.
@@ -136,7 +139,8 @@ From CREMP's (18 `.ui` files) and guida-MX's (4) inventories, both received 03/1
 - **Window parts:** QMainWindow, QDialog, QMenuBar, QMenu, QToolBar, QStatusBar.
 - **Layouts:** QGridLayout, QHBoxLayout, QVBoxLayout, QFormLayout, spacers, and no layout (absolute geometry, §3.1).
 - **Not used by CREMP or guida-MX:** QTableView, QTreeView, QListView, QTreeWidget, QToolBar, QToolBox, QGridLayout, and model classes. Both use item widgets only (QTableWidget, QListWidget), filled in code. These stay in format 1 but can wait until a program needs them.
-- **Custom (promoted) classes seen:** QCustomPlot (CREMP 4 plots; guida-MX 3, made in code), QPdfView (CREMP and guida-MX reports), MarkedProgressBar (CREMP), PieChartWidget (guida-MX, made in code).
+- **CrystalEye (12 `.ui` files, received 03/12/2026):** adds QToolButton, QTableView (with sorting and a filter box, from bindings), QTreeWidget, and QMenu with two actions. It uses no toolbar.
+- **Custom (promoted) classes seen:** ImageView (CrystalEye: zoom, pan, click as a fraction, numbered marks), PlateMapWidget (CrystalEye), QCustomPlot (CREMP 4 plots; guida-MX 3, made in code), QPdfView (CREMP and guida-MX reports), MarkedProgressBar (CREMP), PieChartWidget (guida-MX, made in code).
   - Plots and PDF views appear in more than one program. Core should provide them once, as shared components: `PdfView`, and `Plot` drawn from a small series description that the program's read returns (`{"kind": "line|scatter|bars", "series": [...], "limits": [...]}`).
   - They should not be written again per module.
 
@@ -187,7 +191,8 @@ Written by the program's session, checked at build time, served with the descrip
 | `role` | A theme role (`danger`, `warn`, `ok`, `muted`, `accent`) from an expression, when a colour carries a meaning: `{"danger": "$job.state == 'failed'"}`. It is never taken from a Qt stylesheet. |
 | `custom` | The React component that draws a promoted widget, by registry name, with its `props` (expressions or paths). |
 | `needs_lease` | Instruments: disabled unless the user holds the lease (§6). It is true by default for every widget that sends a control command. |
-| `repeat` | A container drawn once per item of a read, from another screen used as a template: `{"items": "reads.jobs.jobs", "screen": "jobcard", "as": "job", "flow": "wrap"}`. In the template's bindings, `$job` is the item. CREMP's job cards (`jobcardwidget.ui`, one per job in a wrapping flow layout) are this case. |
+| `repeat` | A widget drawn once per item of a list, as `$<as>` in its bindings. The template is either another screen (`"screen": "jobcard"`, CREMP's job cards in a wrapping flow) or **a hidden widget in the same `.ui`** (`"template": "scoreButtonTemplate"`, CrystalEye's 0–9 score buttons, its well-order buttons, its model check boxes and its "Drop N" buttons): `{"items": "reads.setup.levels", "template": "scoreButtonTemplate", "as": "level", "flow": "wrap"}`. A template widget is not drawn itself; the Qt window may use the same hidden widget as its prototype. |
+| `key` | A keyboard key for this widget's main event: `"0"`…`"9"`, `"Escape"`, `"F5"`. In a `repeat` it can be an expression (`"$level.level"`). Keys are ignored while a text field has focus. A `QAction`'s shortcut in the `.ui` needs no binding key. |
 | `context` | A right-click menu: `[{"text": "Copy", "steps": [{"client": "copy", "from": "selection"}]}]`. guida-MX's results-table Copy and CREMP's "Remove selected" are this case. |
 | `task_form` | A task's parameter form drawn from its task JSON (`GET /apps/{app}/tasks/{task}`), by the renderer's built-in form: `{"task": "$task", "project": "$project", "job": "$job", "read_only": "…"}`. CREMP's window builds its form in C++ with no `.ui`, from its own older copies of 4 task files compiled into the window (`resources/tasks_json/`), not from the task JSON Nucleo loads (cremp, 03/12/2026). The page uses Nucleo's task JSON, so it follows what Nucleo validates and runs. |
 | `private` | Never publish this widget's static text or items (above, §2). |
@@ -201,11 +206,16 @@ Steps run in order. A step that fails stops the list, and its errors are shown (
 - `{"submit": "<task>", "params": {…}, "project": "$var", "key": "…"}`: a job.
 - `{"command": "<name>", "args": {…}}`: an instrument command. It needs the lease if it is a control command.
 - `{"set": "<var>", "value": <expr>}` and `{"set": "<var>", "from": "result.<path>"}`.
+- `{"step": "<var>", "by": 1, "in": "<list path>", "key": "<field>"}`: the next or previous item of a list, stopping at the ends. `"wrap": true` makes it wrap around. CrystalEye's previous/next well and drop steppers use this. `"is_first"` and `"is_last"` of the same step can be used in expressions: `first($well, reads.wells.wells, "id")`, `last(...)`.
 - `{"refresh": "<read>"}`, or `"*"` for every read.
 - `{"confirm": "<text>"}`: core's confirm dialog. Cancelling stops the list.
 - `{"client": "<action>", …}`: a client-only action a module registered (`openScreen`, `closeScreen`, `copy`, `download`, `pickServerFolder`).
 
 Arguments are expressions or literals. `${…}` inside a string builds text, e.g. `"P${$plate}"`.
+
+**Order and stale answers (the renderer's rules, for every screen).**
+- Steps that write (`quick` with `"writes": true`, `submit`, `command`) run one at a time per screen, in click order. CrystalEye's write queue is this case.
+- When a read is asked again before its answer arrives, the older answer is dropped.
 
 ### 4.3 Expressions
 
@@ -220,7 +230,7 @@ cmp     := sum (("=="|"!="|"<"|">"|"<="|">=") sum | "in" list)?
 sum     := atom
 atom    := "$"name | path | number | string | "true" | "false" | "null" | "(" expr ")" | func
 path    := ("reads"|"state"|"lease"|"vars") ("." name | "[" number "]")*
-func    := ("isEmpty"|"count"|"len") "(" expr ")"
+func    := ("isEmpty"|"count"|"len"|"first"|"last") "(" expr ("," expr)* ")"
 list    := "[" (expr ("," expr)*)? "]"
 ```
 
@@ -244,11 +254,20 @@ A quick request or command used by a screen answers this object:
 - Today a quick request that fails exits with `{"error": …}` and answers 502 `tools_failed`. A screen action answers 200 with `ok: false` instead, so a refusal is not an error.
 - **Rules that live in C++ stay there.** The quick request re-checks everything, and the browser is never trusted (mff-core §7). The `.ui`'s own limits (min, max, maxLength, validators) and the simple `enabled` expressions are a convenience on the page.
 
-### 4.5 Custom widgets
+### 4.5 Program behaviour that has no `.ui` form (CrystalEye's `Session`)
+
+CrystalEye keeps its browsing state and behaviour in a C++ class `Session`: the selection, filters, plate order, write queue, the next drop after scoring, drop stepping, and which marks belong to a picture. It has no `.ui` form. The design splits it three ways, so that no program logic is written a second time in React:
+1. **Browsing state is page variables** (`vars`), kept per user by core: selected plate, inspection, well, drop, view, filters, ticked models, plate order, scope. This includes the Plate links search and sort and the staff scope choice, which are kept in QSettings today. Simple moves use `set` and `step`.
+2. **Facts the program computes come in the answers.** Examples are whether the user may record on this picture (`can_record`, with the message why not), the drop to show after a score (`next` in `score.add`'s answer, set by a step), which marks belong to a picture, and a drop's heat colour as a role or palette index. The program keeps one place for each rule and both the window and the page use it. crystaleye adds the fields its replies lack.
+3. **Ordering and stale answers** are the renderer's general rules (§4.2).
+
+Nucleo hosts no per-screen session process. A program that needs more than this (none of the five, as far as the inventories show) would answer with the facts, not move its logic into bindings.
+
+### 4.6 Custom widgets
 
 A promoted widget is drawn by the component registered under its class name in core's registry (mff-core §5). Image views, plate maps, plots and 3D views are written once in the module's React code. A missing component is a labelled box on the page and a build warning, but only if the binding's `custom` names a component that the module's manifest does not declare.
 
-### 4.6 Shared data shapes for built-in components
+### 4.7 Shared data shapes for built-in components
 
 Core ships these components once, registered under the Qt class names, and a module may still register its own under the same name. The programs' reads deliver their data in the shapes below, which Nucleo owns.
 
@@ -288,7 +307,7 @@ Core ships these components once, registered under the Qt class names, and a mod
 
 **`PdfView` (QPdfView):** props `{"file": {"root": "…", "path": "…"}}` or `{"job_file": {"project", "job", "path"}}`. The PDF is fetched through core from Nucleo's file routes.
 
-### 4.7 The build check (`nucleo-uic --check`)
+### 4.8 The build check (`nucleo-uic --check`)
 
 It fails the build on any of these:
 - an interactive widget (a button, field, combo box, view, checkable group, or action) with no binding and no `local` or `unsupported`;
@@ -362,6 +381,28 @@ If the user approves, a program's screens replace hand-kept lists of quick reque
 
 So a binding cannot be used to reach something its program's screens do not offer. The argument check is stricter than today's lists.
 
+### 5.7 Who uses the pages: MFF decides, Nucleo checks the account (§13, question 4)
+
+The user's decision of 03/12/2026: nobody gets the generated pages by default. The user decides who uses each program's page, in MFF's Access page. Nucleo keeps no list of MFF users for screens.
+
+**Core (to agree with mff-core):**
+- Before every screen request, core checks that the logged-in MFF user has access to that program's page in MFF's Access page. This includes reading the screen description.
+- Core then sends `X-Nucleo-On-Behalf-Of: <that user>` (the MFF user name is the Unix account name, the user's decision of 30/11/2026).
+- Core also sends `X-Nucleo-Screen: <app>/<screen>`, naming the screen the request comes from.
+- A user without page access never reaches Nucleo.
+
+**Nucleo:**
+- **Who MFF may act for.** The client entry names a Unix group instead of a list of users: `"screens": {"crystaleye": ["main", "setup"]}, "screen_users": {"group": "DomainUsers"}`. Nucleo accepts any on-behalf-of user who is a member of that group, the facility users' group, as it already checks for MUNGE users. It refuses system accounts and anyone outside the group.
+- **What the request may be.** The request must be one the named screen's bindings offer (§5.6). Every job and quick request still runs as that Unix account, with its own file permissions, as now.
+- **Admin.** A token is never an admin, as now, even acting for namlb.
+- **What does not change.**
+  - `users` in the client entry stays for the routes that are not screens: today's submit, quick and training uses.
+  - `[table_target.*] users`, which jobs may write the facility tables, stays as it is.
+  - Both are separate decisions from this one.
+- **Logging.** Every screen request is logged with the client, the on-behalf-of user and the screen (`requests-<date>.jsonl`).
+
+**What this means.** Nucleo trusts MFF's access decision for screens. Someone holding MFF's token could act for any facility user, within the actions the served screens offer. The token stays root-only on the server (`/etc/nucleo/mff.token`, 0600) and in core's backend configuration. A narrower alternative, signing every request per user, was considered. It is not proposed: MFF's backend would hold the signing key anyway.
+
 ## 6. Lease (instrument programs)
 
 The lease exists already (`docs/instruments.md` §4.1, since 28/11/2026):
@@ -413,11 +454,11 @@ This is mff-core §3–§4, which Nucleo agrees with:
 
 ## 10. Inventories (to be filled from the sessions' answers)
 
-Sources: `cremp-ui-inventory.md` and `guida-mx-ui-inventory.md` in the shared notes (03/12/2026).
+Sources: `crystaleye-ui-inventory.md`, `cremp-ui-inventory.md` and `guida-mx-ui-inventory.md` in the shared notes (03/12/2026).
 
 | Program | `.ui` files | Layouts | Custom widgets | Built in C++ (not in `.ui`) |
 |---|---|---|---|---|
-| CrystalEye | (asked 03/12) | | | |
+| CrystalEye | 12: main window (menu Tools: Refresh F5, Setup…; status bar), the non-modal Setup window (a tab widget with Plate links and Scoring), and 10 views nested by promotion | vbox 26, hbox 14, form 2; no grid; no stylesheets | ImageView ×3, PlateMapWidget; 10 nested views (includes) | 0–9 score buttons, well-order buttons, model check boxes, "Drop N" buttons (→ `repeat` with templates in the `.ui`); keyboard 0–9, Esc (→ `key`); table models (→ `columns`); browsing logic in `Session` (§4.5) |
 | guida-MX | 4: main window (no layout, absolute geometry, 1900×1000) and 3 dialogs | vbox 5, hbox 5; main window and CCP4 Cloud dialog absolute | QPdfView | results table's 38 columns; Live Graphs tab (QGridLayout, 2 pie charts, 3 QCustomPlot); session picker dialog; ligand 2D popup |
 | CREMP | 18: main window, 9 dialogs, job card, expanded job, palette, detail, 4 results widgets | vbox 49, hbox 20, form 18; no grid | QCustomPlot, QPdfView, MarkedProgressBar | job cards in a flow layout; job parameter form (C++, from the window's own copies of the task files); results widgets; preference table rows with per-row buttons |
 | TemControl | no live session | | | |
@@ -459,6 +500,6 @@ What the two inventories show for the design:
 3. **Rights: DECIDED 03/12/2026 (by master).** The served bindings are the only allow-list, checked by both core and Nucleo (§5.6). This replaces the hand lists in Nucleo's `clients.json` and core's manifests.
    - Both core and Nucleo check it, core also checking each request's argument names.
    - Users without access to the module are still refused.
-4. **Who may use the generated pages:** today MFF acts in Nucleo for namlb only (`MFF_USERS`). Generated CrystalEye, guida-MX and CREMP pages are only useful to facility users once that list is opened. To whom, and when?
+4. **Who may use the generated pages: ANSWERED 03/12/2026.** Nobody gets them by default. The user grants each program's page in MFF's Access page. Nucleo keeps no list of MFF users for screens: it accepts the on-behalf-of user MFF passes, who must be in the facility users' group, for the actions of the named screen (§5.7).
 5. **Absolute layouts (guida-MX): ANSWERED 03/12/2026**, following from question 2. guida-MX converts its main window and CCP4 Cloud dialog to layouts in Qt Creator. guida-mx is told once the design is approved, not before. Core still draws an absolute layout as a fallback, with a build warning.
-6. **Still with the user:** question 4, and question 6 on live images. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
+6. **Still with the user:** question 6 on live images. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
