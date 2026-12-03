@@ -231,7 +231,7 @@ and     := not ("and" not)*
 not     := "not" not | cmp
 cmp     := sum (("=="|"!="|"<"|">"|"<="|">=") sum | "in" list)?
 sum     := atom
-atom    := "$"name | path | number | string | "true" | "false" | "null" | "(" expr ")" | func
+atom    := "$"name | "$it" ("." name)* | path | number | string | "true" | "false" | "null" | "(" expr ")" | func
 path    := ("reads"|"state"|"lease"|"vars") ("." name | "[" number "]")*
 func    := ("isEmpty"|"count"|"len"|"first"|"last") "(" expr ("," expr)* ")"
 list    := "[" (expr ("," expr)*)? "]"
@@ -427,7 +427,14 @@ The goal is an experience as close as possible to sitting at the instrument PC: 
 - **The video itself.** It is kept only when the run asks: the program or the operator sets `record` for the session, and a binding can offer a Record button. Nucleo then appends the top rendition's fragments to `<storage>/.nucleo/instruments/<name>/sessions/<session>/video/<stream>-<ddMMyyyy-HHmmss>.mp4`, a playable file. At 2 Mbit/s that is about 0.9 GB per hour. How long such files are kept is not decided.
 - **Frames for AI training** stay as they are: episodes upload frames to the training store (`training-store.md` §3.4), separately from the video.
 
-**Phase.** This is built with TemControl or Scouteum (§12, phase 4). CrystalEye, guida-MX and CREMP show stored pictures only.
+**Core's side (agreed with mff-core, 03/12/2026).**
+- **The socket.** It is a new route in core's existing upgrade handler (login, module gate and page check first): `/api/screens/:module/:app/video/:stream?rendition=…`. It opens one upstream WebSocket to Nucleo per user, stream and rendition, and drops it when the last browser socket for it closes, on logout, or when page access is lost.
+- **What core keeps.** Core keeps and decodes no video. Fragments pass through unchanged; JSON control messages go both ways.
+- **What the browser plays.** The MSE codec string is `avc1.42C0xx`. A browser that cannot play it falls back to frames and says so.
+- **Deployment.** This needs the `ws` package in core's backend: `npm ci` and a restart when it ships. The Apache proxy already carries WebSocket upgrades on `/api`.
+- **Viewers in the run log.** Nucleo records viewers from its own upstream connections, one per user, stream and rendition. Core does not forward joins and leaves.
+
+**Phase.** This is built with TemControl or Scouteum (§12, phase 4), after mff-core's spike and CrystalEye. CrystalEye, guida-MX and CREMP show stored pictures only.
 
 ### 5.5 Program version (mff-core §8, question 7)
 
