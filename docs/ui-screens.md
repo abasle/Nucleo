@@ -1,0 +1,402 @@
+# Qt `.ui` screens in MFF — design (draft for the user's approval)
+
+DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
+
+Nucleo leads, and owns the converter, the two file formats and the serving. mff-core owns the renderer; its design is `mff-core-screen-renderer-design.md` (shared notes, 03/12/2026), and this document takes its shapes and answers its questions (§8). Each program's session writes its bindings; for CrystalEye that is crystaleye.
+
+Order: CrystalEye, then guida-MX, CREMP, TemControl, Scouteum.
+
+## 1. The idea in one paragraph
+
+A program's Qt Creator `.ui` files stay the reference. At build time, the program's CMake turns each `.ui` into a **screen description** (JSON). The program's session writes one **binding file** per screen, saying what each widget shows and what it does through Nucleo. A check fails the build when something is unbound. The program installs both files with its other files; Nucleo serves them for the version it actually runs. MFF's core draws any description with one generic React renderer, in the MFF theme, and wires the bindings through core's backend to Nucleo. When a `.ui` changes, the next build of the program changes the MFF page.
+
+```
+ .ui (Qt Creator) ──nucleo-uic──► <screen>.screen.json ─┐
+ <screen>.bind.json (program's session) ──check──────────┤  installed with the program
+                                                         ▼
+                       Nucleo: GET /apps/{app}/screens/{id}  (or the instrument's agent sends them)
+                                                         ▼
+          core backend (/api/screens/...)  ──►  coreApi.ui.ScreenHost (React, MFF theme, viewer + Focus)
+```
+
+## 2. The converter (`nucleo-uic`, part of the Nucleo SDK)
+
+- **What it is.** A command-line program in the Nucleo SDK that needs Qt Core only. It reads `.ui` XML with `QXmlStreamReader`, following Qt's schema (`ui4.xsd`, Qt 6.11). It does not run any widget code. The output is the same on every machine, so golden files can be checked in.
+  - **Rejected alternative:** loading the `.ui` with `QUiLoader` and walking the live widgets. That needs QtWidgets, every custom widget's plugin, and a display.
+- **CMake.** `nucleo_add_screens(<target> SCREENS main.ui setup.ui BINDINGS screens/ COMMANDS commands.json)`, from `NucleoConfig.cmake`. It:
+  - runs `nucleo-uic` on each `.ui`;
+  - runs the binding check (§4.6);
+  - installs `<screen>.screen.json`, `<screen>.bind.json` and the icons the screens use into `share/<app>/screens/`.
+  - **A failed check fails the build.**
+- **What it keeps.**
+  - The widget tree, and every `objectName`. Every interactive widget must have a name the program chose; Qt Creator's defaults such as `pushButton_3` are reported (§4.6).
+  - The Qt class, with promoted widgets keeping their class name and header.
+  - The properties listed in §3.3.
+  - Layouts: kind, margins, spacing, stretch factors, and grid row, column and spans.
+  - Spacers, size policies, minimum, maximum and fixed sizes.
+  - Splitter orientation and the starting sizes.
+  - The tab order, and button groups.
+  - `QAction`s with text, shortcut, checkable and icon; menus, the menu bar, tool bars and the status bar.
+  - `buddy` links between labels and fields.
+  - Icons from `.qrc` resources: copied into the screens folder as files, and named in the description.
+- **What it reduces.**
+  - A stylesheet becomes at most one colour **role** per widget: `danger`, `warn`, `ok`, `muted` or `accent`. The program lists in its bindings which of its colours mean what (`"colour_roles": {"#c00000": "danger"}`). A colour with no role is a build warning and is not drawn. Fonts, borders, gradients and pixel sizes are dropped. **The MFF theme wins.**
+  - Fonts: only bold and italic are kept.
+- **Secrets never leave the build.** guida-MX's `dialogccp4cloud.ui` holds preset CCP4 Cloud ids as combo box items.
+  - A binding can mark a widget `"private": true`. Its items, text and placeholder are then not written into the description, and the page fills it only from a read the program controls.
+  - The converter also refuses, and fails the build on, any string that looks like a credential, unless that widget is marked private. A credential here means: a widget whose objectName contains token, key, secret or password and that has text or items, or a run of 20 or more letters and digits with no spaces, in any text or item.
+  - The failure message names the widget, never the value.
+- **What it refuses.** A Qt class that is not in §3.4 and not declared custom stops the build, naming the file and the widget. An unknown class never reaches a page as a blank.
+- **`<connections>` in the `.ui`** (signal → slot): reported as a warning. Behaviour belongs in the bindings, not in the `.ui`.
+
+## 3. The screen description (`<screen>.screen.json`, format 1)
+
+Nucleo owns this format. Its shape is mff-core's §2, with these names.
+
+```json
+{
+  "format": 1,
+  "kind": "screen",
+  "app": "crystaleye",
+  "screen": "main",
+  "title": "CrystalEye",
+  "program": {"name": "crystaleye", "version": "1.0.48"},
+  "source": {"file": "mainwindow.ui", "sha256": "…"},
+  "converter": "nucleo-uic 0.21.0",
+  "top": "window",
+  "root": { "name": "centralwidget", "class": "QWidget", "layout": { … } },
+  "menubar": [{"name": "menuFile", "title": "&File", "items": ["actionOpen", "-", "actionQuit"]}],
+  "toolbars": [{"name": "mainToolBar", "items": ["actionRefresh", "actionScore"]}],
+  "statusbar": {"name": "statusbar"},
+  "actions": {"actionOpen": {"text": "&Open…", "shortcut": "Ctrl+O", "checkable": false, "icon": "icons/open.svg"}},
+  "tab_order": ["plateCombo", "inspectionCombo", "plateMap"],
+  "button_groups": {"scoreGroup": ["score0", "score1", "score2"]},
+  "custom_classes": {"PlateMapView": {"header": "platemapview.h", "extends": "QWidget"}}
+}
+```
+
+- **`top`:** `window` (QMainWindow), `dialog` (QDialog) or `panel` (a QWidget form).
+
+### 3.1 Node
+
+```json
+{"name": "plateCombo", "class": "QComboBox",
+ "props": {"toolTip": "Plate", "editable": false, "enabled": true},
+ "size": {"min": [120, 0], "max": null, "fixed": null, "policy": ["Expanding", "Fixed"], "stretch": [0, 0]},
+ "style": {"role": "accent", "bold": false},
+ "buddy_of": null,
+ "layout": null,
+ "pages": null}
+```
+
+- **Containers.**
+  - A container holds its children in `layout` (§3.2).
+  - The page containers instead have `pages`: QTabWidget, QStackedWidget and QToolBox. Each page is `{"node": Node, "title": "…", "icon": …}`.
+  - QSplitter has `"split": {"orientation": "horizontal", "sizes": [300, 900], "children": [Node, …]}`.
+  - QScrollArea has one child node.
+  - A QGroupBox is a node with a `title` and `checkable` prop, plus its layout.
+- **Absolute geometry.** A widget placed by `geometry` with no layout keeps `"geometry": [x, y, w, h]`, and its parent has `"layout": {"kind": "absolute", "size": [w, h]}`. guida-MX's main window (1900×1000) and its CCP4 Cloud dialog are built this way, with no layout at all.
+  - The renderer draws such a form **scaled to the available width**, keeping every position and size in proportion, as a picture of the Qt window would be.
+  - Text keeps MFF's compact size, and there is a minimum scale below which the page scrolls.
+  - The check warns. Adding layouts in Qt Creator gives a page that adapts better, but changes the Qt window too (§13, question 5).
+
+### 3.2 Layout
+
+```json
+{"kind": "grid", "margins": [6, 6, 6, 6], "spacing": [6, 6],
+ "items": [{"node": Node, "row": 0, "col": 1, "row_span": 1, "col_span": 2, "align": "left|vcenter"},
+           {"spacer": {"orientation": "horizontal", "policy": "Expanding", "size": [40, 20]}, "row": 0, "col": 3}],
+ "stretch": {"rows": [0, 1], "cols": [0, 0, 1]}}
+```
+
+- `kind` is `vbox`, `hbox`, `grid` or `form`. A form's items carry `"role": "label" | "field" | "spanning"`.
+- `items` are in Qt's order. A box layout's per-item stretch is `items[i].stretch`.
+
+### 3.3 Properties kept
+
+These are kept per class, with values in plain JSON: strings, numbers, booleans and `[w, h]`.
+- **All widgets:** `text`, `title`, `toolTip`, `statusTip`, `whatsThis`, `placeholderText`, `enabled`, `visible`, `checkable`, `checked`, `readOnly`, `maxLength`, `inputMask`, `echoMode`.
+- **Numeric fields:** `minimum`, `maximum`, `singleStep`, `decimals`, `suffix`, `prefix`, `value`.
+- **Lists and tabs:** `currentIndex`, `orientation`, and items declared in the `.ui` (combo box items, list items, table headers).
+- **Dates:** `displayFormat`, mapped to dd/MM/yyyy. Shown dates always follow the MFF rule; the `.ui`'s format is not used for display.
+- **Text and frames:** `wordWrap`, `alignment`, `frameShape` (only to tell a line from a box).
+- **Images:** `pixmap` (an icon file) and `iconSize`.
+
+### 3.4 Qt classes and layouts covered
+
+The list is fixed from the five programs' inventories. Nucleo may not read their repositories, so each session sends its own. Requested on 03/12/2026 from crystaleye, guida-mx and cremp; TemControl and Scouteum have no live session today.
+
+From CREMP's (18 `.ui` files) and guida-MX's (4) inventories, both received 03/12/2026, and the usual set of Qt Designer classes until CrystalEye's arrives:
+- **Basic widgets:** QWidget, QFrame (with Line), QLabel, QPushButton, QToolButton, QCheckBox, QRadioButton.
+- **Input fields:** QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser (read-only text), QSpinBox, QDoubleSpinBox, QComboBox, QSlider, QScrollBar, QDateEdit, QDateTimeEdit.
+- **Display:** QProgressBar, QDialogButtonBox.
+- **Containers:** QGroupBox, QTabWidget, QStackedWidget, QToolBox, QSplitter, QScrollArea.
+- **Item views:** QTableView/QTableWidget, QTreeView/QTreeWidget, QListView/QListWidget.
+- **Window parts:** QMainWindow, QDialog, QMenuBar, QMenu, QToolBar, QStatusBar.
+- **Layouts:** QGridLayout, QHBoxLayout, QVBoxLayout, QFormLayout, spacers, and no layout (absolute geometry, §3.1).
+- **Not used by CREMP or guida-MX:** QTableView, QTreeView, QListView, QTreeWidget, QToolBar, QToolBox, QGridLayout, and model classes. Both use item widgets only (QTableWidget, QListWidget), filled in code. These stay in format 1 but can wait until a program needs them.
+- **Custom (promoted) classes seen:** QCustomPlot (CREMP 4 plots; guida-MX 3, made in code), QPdfView (CREMP and guida-MX reports), MarkedProgressBar (CREMP), PieChartWidget (guida-MX, made in code).
+  - Plots and PDF views appear in more than one program. Core should provide them once, as shared components: `PdfView`, and `Plot` drawn from a small series description that the program's read returns (`{"kind": "line|scatter|bars", "series": [...], "limits": [...]}`).
+  - They should not be written again per module.
+
+The table in §10 gets the real counts per program when the inventories arrive. A class that only one program uses can go into that program's phase rather than the first release, as mff-core's spike proposes with 12 classes.
+
+## 4. Bindings (`<screen>.bind.json`, format 1)
+
+Written by the program's session, checked at build time, served with the description.
+
+```json
+{
+  "format": 1, "kind": "bindings", "app": "crystaleye", "screen": "main",
+  "colour_roles": {"#c00000": "danger", "#2e7d32": "ok"},
+  "vars": {"plate": null, "drop": null},
+  "reads": {
+    "plates":  {"quick": "plates.list", "args": {}, "refresh": {"events": ["plates.changed"], "poll_s": 0}},
+    "wells":   {"quick": "plate.wells", "args": {"plate_id": "$plate"}, "when": "$plate != null"},
+    "records": {"quick": "plate.records", "args": {"plate_id": "$plate"}, "refresh": {"events": ["scores.changed"]}}
+  },
+  "widgets": {
+    "plateCombo": {"items": "reads.plates.plates", "label": "barcode", "value": "id", "var": "plate", "persist": true},
+    "score3":     {"on": {"clicked": [{"quick": "score.add", "args": {"well_drop_id": "$drop", "level": 3}},
+                                       {"refresh": "records"}]},
+                   "enabled": "$drop != null"},
+    "plateMap":   {"custom": "PlateMapView", "props": {"wells": "reads.wells.wells", "selected": "$drop"}, "var": "drop"},
+    "statusbar":  {"shows": "reads.records.summary"},
+    "notesEdit":  {"local": true},
+    "debugPanel": {"unsupported": "Qt only: developer tools"}
+  },
+  "actions": {"actionRefresh": {"on": {"triggered": [{"refresh": "*"}]}},
+              "actionSettings": {"on": {"triggered": [{"client": "openScreen", "screen": "setup", "as": "dialog"}]}}}
+}
+```
+
+### 4.1 What a widget's binding may say
+
+| Key | Meaning |
+|---|---|
+| `shows` | A value to display (label text, field value, progress), as a path such as `reads.<read>.<path>`, `state.<path>` (an instrument), or `$var`. Optional `format`: `date`, `datetime`, `number:2`, `bytes` or `percent`. Dates are shown dd/MM/yyyy. |
+| `items`, `label`, `value` | The options of a combo box, list or radio group, from a read; which field is the label and which is the value. |
+| `rows`, `columns`, `mode` | Item views: the rows (a list in a read), the columns `[{key, title, format, sort}]`, and `mode` `client` (≤ 2000 rows) or `server`. In server mode the read takes `{offset, limit, sort, filter}` (mff-core §7). |
+| `var` | The screen variable the widget's value or selection is kept in (`vars`). Other bindings use it as `$name`. `$objectName` also gives a widget's current value directly. |
+| `persist` | Whether the renderer keeps the value per user. Inputs are kept by default (mff-core §6). |
+| `on` | Event → a list of steps (§4.2). The events are Qt's names: `clicked`, `toggled`, `changed`, `activated`, `triggered`, `selected`, `double_clicked`. |
+| `enabled`, `visible`, `checked` | An expression (§4.3). |
+| `role` | A colour role from an expression: `{"danger": "reads.x.failed > 0"}`. |
+| `custom` | The React component that draws a promoted widget, by registry name, with its `props` (expressions or paths). |
+| `needs_lease` | Instruments: disabled unless the user holds the lease (§6). It is true by default for every widget that sends a control command. |
+| `repeat` | A container drawn once per item of a read, from another screen used as a template: `{"items": "reads.jobs.jobs", "screen": "jobcard", "as": "job", "flow": "wrap"}`. In the template's bindings, `$job` is the item. CREMP's job cards (`jobcardwidget.ui`, one per job in a wrapping flow layout) are this case. |
+| `context` | A right-click menu: `[{"text": "Copy", "steps": [{"client": "copy", "from": "selection"}]}]`. guida-MX's results-table Copy and CREMP's "Remove selected" are this case. |
+| `task_form` | A task's parameter form drawn from its task JSON (`GET /apps/{app}/tasks/{task}`), by the renderer's built-in form: `{"task": "$task", "project": "$project", "job": "$job", "read_only": "…"}`. CREMP's form is built in C++ from the task JSON, with no `.ui` (cremp inventory §4), so the page uses the same JSON. |
+| `private` | Never publish this widget's static text or items (above, §2). |
+| `local` | Pure page state with no Nucleo call (a filter box, a tab). |
+| `unsupported` | Not drawn in MFF, with the reason (a Qt-only tool). |
+
+### 4.2 Steps
+
+Steps run in order. A step that fails stops the list, and its errors are shown (§5).
+- `{"quick": "<name>", "args": {…}}`: a quick request of the program. Add `"project": "$var"` to run it in a project folder (Nucleo 0.19.0).
+- `{"submit": "<task>", "params": {…}, "project": "$var", "key": "…"}`: a job.
+- `{"command": "<name>", "args": {…}}`: an instrument command. It needs the lease if it is a control command.
+- `{"set": "<var>", "value": <expr>}` and `{"set": "<var>", "from": "result.<path>"}`.
+- `{"refresh": "<read>"}`, or `"*"` for every read.
+- `{"confirm": "<text>"}`: core's confirm dialog. Cancelling stops the list.
+- `{"client": "<action>", …}`: a client-only action a module registered (`openScreen`, `closeScreen`, `copy`, `download`, `pickServerFolder`).
+
+Arguments are expressions or literals. `${…}` inside a string builds text, e.g. `"P${$plate}"`.
+
+### 4.3 Expressions
+
+The language follows mff-core §2. There is no JavaScript and no `eval`. Nucleo's checker and core's renderer each implement the same grammar, and both run the test file `tests/screens/expressions.json` (cases with expected results):
+
+```
+expr    := or
+or      := and ("or" and)*
+and     := not ("and" not)*
+not     := "not" not | cmp
+cmp     := sum (("=="|"!="|"<"|">"|"<="|">=") sum | "in" list)?
+sum     := atom
+atom    := "$"name | path | number | string | "true" | "false" | "null" | "(" expr ")" | func
+path    := ("reads"|"state"|"lease"|"vars") ("." name | "[" number "]")*
+func    := ("isEmpty"|"count"|"len") "(" expr ")"
+list    := "[" (expr ("," expr)*)? "]"
+```
+
+An expression with a path that does not resolve is false, and its widget shows empty.
+
+### 4.4 Answers of reads and steps (one convention for every program)
+
+A quick request or command used by a screen answers this object:
+
+```json
+{"ok": false, "message": "This drop is already scored by you.", "errors": {"score3": "already scored"}, "result": {…},
+ "events": ["scores.changed"]}
+```
+
+- `ok`: when false, the renderer shows `message` and puts each `errors` entry at its widget. It also takes its keys from the `.ui`'s objectNames.
+- `result`: what the read or the step gives back.
+- `events`: app events this action caused. Nucleo publishes them (§5.3) so that other open pages refresh.
+- `nucleo-tools` gets a helper for this answer, `ScreenAnswer`. An instrument agent's reply uses the same object in `data`.
+- Today a quick request that fails exits with `{"error": …}` and answers 502 `tools_failed`. A screen action answers 200 with `ok: false` instead, so a refusal is not an error.
+- **Rules that live in C++ stay there.** The quick request re-checks everything, and the browser is never trusted (mff-core §7). The `.ui`'s own limits (min, max, maxLength, validators) and the simple `enabled` expressions are a convenience on the page.
+
+### 4.5 Custom widgets
+
+A promoted widget is drawn by the component registered under its class name in core's registry (mff-core §5). Image views, plate maps, plots and 3D views are written once in the module's React code. A missing component is a labelled box on the page and a build warning, but only if the binding's `custom` names a component that the module's manifest does not declare.
+
+### 4.6 The build check (`nucleo-uic --check`)
+
+It fails the build on any of these:
+- an interactive widget (a button, field, combo box, view, checkable group, or action) with no binding and no `local` or `unsupported`;
+- a Qt default objectName on an interactive widget;
+- a binding for an objectName the screen does not have;
+- a `$` reference or `reads.` path to something not declared;
+- an expression that does not parse;
+- a quick request not in the registration's `quick_requests`, or a task not in its `tasks_dir`. An instrument's commands are checked against the program's `commands.json`, the list its agent publishes at `hello`.
+- an item view bound to a read with `mode: client` that the program marks as possibly large.
+
+Warnings, which do not stop the build: absolute geometry, a stylesheet colour with no role, `<connections>`, and a promoted class with no component declared.
+
+## 5. Serving (Nucleo)
+
+### 5.1 Apps on the server (CrystalEye, guida-MX, CREMP)
+
+- **Registration.** A new optional key, `"screens_dir": "/opt/nucleo-apps/<app>/<version>/share/<app>/screens"`. It is root-owned like `tasks_dir`. Nucleo loads and checks the files at start and on reload; a bad file is refused with a warning in the log. Because the screens belong to the registered program version, the page always matches the quick requests it calls.
+- **Routes:**
+  - `GET /apps/{app}/screens` → `{"format": 1, "program": {"name", "version"}, "screens": [{"screen", "title", "top", "hash"}]}`.
+  - `GET /apps/{app}/screens/{screen}` → `{"description": …, "bindings": …, "hash": "<sha256 of both>"}`. It has `ETag: "<hash>"`; `If-None-Match` gives `304`.
+  - `GET /apps/{app}/screens/{screen}/icons/{file}`.
+- **Who.** The same rule as any `GET` under the app: a MUNGE user with access to the app, or a service client whose entry names the app. MFF's backend reaches them with its token and `X-Nucleo-On-Behalf-Of` (mff-core §1).
+
+### 5.2 Instruments (TemControl, Scouteum)
+
+- The program runs on its Windows PC, so its screens travel with its agent. At `hello` the agent sends the hash of its screen bundle. Nucleo asks for the bundle only when it does not have that hash: `POST /instruments/{name}/agent/screens`, the files as JSON, signed like every agent request, at most 4 MiB in batches.
+- Nucleo keeps the bundle per hash under `<storage>/.nucleo/instruments/<name>/screens/<hash>/`. The routes then serve the bundle of the agent that is **running now**:
+  - `GET /instruments/{name}/screens`;
+  - `GET /instruments/{name}/screens/{screen}` (with `ETag`).
+- When the agent is offline, the last bundle is served with `"online": false`.
+- `docs/instrument-agent.md` gets the new call when TemControl or Scouteum reaches this phase.
+
+### 5.3 Reads, steps and events (mff-core §8, questions 2–4)
+
+- **Reads** are quick requests, as now. To read several keys in one round trip, Nucleo adds a batch: `POST /apps/{app}/quick` with `{"requests": [{"id": "plates", "name": "plates.list", "args": {}}, …]}`.
+  - One tools process runs them in order: `<tools> quick-batch`, a new `nucleo-tools` command, so every app gets it by rebuilding against the new SDK.
+  - The answer is `{"answers": {"plates": <answer or {"error"}>, …}}`. The usual limits apply: 30 s and 32 MiB.
+  - Instruments: `GET /instruments/{name}/state` (the whole snapshot); the bindings pick paths in it.
+- **Steps** need no new command route. A quick request, a job submit (`POST /apps/{app}/submit`) or an instrument command (`POST /instruments/{name}/commands`) answers the §4.4 object.
+- **Events.**
+  - **Apps:** Nucleo keeps a per-app event stream with the same shape as an instrument's: `GET /apps/{app}/events?after=<seq>&wait=<s>`, a long-poll that resumes from `seq`. Entries come from:
+    - the `events` of every action's answer;
+    - job changes in that app: `{"type": "job", "project", "job", "state"}`.
+  - **Instruments:** the existing `GET /instruments/{name}/stream?after=&wait=` (replies, events, state, lease).
+  - Core turns either into its one SSE connection per open screen. The resume token is `seq`, with `epoch` telling a reset.
+  - An app event names no user's data. A page that gets one re-reads through its own reads as its own user, so one user's event never shows another user's rows.
+
+### 5.4 Images (mff-core §8, question 6)
+
+- **App files:** `GET /apps/{app}/files/{root}/{path}` exists (file roots, read as the user). It gets `?max=256|512|1024|2048`, a JPEG preview as in the training store. Bindings name an image as `{"root": "wellimages", "path": "…"}`.
+- **Training images:** `GET /training/images/{sha}?max=` exists.
+- **Instrument live frames:** the frame API from the AI plan (`docs/ai-skills-images-video-plan.md`) is not built. It becomes `GET /instruments/{name}/frames/latest?max=` and `/frames/{id}`, when TemControl or Scouteum reaches this phase. A polled latest frame at 2–10 per second is the plan, as in mff-core §7.
+
+### 5.5 Program version (mff-core §8, question 7)
+
+- **Apps:** every description carries `program.version` from the registration Nucleo runs, and `GET /apps/{app}` gives the same. A new registration means a new hash, and the page is fetched again.
+- **Instruments:** `GET /instruments/{name}` already gives `agent.version`. The bundle served is the running agent's.
+- **Range:** the formats Nucleo serves are given in `GET /health` as `"screens": {"formats": [1, 1]}`.
+
+## 6. Lease (instrument programs)
+
+The lease exists already (`docs/instruments.md` §4.1, since 28/11/2026):
+- the routes `GET/POST /instruments/{name}/lease`, `…/lease/{id}/renew` and `…/release`;
+- a `ttl_s` of 30–3600 s;
+- the local operator first: while they hold control, leases are revoked and refused with `409 local_control`;
+- every change is a `lease` entry in the stream.
+
+So the renderer's `lease` key is `GET …/lease` plus the stream entries. `lease.mine` means the remote lease's holder is this user.
+- A widget that sends a control command is disabled unless `lease.mine`. When the local operator has control, the strip says so and offers nothing.
+- **Holder.** Today the holder is the MUNGE user plus `on_behalf_of`. Core's backend is one Unix user acting for many MFF users, so `on_behalf_of` is the MFF user, as the cryoEM design already assumes.
+- **Open point:** instruments accept MUNGE controllers only. Core's backend would call them with MUNGE as its own Unix account, and that account must be in each instrument's `controllers`. The alternative is Nucleo accepting MFF's service token on `/instruments` for the instruments named in its client entry. Nucleo recommends the token, which is one way of reaching Nucleo for everything, but this is decided at the TemControl phase.
+
+## 7. Display and closeness
+
+This is mff-core §3–§4, which Nucleo agrees with:
+- **Viewer and Focus:** every generated tab is `viewer: true, focus: true`, full height and no padding, like Moorhen. The screen fills the module area.
+- **Layout:** the Qt layout, resized to the browser area the way the Qt window resizes. Controls use MFF's compact density, not Qt's pixel sizes. Below the window's minimum size the page scrolls; it is not squashed. There is no separate phone layout.
+- **Splitters** are draggable, starting from the `.ui`'s sizes.
+- **Main window chrome:** the menu bar and tool bar share one strip; the status bar is a thin strip.
+- **Dialogs** are modal inside the tab. A QMessageBox is core's confirm dialog. A file dialog is the server-folder picker.
+- **Colours:** the theme, with roles from §2.
+
+## 8. Answers to mff-core's §8
+
+1. **Screens:** §5.1 and §5.2. ETag is the hash; `format`, `program.version` and `hash` are in every answer.
+2. **State reads:** quick requests, with a new batch call for several keys in one round trip (§5.3). Instruments read `GET …/state`.
+3. **Commands:** no new route. A quick request, a job submit or an instrument command, all answering `{ok, errors, message, result, events}` (§4.4).
+4. **Events:** a long-poll with `seq` as the resume token: per app (new, §5.3) and per instrument (exists). Core makes its SSE from them. Without events, the binding's `poll_s` applies.
+5. **Lease:** it exists (§6). Renewal is core's job while the tab is open; the expiry is `ttl_s`; loss comes as a stream `lease` entry with `state: revoked|expired|released`.
+6. **Images:** `?max=` on app file routes (new), training images (exist), and live frames (later, §5.4).
+7. **Program version:** §5.5.
+8. **Classes:** §3.4, completed in §10 from the inventories.
+
+**Key names.** Nucleo takes mff-core's shapes with these renames, for one style in all of Nucleo's JSON: `rowSpan`/`colSpan` → `row_span`/`col_span`, `onClick` → `on.clicked`, `needsLease` → `needs_lease`, `bind` → `var`, `state` (the binding's reads) → `reads`. The renderer's `lease.*` and `state.*` (an instrument's snapshot) keep their names.
+
+## 9. Tests
+
+- **Converter golden files.** For each program's screens, `.ui` → JSON is checked into Nucleo's tests as fixtures: copies sent by the sessions, since Nucleo may not read their repositories. A test `.ui` covers every class in §3.4.
+- **Expressions.** One case file shared by `nucleo-uic` and core's renderer (§4.3).
+- **Build check.** Unbound widgets, bad references and unknown classes, each refused with its message.
+- **Serving.** Routes, ETag and 304, access, a bad bundle refused, and an instrument bundle by hash (with the simulated TemControl).
+- **CrystalEye's main window, Qt against MFF** (mff-core §10). Geometry by objectName, not pixels, because the theme differs:
+  - **Qt side:** the real window offscreen at 1366×768 with fixture data. For every named widget it dumps class, text and `geometry()` relative to the window, and grabs a PNG. crystaleye adds the switch for this to its window, e.g. `--dump-geometry FILE`.
+  - **MFF side:** headless Chrome at the same size, against a fake Nucleo with the same fixtures. Each element carries `data-object-name`, and `getBoundingClientRect()` is dumped.
+  - **Pass:** the same objectNames and labels, the same order along each row and column, and each box within 12% of the window size. Anything outside is listed.
+  - **For the user:** the two PNGs side by side with the boxes drawn, on every run.
+
+## 10. Inventories (to be filled from the sessions' answers)
+
+Sources: `cremp-ui-inventory.md` and `guida-mx-ui-inventory.md` in the shared notes (03/12/2026).
+
+| Program | `.ui` files | Layouts | Custom widgets | Built in C++ (not in `.ui`) |
+|---|---|---|---|---|
+| CrystalEye | (asked 03/12) | | | |
+| guida-MX | 4: main window (no layout, absolute geometry, 1900×1000) and 3 dialogs | vbox 5, hbox 5; main window and CCP4 Cloud dialog absolute | QPdfView | results table's 38 columns; Live Graphs tab (QGridLayout, 2 pie charts, 3 QCustomPlot); session picker dialog; ligand 2D popup |
+| CREMP | 18: main window, 9 dialogs, job card, expanded job, palette, detail, 4 results widgets | vbox 49, hbox 20, form 18; no grid | QCustomPlot, QPdfView, MarkedProgressBar | job cards in a flow layout; job parameter form (from the task JSON); results widgets; preference table rows with per-row buttons |
+| TemControl | no live session | | | |
+| Scouteum | no live session | | | |
+
+What the two inventories show for the design:
+- **CREMP:** regular layouts, no menus, no grids, 91 stylesheets that reduce to roles. Its job page is repeated cards (`repeat`) and task-JSON forms (`task_form`). Its button rules by job state become `visible` expressions on `$job.state`.
+- **guida-MX:** layout-free forms (scaled, §3.1). It has a secret in a `.ui` (`private`), and a results table whose columns are code (`columns` in the binding). Its plots are code (`Plot`).
+
+**Widgets built in C++.** A part of a window that is built in C++ rather than in `.ui` cannot be converted. The design's answer is that each program moves such parts into `.ui` files: a dynamic part becomes a `.ui` template plus a binding whose `items` repeat it. Otherwise the part is drawn as a custom widget. Which parts this concerns comes from §10.
+
+## 11. Versions
+
+- **Format.** Description and bindings carry `format` (an integer). Additions are optional keys within a format; a breaking change is a new format.
+  - Nucleo serves only the formats it knows (`/health`).
+  - Core draws `formats.min..max` and shows a notice outside that range (mff-core §9).
+- **Converter.** The converter's version is written in each description. A program rebuilt with a newer converter in the same format needs no change elsewhere.
+- **Three versions** take part: the program, Nucleo and core. A screen comes from the running program; Nucleo checks its format; core draws it or shows the notice with the three versions.
+
+## 12. Phases (after the user's approval)
+
+1. **Nucleo:**
+   - `nucleo-uic` (converter and check), with golden tests;
+   - `screens_dir` and the screen routes;
+   - the batch quick call and `nucleo-tools` `quick-batch`;
+   - the per-app event stream;
+   - `?max=` on file routes;
+   - `ScreenAnswer` in `nucleo-tools`.
+
+   **mff-core:** its spike, then its routes and `ScreenHost`.
+2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
+3. **guida-MX, CREMP:** new classes and custom widgets only. CREMP's job forms stay Nucleo's task JSON forms (ParameterForm), which the renderer draws from the task JSON as it does today in the window.
+4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).
+
+## 13. Questions for the user
+
+1. **Closeness:** the Qt layout adapted to the browser width in MFF's compact density, not exact pixel sizes. (Recommended by Nucleo and mff-core.)
+2. **Parts built in C++:** the programs move them into `.ui` files (recommended), or MFF draws them as hand-written custom widgets.
+3. **Rights:** MFF may call the quick requests, tasks and commands named in a program's served bindings, and only those, without hand lists. Users without access to the module, and actions outside the bindings, are still refused. Today, every quick request MFF calls must also be listed by hand in Nucleo's `clients.json`.
+4. **Who may use the generated pages:** today MFF acts in Nucleo for namlb only (`MFF_USERS`). Generated CrystalEye, guida-MX and CREMP pages are only useful to facility users once that list is opened. To whom, and when?
+5. **Absolute layouts (guida-MX):** draw guida-MX's layout-free main window scaled in proportion to the browser width (recommended for now). The alternative is guida-mx adding layouts in Qt Creator, which also changes the Qt window, whose look the user wants kept as on branch `frozen`.
+6. mff-core's questions 2–5 and 7 (§12 of its note): secondary windows as sub-tabs, file dialogs as the server-folder picker, one menu and tool bar strip, polled live frames at 2–10 per second, and the local operator always first.
