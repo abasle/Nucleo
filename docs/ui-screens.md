@@ -140,7 +140,7 @@ From CREMP's (18 `.ui` files) and guida-MX's (4) inventories, both received 03/1
 - **Layouts:** QGridLayout, QHBoxLayout, QVBoxLayout, QFormLayout, spacers, and no layout (absolute geometry, §3.1).
 - **Not used by CREMP or guida-MX:** QTableView, QTreeView, QListView, QTreeWidget, QToolBar, QToolBox, QGridLayout, and model classes. Both use item widgets only (QTableWidget, QListWidget), filled in code. These stay in format 1 but can wait until a program needs them.
 - **CrystalEye (12 `.ui` files, received 03/12/2026):** adds QToolButton, QTableView (with sorting and a filter box, from bindings), QTreeWidget, and QMenu with two actions. It uses no toolbar.
-- **Custom (promoted) classes seen:** ImageView (CrystalEye: zoom, pan, click as a fraction, numbered marks), PlateMapWidget (CrystalEye), QCustomPlot (CREMP 4 plots; guida-MX 3, made in code), QPdfView (CREMP and guida-MX reports), MarkedProgressBar (CREMP), PieChartWidget (guida-MX, made in code).
+- **Custom (promoted) classes seen:** ImageView (CrystalEye: zoom, pan, click as a fraction, numbered marks; a core built-in, agreed with mff-core), PlateMapWidget (CrystalEye; a registered custom widget of mff-crystaleye until a second program needs one), QCustomPlot (CREMP 4 plots; guida-MX 3, made in code), QPdfView (CREMP and guida-MX reports), MarkedProgressBar (CREMP), PieChartWidget (guida-MX, made in code).
   - Plots and PDF views appear in more than one program. Core should provide them once, as shared components: `PdfView`, and `Plot` drawn from a small series description that the program's read returns (`{"kind": "line|scatter|bars", "series": [...], "limits": [...]}`).
   - They should not be written again per module.
 
@@ -385,10 +385,14 @@ So a binding cannot be used to reach something its program's screens do not offe
 
 The user's decision of 03/12/2026: nobody gets the generated pages by default. The user decides who uses each program's page, in MFF's Access page. Nucleo keeps no list of MFF users for screens.
 
-**Core (to agree with mff-core):**
-- Before every screen request, core checks that the logged-in MFF user has access to that program's page in MFF's Access page. This includes reading the screen description.
+**Core (agreed with mff-core, 03/12/2026):**
+- Each program declares one `page_key` in its module manifest's `pages`.
+- Before every screen request, including reading the description, core checks `canAccessPage(user, module, pageKey)`.
+  - The page is not `openByDefault`, so nobody has it until an admin grants it on the Access page, by user, group or role.
+  - MFF's developer and administrator roles always pass core's checks; Nucleo's group check still applies to them.
+- Core refuses the user unless their MFF account is active and can sign in.
 - Core then sends `X-Nucleo-On-Behalf-Of: <that user>` (the MFF user name is the Unix account name, the user's decision of 30/11/2026).
-- Core also sends `X-Nucleo-Screen: <app>/<screen>`, naming the screen the request comes from.
+- Core also sends `X-Nucleo-Screen: <app>/<screen>`, naming the screen the request comes from. That screen must be in the module manifest's `nucleoScreens`, and the request in its served bindings (§5.6).
 - A user without page access never reaches Nucleo.
 
 **Nucleo:**
