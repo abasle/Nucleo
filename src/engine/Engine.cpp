@@ -937,7 +937,15 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
                    const QString &folder, const QString &jobName, const QString &actor)
 {
     // The "events" an answer names (docs/ui-screens.md §4.4) go to the app's event stream, so other open pages refresh.
-    QuickDone done = [this, app, doneIn](const Result &r, const QJsonObject &a) {
+    auto timing = std::make_shared<QuickTiming>();
+    timing->total.start();
+    QuickDone done = [this, app, user, name, doneIn, timing](const Result &r, const QJsonObject &a) {
+        const qint64 total = timing->total.elapsed();
+        if (total > 1000)
+            qInfo().noquote() << QStringLiteral("slow quick %1 %2 for %3: %4 ms (inputs %5 ms, tools %6 ms)")
+                                     .arg(app, name, user).arg(total)
+                                     .arg(timing->inputsMs < 0 ? QStringLiteral("none") : QString::number(timing->inputsMs))
+                                     .arg(timing->toolsMs < 0 ? QStringLiteral("-") : QString::number(timing->toolsMs));
         if (r.ok())
             for (const auto &ev : a.value("events").toArray())
                 if (ev.isString() && !ev.toString().isEmpty() && ev.toString().size() <= 128)
@@ -993,7 +1001,8 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
             if (tableReads.isEmpty()) {
                 QJsonObject withRows = clean;
                 withRows.insert(QStringLiteral("table_inputs"), *rows);
-                runQuick(reg, user, name, launchArgs, withRows, done, actor);
+                timing->inputsMs = timing->total.elapsed();
+                runQuick(reg, user, name, launchArgs, withRows, done, actor, timing);
                 return;
             }
             runTableWorker(QStringLiteral("quick#") + QUuid::createUuid().toString(QUuid::WithoutBraces), [r, rows] { return readQuickInputs(r, rows.get()); },
@@ -1004,12 +1013,13 @@ void Engine::quick(const QString &app, const QString &user, const QString &name,
                 }
                 QJsonObject withRows = clean;
                 withRows.insert(QStringLiteral("table_inputs"), *rows);
-                runQuick(reg, user, name, launchArgs, withRows, done, actor);
+                timing->inputsMs = timing->total.elapsed();
+                runQuick(reg, user, name, launchArgs, withRows, done, actor, timing);
             });
         });
         return;
     }
-    runQuick(reg, user, name, launchArgs, clean, done, actor);
+    runQuick(reg, user, name, launchArgs, clean, done, actor, timing);
 }
 
 namespace {
@@ -1093,9 +1103,10 @@ void Engine::fetchServiceRows(const QString &app, const QString &user, const QSt
 }
 
 void Engine::runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
-                      const QJsonObject &args, QuickDone done, const QString &actor)
+                      const QJsonObject &args, QuickDone done, const QString &actor, std::shared_ptr<QuickTiming> timing)
 {
     const QString app = reg->app;
+    const qint64 toolsStart = timing->total.elapsed();
     const QByteArray argsJson = QJsonDocument(args).toJson(QJsonDocument::Compact);
     auto *p = new QProcess(this);
     m_launcher.setup(*p, user, launchArgs, QDir::tempPath());
@@ -1103,6 +1114,7 @@ void Engine::runQuick(const Registration *reg, const QString &user, const QStrin
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
     connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
+        timing->toolsMs = timing->total.elapsed() - toolsStart;
         const QByteArray out = p->readAllStandardOutput();
         const QByteArray err = p->readAllStandardError();
         p->deleteLater();

@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -169,8 +170,11 @@ private:
     // Rows from MFF service routes ([service_source.<name>]) for a quick request: done(error, rows by "as").
     void fetchServiceRows(const QString &app, const QString &user, const QString &quickName, const QJsonArray &reads, const QJsonObject &args,
                           std::function<void(const QString &, const QJsonObject &)> done);
+    // Where a quick request's time goes (logged when it takes more than 1 s): the table and service inputs read
+    // by Nucleo, then the tools process (start to exit).
+    struct QuickTiming { QElapsedTimer total; qint64 inputsMs = -1; qint64 toolsMs = -1; };
     void runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
-                  const QJsonObject &args, QuickDone done, const QString &actor);
+                  const QJsonObject &args, QuickDone done, const QString &actor, std::shared_ptr<QuickTiming> timing);
     // A training write's images ("image" or "images": {root, path} read as the user, {file} in the job folder,
     // {sha256}) stored, and the write given back with "images" named by sha256 (docs/training-store.md §7).
     void resolveTrainingImages(const QString &app, const QString &user, const QString &jobDir, const QJsonObject &write,
