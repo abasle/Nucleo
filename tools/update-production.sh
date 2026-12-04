@@ -172,6 +172,17 @@ for t in cryoem mx crystaleye; do
     fi
 done
 
+if [ -n "$SCIENCE_PROJECTS_URL" ]; then
+    f=/etc/nucleo/science-route.token
+    if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
+        echo "   service source science_projects: $SCIENCE_PROJECTS_URL, $f present (nucleo:nucleo 0600)"
+    else
+        echo "   WARNING service source science_projects: $f missing or not nucleo:nucleo 0600; CrystalEye's Plate links will fail"
+    fi
+else
+    echo "   WARNING service source science_projects: SCIENCE_PROJECTS_URL is empty; CrystalEye's Plate links will fail"
+fi
+
 # ---------------------------------------------------------------------------------------------- 3
 say "3. MFF service client"
 if [ ! -s /etc/nucleo/mff.token ]; then

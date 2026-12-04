@@ -18,6 +18,10 @@ MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check"], "cr
 # TRAINING_ROOT= (empty) to leave it off. Admins review anyway; TRAINING_REVIEWERS adds other Unix users.
 TRAINING_ROOT="${TRAINING_ROOT-/home/local/nusbf/MFF-core/ai-training}"
 TRAINING_REVIEWERS="${TRAINING_REVIEWERS:-}"
+# Science's projects route (docs/app-tables.md §3.3; master, 04/12/2026): the projects a user may see, for CrystalEye's
+# Plate links (links.projects, links.view). Its token is issued by MFF and installed by root as
+# /etc/nucleo/science-route.token (nucleo:nucleo 0600). Empty URL: the section is not written and Plate links fail.
+SCIENCE_PROJECTS_URL="${SCIENCE_PROJECTS_URL:-}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
@@ -68,6 +72,15 @@ login_file=/etc/nucleo/db/crystaleye.login
 apps=crystaleye
 users=$MFF_USERS
 EOF
+    if [ -n "$SCIENCE_PROJECTS_URL" ]; then
+        cat >> /etc/nucleo/nucleo.conf <<EOF
+; Science's projects route: the projects a user may see (docs/app-tables.md §3.3).
+[service_source.science_projects]
+url=$SCIENCE_PROJECTS_URL
+token_file=/etc/nucleo/science-route.token
+apps=crystaleye
+EOF
+    fi
     if [ -n "$TRAINING_ROOT" ]; then
         install -d -o nucleo -g nucleo -m 0750 "$TRAINING_ROOT"
         cat >> /etc/nucleo/nucleo.conf <<EOF
