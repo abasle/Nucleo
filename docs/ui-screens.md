@@ -617,7 +617,7 @@ What the two inventories show for the design:
    - steps `toggle`, `submit`, `command`, and client actions `download`, `pickServerFolder`, `play`, `stop`;
    - the `program` path root;
    Done in core 0.1.287 (48a5817): `$item` for table and list rows, and a custom widget's data as `$event` (ImageView `clicked`: `$event.x`, `$event.y`).
-   Core also has `coreApi.screens.registerAction` (module client actions), which §4.2 rules out; left for master. The order in which core builds the missing parts is master's.
+   `coreApi.screens.registerAction` (module client actions, against §4.2) was removed in core 0.1.288 (master's decision). master has ordered the missing parts in crystaleye's order (main window first, then Setup).
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
 3. **guida-MX, CREMP:** new classes and custom widgets only, plus job action steps (cancel, hold, rerun, delete, copy) for CREMP's job cards: not in format 1 yet. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
 4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).
