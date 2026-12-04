@@ -1,4 +1,5 @@
 #include "Api.h"
+#include "ImagePreview.h"
 
 #include "nucleo/core/TrainingCases.h"
 #include "ServiceLog.h"
@@ -27,7 +28,9 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 #include <memory>
+#include <grp.h>
 #include <pwd.h>
+#include <vector>
 
 namespace nucleo {
 
@@ -87,6 +90,16 @@ Api::Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent)
     });
 }
 
+QJsonObject Api::withFacts(QJsonObject args, const Caller &caller)
+{
+    // "_nucleo" is the service's: what a caller sent under it goes, then the facts Nucleo vouches for are added.
+    args.remove(QStringLiteral("_nucleo"));
+    QJsonObject facts;
+    if (caller.rolesGiven) facts.insert("roles", QJsonArray::fromStringList(caller.roles));
+    if (!facts.isEmpty()) args.insert(QStringLiteral("_nucleo"), facts);
+    return args;
+}
+
 void Api::loadClients()
 {
     // clients.json (docs/api.md §2): {"clients": [{"name", "token", "user", "apps": {app: [tasks]}, "networks", "project"}]}
@@ -138,12 +151,27 @@ void Api::loadClients()
             if (trainingCase(w.toString()).isEmpty()) trainingOk = false;
             s.trainingWrite << w.toString();
         }
+        const QJsonObject screens = c.value("screens").toObject();
+        bool screensOk = true;
+        for (auto it = screens.begin(); it != screens.end(); ++it) {
+            QStringList names;
+            for (const auto &n : it.value().toArray()) {
+                if (!isSafePathPart(n.toString())) screensOk = false;
+                names << n.toString();
+            }
+            s.screens.insert(it.key(), names);
+        }
+        s.screenGroup = c.value("screen_users").toObject().value("group").toString();
+        s.trustRoles = c.value("roles").toBool();
         const QString token = c.value("token").toString();
         QString problem;
         if (s.name.isEmpty()) problem = QStringLiteral("no name");
         else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
         else if (!usersOk) problem = QStringLiteral("no \"users\" (the Unix accounts its jobs may run as)");
-        else if (s.apps.isEmpty() && s.quick.isEmpty() && !s.training()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit), no \"quick\" and no \"training\"");
+        else if (s.apps.isEmpty() && s.quick.isEmpty() && !s.training() && s.screens.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit), no \"quick\", no \"training\" and no \"screens\"");
+        else if (!screensOk) problem = QStringLiteral("an invalid screen name in \"screens\"");
+        else if (!s.screens.isEmpty() && (s.screenGroup.isEmpty() || !getgrnam(s.screenGroup.toLocal8Bit().constData())))
+            problem = QStringLiteral("\"screens\" needs \"screen_users\": {\"group\": <an existing Unix group>}");
         else if (!trainingOk) problem = QStringLiteral("\"training\" \"write\" names a case the training store does not have");
         else if (!networksOk) problem = QStringLiteral("an invalid network in \"networks\"");
         else if (s.project.isEmpty()) problem = QStringLiteral("an empty \"project\"");
@@ -194,7 +222,7 @@ void Api::submit(const QString &app, const QString &user, const Caller &caller, 
         return;
     }
     const QString task = body.value("task").toString();
-    if (caller.service) {
+    if (caller.service && caller.screen.isEmpty()) { // through a screen, its bindings decided already (docs/ui-screens.md §5.6)
         const QStringList tasks = caller.service->apps.value(app);
         if (!tasks.contains(QStringLiteral("*")) && !tasks.contains(task)) {
             fail(403, "forbidden", QStringLiteral("service client %1 may not submit task %2 of %3").arg(caller.service->name, task, app));
@@ -329,7 +357,35 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
             if (error) *error = QStringLiteral("X-Nucleo-On-Behalf-Of (the user, whose Unix account runs the job) is missing");
             return false;
         }
-        if (!s.users.contains(caller->onBehalfOf)) {
+        // X-Nucleo-Screen (docs/ui-screens.md §5.7): MFF has checked the user's page access; Nucleo checks the account is
+        // a facility user (the client's screen_users group, no system account) and, in dispatch, that the request is
+        // one the screen offers.
+        const QString screenHeader = QString::fromUtf8(req.value("x-nucleo-screen")).trimmed();
+        if (!screenHeader.isEmpty()) {
+            const QString sApp = screenHeader.section(QLatin1Char('/'), 0, 0), sName = screenHeader.section(QLatin1Char('/'), 1);
+            if (!s.screens.value(sApp).contains(sName)) {
+                if (error) *error = QStringLiteral("service client %1 may not use screen %2").arg(s.name, screenHeader);
+                return false;
+            }
+            const struct passwd *pw = getpwnam(caller->onBehalfOf.toLocal8Bit().constData());
+            const struct group *gr = getgrnam(s.screenGroup.toLocal8Bit().constData());
+            bool member = false;
+            if (pw && gr && pw->pw_uid >= 1000) {
+                int n = 64;
+                std::vector<gid_t> groups(size_t(n), 0);
+                if (getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &n) < 0) {
+                    groups.resize(size_t(n));
+                    getgrouplist(pw->pw_name, pw->pw_gid, groups.data(), &n);
+                }
+                for (int i = 0; i < n; ++i) member = member || groups[size_t(i)] == gr->gr_gid;
+            }
+            if (!member) {
+                if (error) *error = QStringLiteral("%1 is not a facility user (group %2) for screens").arg(caller->onBehalfOf, s.screenGroup);
+                return false;
+            }
+            caller->screenApp = sApp;
+            caller->screen = sName;
+        } else if (!s.users.contains(caller->onBehalfOf)) {
             if (error) *error = QStringLiteral("service client %1 may not act for %2 (its \"users\")").arg(s.name, caller->onBehalfOf);
             return false;
         }
@@ -344,6 +400,24 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
     if (m_engine->config().localMode && caller->user != m_engine->serviceUser()) {
         if (error) *error = QStringLiteral("this local Nucleo serves only %1").arg(m_engine->serviceUser());
         return false;
+    }
+    // X-Nucleo-Roles (docs/api.md §1.2): the user's MFF roles, a fact Nucleo hands to the apps only from a client
+    // trusted for it. From anyone else the header is refused, so that nobody believes it was used.
+    if (req.headers().contains("x-nucleo-roles")) {
+        if (!caller->service || !caller->service->trustRoles) {
+            if (error) *error = QStringLiteral("X-Nucleo-Roles is accepted only from a service client trusted for roles (clients.json \"roles\": true)");
+            return false;
+        }
+        static const QRegularExpression role(QStringLiteral("^[a-z0-9_]{1,32}$"));
+        const QString raw = QString::fromUtf8(req.value("x-nucleo-roles")).trimmed();
+        const QStringList list = raw.isEmpty() ? QStringList() : raw.split(QLatin1Char(','));
+        if (list.size() > 32) { if (error) *error = QStringLiteral("X-Nucleo-Roles: at most 32 roles"); return false; }
+        for (QString r : list) {
+            r = r.trimmed();
+            if (!role.match(r).hasMatch()) { if (error) *error = QStringLiteral("X-Nucleo-Roles: role names of a-z, 0-9 and _, 1 to 32 characters, comma-separated"); return false; }
+            if (!caller->roles.contains(r)) caller->roles << r;
+        }
+        caller->rolesGiven = true;
     }
     return true;
 }
@@ -483,7 +557,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     }
     if (!allowedAddress(req.remoteAddress())) { fail(403, "forbidden", QStringLiteral("address not allowed")); return; }
     if (r == QStringList{"health"} && method == QHttpServerRequest::Method::Get) {
-        reply(200, {{"status", "ok"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"api", NUCLEO_API_VERSION}});
+        reply(200, {{"status", "ok"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"api", NUCLEO_API_VERSION},
+                    {"screens", QJsonObject{{"formats", QJsonArray{screens::kFormat, screens::kFormat}}}}});
         return;
     }
     Caller caller;
@@ -495,6 +570,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     log->insert("via", caller.via);
     if (caller.service) log->insert("on_behalf_of", caller.onBehalfOf);
     if (caller.service && !caller.actor.isEmpty()) log->insert("actor", caller.actor);
+    if (caller.rolesGiven) log->insert("roles", QJsonArray::fromStringList(caller.roles));
     if (trainingRoute) {
         training(r, req, query, caller, [reply](int status, const QJsonObject &o) mutable { reply(status, o); },
                  [responder, log, timer](const QByteArray &data, const QString &type) mutable {
@@ -523,15 +599,54 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool admin = !caller.service && m_engine->isAdmin(caller.user);
     const SubmittedBy by{caller.user, caller.client, caller.host, caller.onBehalfOf, QString()};
 
+    // A service client acting for a screen (X-Nucleo-Screen): only what that screen's served bindings offer
+    // (docs/ui-screens.md §5.6); the screen's app only.
+    if (caller.service && !caller.screen.isEmpty()) {
+        log->insert("screen", caller.screenApp + QLatin1Char('/') + caller.screen);
+        const auto regIt = m_engine->apps().constFind(caller.screenApp);
+        const Registration::LoadedScreen *ls = nullptr;
+        if (regIt != m_engine->apps().constEnd()) {
+            const auto sIt = regIt->screens.constFind(caller.screen);
+            if (sIt != regIt->screens.cend()) ls = &sIt.value();
+        }
+        if (!ls) { fail(404, "not_found", QStringLiteral("no screen %1/%2").arg(caller.screenApp, caller.screen)); return; }
+        const QString sec = r.value(2);
+        bool allowed = false;
+        if (r.value(0) == QLatin1String("apps") && r.value(1) == caller.screenApp) {
+            if (GET) {
+                allowed = (sec == QLatin1String("screens") && (r.size() == 3 || caller.service->screens.value(caller.screenApp).contains(r.value(3))))
+                          || (sec == QLatin1String("events") && r.size() == 3)
+                          || (sec == QLatin1String("tasks") && (r.size() == 3 || ls->allow.tasks.contains(r.value(3))))
+                          || (sec == QLatin1String("files") && r.size() >= 5 && ls->allow.roots.contains(r.value(3)))
+                          || sec == QLatin1String("projects");
+            } else if (POST && sec == QLatin1String("quick") && !query.hasQueryItem("job")) {
+                if (r.size() == 4) allowed = ls->allow.quick.contains(r[3]);
+                else if (r.size() == 3) {
+                    allowed = body.value("requests").isArray() && !body.value("requests").toArray().isEmpty();
+                    for (const auto &q : body.value("requests").toArray()) allowed = allowed && ls->allow.quick.contains(q.toObject().value("name").toString());
+                }
+            } else if (POST && sec == QLatin1String("submit") && r.size() == 3) {
+                allowed = ls->allow.tasks.contains(body.value("task").toString());
+            }
+        }
+        if (!allowed) {
+            fail(403, "forbidden", QStringLiteral("screen %1/%2 does not offer this request").arg(caller.screenApp, caller.screen));
+            return;
+        }
+    } else if (caller.service) {
     // A service client reads, submits and cancels in its own apps; nothing else (docs/api.md §2).
-    if (caller.service) {
         const bool appsList = r.size() == 1 && r[0] == QLatin1String("apps") && GET;
         const bool ownApp = r.value(0) == QLatin1String("apps") && caller.service->apps.contains(r.value(1));
         // A quick request named for the client, in no folder or in one of the user's projects of that app (0.19.0:
         // pickers such as CREMP's atlases.list read the picked job's files from the project folder); never in a job folder.
         const bool namedQuick = r.value(0) == QLatin1String("apps") && POST && r.size() == 4 && r[2] == QLatin1String("quick")
                                 && caller.service->quick.value(r[1]).contains(r[3]) && !query.hasQueryItem("job");
-        const bool allowed = appsList || namedQuick
+        // Several of its named quick requests in one call (docs/ui-screens.md §5.3).
+        bool namedBatch = r.value(0) == QLatin1String("apps") && POST && r.size() == 3 && r[2] == QLatin1String("quick") && !query.hasQueryItem("job")
+                          && body.value("requests").isArray() && !body.value("requests").toArray().isEmpty();
+        for (const auto &q : body.value("requests").toArray())
+            namedBatch = namedBatch && caller.service->quick.value(r.value(1)).contains(q.toObject().value("name").toString());
+        const bool allowed = appsList || namedQuick || namedBatch
             || (ownApp && GET)
             || (ownApp && POST && r.size() == 3 && r[2] == QLatin1String("submit"))
             || (ownApp && POST && r.size() == 7 && r[2] == QLatin1String("projects") && r[4] == QLatin1String("jobs") && r[6] == QLatin1String("cancel"));
@@ -731,9 +846,96 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         fail(404, "not_found", QStringLiteral("no task %1").arg(r.value(3)));
         return;
     }
+    // ---- screens (docs/ui-screens.md §5.1)
+    if (section == QLatin1String("screens") && GET) {
+        if (r.size() == 3) {
+            QJsonArray list;
+            QStringList ids = reg.screens.keys();
+            ids.sort();
+            for (const QString &id : std::as_const(ids)) {
+                const QJsonObject d = reg.screens.value(id).description;
+                list.append(QJsonObject{{"screen", id}, {"title", d.value("title")}, {"top", d.value("top")}, {"hash", reg.screens.value(id).hash}});
+            }
+            reply(200, {{"format", screens::kFormat}, {"program", QJsonObject{{"name", reg.app}, {"version", reg.version}}}, {"screens", list}});
+            return;
+        }
+        const auto sIt = reg.screens.constFind(r.value(3));
+        if (sIt == reg.screens.cend()) { fail(404, "not_found", QStringLiteral("app %1 has no screen %2").arg(app, r.value(3))); return; }
+        if (r.size() == 4) {
+            const QByteArray etag = '"' + sIt->hash.toLatin1() + '"';
+            QHttpHeaders h;
+            h.append("ETag", etag);
+            h.append("Cache-Control", "no-cache");
+            log->insert("ms", double(timer.elapsed()));
+            if (req.value("if-none-match") == etag) {
+                log->insert("status", 304);
+                ServiceLog::request(*log);
+                responder->write(QByteArray(), h, Status::NotModified);
+                return;
+            }
+            const QByteArray data = QJsonDocument(QJsonObject{{"description", sIt->description}, {"bindings", sIt->bindings}, {"hash", sIt->hash}})
+                                        .toJson(QJsonDocument::Compact);
+            log->insert("status", 200);
+            log->insert("bytes", double(data.size()));
+            ServiceLog::request(*log);
+            h.append("Content-Type", "application/json");
+            responder->write(data, h, Status::Ok);
+            return;
+        }
+        if (r.size() == 6 && r[4] == QLatin1String("icons") && isSafePathPart(r[5])) {
+            QFile f(reg.screensDir + QStringLiteral("/icons/") + r[5]);
+            if (!f.open(QIODevice::ReadOnly)) { fail(404, "not_found", QStringLiteral("no icon %1").arg(r[5])); return; }
+            const QByteArray data = f.readAll();
+            log->insert("status", 200);
+            log->insert("ms", double(timer.elapsed()));
+            ServiceLog::request(*log);
+            QHttpHeaders h;
+            h.append("Content-Type", QMimeDatabase().mimeTypeForFileNameAndData(r[5], data).name().toUtf8());
+            h.append("Cache-Control", "max-age=86400");
+            responder->write(data, h, Status::Ok);
+            return;
+        }
+        fail(404, "not_found", QStringLiteral("no such path"));
+        return;
+    }
+    // ---- the app's events for screens (§5.3): long-poll, ?after=<seq>&wait=<s>&limit=<n>
+    if (section == QLatin1String("events") && r.size() == 3 && GET) {
+        m_engine->appEvents()->read(app, user, query.queryItemValue("after").toLongLong(), query.queryItemValue("wait").toInt(),
+                                    query.hasQueryItem("limit") ? query.queryItemValue("limit").toInt() : 500,
+                                    [reply](const QJsonObject &o) mutable { reply(200, o); });
+        return;
+    }
+    // ---- several quick requests in one call (§5.3): {"requests": [{"id", "name", "args"}]}, run side by side
+    if (section == QLatin1String("quick") && r.size() == 3 && POST) {
+        const QJsonArray requests = body.value("requests").toArray();
+        if (requests.isEmpty() || requests.size() > 20) { fail(400, "bad_request", QStringLiteral("\"requests\": 1 to 20 of {id, name, args}")); return; }
+        QSet<QString> ids;
+        for (const auto &q : requests) {
+            const QString id = q.toObject().value("id").toString();
+            if (id.isEmpty() || ids.contains(id)) { fail(400, "bad_request", QStringLiteral("each request needs its own \"id\"")); return; }
+            ids.insert(id);
+            if (caller.service && caller.screen.isEmpty() && !caller.service->quick.value(app).contains(q.toObject().value("name").toString())) {
+                fail(403, "forbidden", QStringLiteral("service client %1 may not call %2").arg(caller.service->name, q.toObject().value("name").toString()));
+                return;
+            }
+        }
+        auto answers = std::make_shared<QJsonObject>();
+        auto left = std::make_shared<int>(int(requests.size()));
+        for (const auto &q : requests) {
+            const QJsonObject o = q.toObject();
+            const QString id = o.value("id").toString();
+            m_engine->quick(app, user, o.value("name").toString(), withFacts(o.value("args").toObject(), caller),
+                            [reply, answers, left, id](const Result &res, const QJsonObject &out) mutable {
+                                answers->insert(id, res.ok() ? out : res.toJson());
+                                if (--*left == 0) reply(200, {{"answers", *answers}});
+                            },
+                            query.queryItemValue("project", QUrl::FullyDecoded), QString(), caller.service ? caller.actor : QString());
+        }
+        return;
+    }
     if (section == QLatin1String("quick") && r.size() == 4 && POST) {
         // ?project=<folder>[&job=J<n>]: the request runs in that folder and may write app files there.
-        m_engine->quick(app, user, r[3], body, [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
+        m_engine->quick(app, user, r[3], withFacts(body, caller), [reply, replyResult](const Result &res, const QJsonObject &out) mutable {
             if (res.ok()) reply(200, out); else replyResult(res);
         }, query.queryItemValue("project", QUrl::FullyDecoded), query.queryItemValue("job", QUrl::FullyDecoded),
            caller.service ? caller.actor : QString());
@@ -742,15 +944,28 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (section == QLatin1String("files") && r.size() >= 5 && GET) {
         // A file under one of the app's file_roots, read as the user (registration "file_roots").
         const QString rel = r.mid(4).join(QLatin1Char('/'));
-        m_engine->readAppFile(app, user, r[3], rel, [responder, log, timer, replyResult, rel](const Result &res, const QByteArray &data) mutable {
+        // ?max=256|512|1024|2048: a JPEG preview of an image (docs/ui-screens.md §5.4).
+        bool maxOk = true;
+        const int max = query.hasQueryItem("max") ? query.queryItemValue("max").toInt(&maxOk) : 0;
+        if (!maxOk || (max != 0 && max != 256 && max != 512 && max != 1024 && max != 2048)) { fail(400, "bad_request", QStringLiteral("max: 256, 512, 1024 or 2048")); return; }
+        m_engine->readAppFile(app, user, r[3], rel, [responder, log, timer, replyResult, rel, max](const Result &res, const QByteArray &data) mutable {
             if (!res.ok()) { replyResult(res); return; }
+            QByteArray body = data;
+            QByteArray type = QMimeDatabase().mimeTypeForFileNameAndData(rel, data).name().toUtf8();
+            if (max) {
+                QString why;
+                QByteArray jpeg;
+                if (!previewJpeg(data, max, &jpeg, &why)) { replyResult(Result::fail(415, "not_an_image", QStringLiteral("%1: %2").arg(rel, why))); return; }
+                body = jpeg;
+                type = "image/jpeg";
+            }
             log->insert("status", 200);
-            log->insert("bytes", double(data.size()));
+            log->insert("bytes", double(body.size()));
             log->insert("ms", double(timer.elapsed()));
             ServiceLog::request(*log);
             QHttpHeaders h;
-            h.append("Content-Type", QMimeDatabase().mimeTypeForFileNameAndData(rel, data).name().toUtf8());
-            responder->write(data, h, Status::Ok);
+            h.append("Content-Type", type);
+            responder->write(body, h, Status::Ok);
         });
         return;
     }

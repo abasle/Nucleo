@@ -48,16 +48,42 @@ A client entry with a missing field is left out, with a warning in the service l
 
 Anything else is `403`. A token is never an admin, even when its account is one.
 
+**Screens (0.21.0, `ui-screens.md` §5.6–§5.7).** A request with `X-Nucleo-Screen: <app>/<screen>` is judged by that screen instead of the rules above.
+- The client entry names the screens it may use, `"screens": {"crystaleye": ["mainwindow", "setupwindow"]}`, and the Unix group of the users it may act for there, `"screen_users": {"group": "DomainUsers"}`.
+- MFF checks the user's page access. Nucleo accepts any member of that group (no system account, uid ≥ 1000) and only what the screen's served bindings offer:
+  - its quick requests (also in a batch);
+  - its tasks to submit;
+  - its file roots;
+  - its task JSONs;
+  - the screen descriptions the entry names;
+  - the app's events and the user's projects (read).
+- Anything else is `403`; a screen the entry does not name is `401`. Requests are logged with the screen.
+
+### 1.2 The user's MFF roles (0.21.0)
+
+`X-Nucleo-Roles: developer,facility_manager`: the asking user's roles in MFF, so that a program decides what the user may do (the user's rule of 03/12/2026: features live in Nucleo and the C++ programs, not in MFF's modules).
+- **Format.** Comma-separated, at most 32 roles, each `[a-z0-9_]{1,32}`. An empty header means the roles are known and there are none. MFF's role names are passed as they are.
+- **Trust.** Accepted only from a service client whose entry has `"roles": true` (MFF's backend, with `X-Nucleo-On-Behalf-Of`). With MUNGE or from any other client the header is refused (`401`). Requests with roles are logged with them.
+- **To the program.**
+  - A quick request gets them as `QuickContext::roles`, with `QuickContext::rolesKnown` true. For every other caller `rolesKnown` is false, and the program decides with what it knows itself (a desktop window, for example).
+  - Nucleo passes them under `"_nucleo"` in the arguments, and first removes any `"_nucleo"` a caller sent.
+  - Jobs do not get roles.
+
 ## 2. Endpoints
 
 | Method | Path | Does |
 |---|---|---|
-| GET | `/health` | `{"status":"ok","version":"1.0.0","api":1}` (no auth) |
+| GET | `/health` | `{"status":"ok","version":"1.0.0","api":1,"screens":{"formats":[1,1]}}` (no auth) |
 | GET | `/apps` | registered apps: id, name, version, project_model, theme |
 | GET | `/apps/{app}/tasks` | task list (task, title, description) |
 | GET | `/apps/{app}/tasks/{task}` | the task JSON (§7.2) |
 | POST | `/apps/{app}/quick/{name}` | quick request, body = args; `?project=<folder>[&job=J<n>]` runs it in that folder (tools-guide.md §7); body up to 32 MiB (other `/apps` requests 8 MiB, the rest 256 KiB); 30 s |
-| GET | `/apps/{app}/files/{root}/{path}` | a file under the registration's `file_roots` folder `{root}`, read as the asking user (at most 256 MiB) |
+| GET | `/apps/{app}/files/{root}/{path}` | a file under the registration's `file_roots` folder `{root}`, read as the asking user (at most 256 MiB); `?max=256|512|1024|2048` gives a JPEG preview of an image (0.21.0; 16-bit greyscale stretched as in the training store) |
+| POST | `/apps/{app}/quick` | several quick requests in one call (0.21.0): `{"requests": [{"id", "name", "args"}]}`, 1–20, run side by side → `{"answers": {id: answer or {"error"}}}`; `?project=` as for one |
+| GET | `/apps/{app}/screens` | the program's screens (0.21.0, `ui-screens.md` §5.1): `{"format", "program", "screens": [{"screen", "title", "top", "hash"}]}` |
+| GET | `/apps/{app}/screens/{screen}` | `{"description", "bindings", "hash"}`, `ETag` = the hash; `If-None-Match` → `304` |
+| GET | `/apps/{app}/screens/{screen}/icons/{file}` | an icon of the screens |
+| GET | `/apps/{app}/events?after=<seq>&wait=<s>&limit=<n>` | the app's events for screens (0.21.0, `ui-screens.md` §5.3): `{"epoch", "last_seq", "gap", "entries": [{"seq", "time", "type": "event"|"job", "data"}]}`, held up to `wait` s (max 30); job entries only for the caller's own jobs |
 | GET | `/apps/{app}/config` | the app's facility settings (§7.1 `config`), read-only |
 | GET, PUT | `/apps/{app}/preferences` | the user's preferences for this app (used by `default_from_prefs`) |
 | GET | `/apps/{app}/projects` | the user's projects (`?user=` for admins) |

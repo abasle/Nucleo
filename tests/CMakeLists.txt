@@ -39,7 +39,11 @@ add_test(NAME projects COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/projects_test.p
 
 # AI training-data store (docs/training-store.md): API, agents, quick requests and jobs, against a service of this build.
 add_subdirectory(training)
+add_subdirectory(screens/app)
 add_test(NAME training COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/training_test.py ${CMAKE_BINARY_DIR})
 
 # Adopting another program's project and job folders (docs/adopt.md): nucleo --local ... adopt.
 add_test(NAME adopt COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/adopt_test.py ${CMAKE_BINARY_DIR})
+
+# Qt .ui screens (docs/ui-screens.md): nucleo-uic, the build check, the expression cases, and the serving on a local Nucleo.
+add_test(NAME screens COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/screens_test.py ${CMAKE_BINARY_DIR})

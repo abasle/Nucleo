@@ -1,0 +1,1 @@
+{"schema": 1, "task": "other", "title": "Other", "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}}, "params": []}

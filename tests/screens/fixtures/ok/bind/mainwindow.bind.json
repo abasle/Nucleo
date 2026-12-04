@@ -1,0 +1,24 @@
+{"format": 1, "kind": "bindings", "app": "uitest", "screen": "mainwindow",
+ "roots": ["wellimages"],
+ "vars": {"plate": {"default": null, "persist": true}, "well": {"default": null}, "picture": {"default": null}},
+ "reads": {
+   "wells":   {"quick": "plate.wells", "args": {"plate_id": "$plate"}, "when": "$plate != null"},
+   "records": {"quick": "plates.list", "args": {}, "refresh": {"events": ["scores.changed"], "poll_s": 0}, "large": false}
+ },
+ "widgets": {
+   "dropImage": {"custom": "ImageView", "props": {"image": {"root": "wellimages", "path": "$picture"}, "marks": "reads.records.marks"}},
+   "scoreButtonTemplate": {"repeat": {"items": "reads.records.levels", "template": "scoreButtonTemplate", "as": "level"},
+                           "key": "$level.level",
+                           "on": {"clicked": [{"quick": "score.add", "args": {"plate_id": "$plate", "level": "$level.level", "label": "level ${$level.level}"}, "writes": true},
+                                              {"set": "well", "from": "result.next_drop"}, {"refresh": "records"}]},
+                           "enabled": "$plate != null and not isEmpty(reads.wells.wells)", "role": {"danger": "$level.level == 0"}},
+   "wellCombo": {"items": "reads.wells.wells", "where": "$it.has_picture == true", "label": "well", "value": "id", "var": "well",
+                 "on": {"activated": [{"step": "well", "by": 1, "in": "reads.wells.wells", "key": "id"}]}},
+   "conditionsTable": {"rows": "reads.records.conditions", "columns": [{"key": "layer", "title": "Layer"}, {"key": "ph", "title": "pH", "format": "number:1"}], "mode": "client"},
+   "dropScoresLabel": {"shows": "reads.records.summary"},
+   "statusbar": {"shows": "reads.records.status"}
+ },
+ "actions": {
+   "actionRefresh": {"on": {"triggered": [{"refresh": "*"}]}},
+   "actionSetup": {"on": {"triggered": [{"client": "openScreen", "screen": "setupdialog", "as": "dialog"}]}}
+ }}

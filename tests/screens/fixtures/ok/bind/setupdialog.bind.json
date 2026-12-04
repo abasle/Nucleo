@@ -1,0 +1,5 @@
+{"format": 1, "kind": "bindings", "app": "uitest", "screen": "setupdialog",
+ "widgets": {
+   "tokenCombo": {"private": true, "local": true},
+   "setupButtons": {"on": {"clicked": [{"quick": "setup.save", "args": {"token": "$tokenCombo"}, "writes": true}, {"client": "closeScreen"}]}}
+ }}

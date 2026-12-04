@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="windowTitle"><string>Screen test</string></property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QVBoxLayout" name="mainLayout">
+    <item><widget class="SidePanel" name="sidePanel"/></item>
+    <item><widget class="QPushButton" name="pingButton"><property name="text"><string>Ping</string></property></widget></item>
+    <item><widget class="QLineEdit" name="nameEdit"/></item>
+    <item><widget class="QPushButton" name="saveButton"><property name="text"><string>Save</string></property></widget></item>
+    <item><widget class="QPushButton" name="runButton"><property name="text"><string>Run</string></property></widget></item>
+    <item><widget class="QTableWidget" name="itemsTable">
+     <column><property name="text"><string>Id</string></property></column>
+     <column><property name="text"><string>Label</string></property></column>
+    </widget></item>
+    <item><widget class="PictureView" name="picture"/></item>
+   </layout>
+  </widget>
+  <widget class="QStatusBar" name="statusbar"/>
+  <action name="actionRefresh"><property name="text"><string>Refresh</string></property><property name="shortcut"><string>F5</string></property></action>
+ </widget>
+ <customwidgets>
+  <customwidget><class>SidePanel</class><extends>QWidget</extends><header>sidepanel.h</header></customwidget>
+  <customwidget><class>PictureView</class><extends>QWidget</extends><header>pictureview.h</header></customwidget>
+ </customwidgets>
+</ui>

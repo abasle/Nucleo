@@ -5,6 +5,7 @@
 #include "Recorder.h"
 #include "TableIo.h"
 #include "TrainingStore.h"
+#include "AppEvents.h"
 
 #include "nucleo/core/Job.h"
 #include "nucleo/core/Project.h"
@@ -43,6 +44,8 @@ public:
     const Config &config() const { return m_config; }
     // The AI training-data store (docs/training-store.md), or null when [training] root is not set.
     TrainingStore *training() const { return m_training.get(); }
+    // Per-app events for screens (docs/ui-screens.md §5.3).
+    AppEvents *appEvents() { return &m_appEvents; }
     const QHash<QString, Registration> &apps() const { return m_apps; }
     QString serviceUser() const { return m_launcher.serviceUser(); }
     bool isAdmin(const QString &user) const { return m_config.admins.contains(user); }
@@ -210,6 +213,7 @@ private:
     QSet<QString> m_tableReads; // "<job key>#<n>" being read
     QNetworkAccessManager m_net; // service sources
     std::unique_ptr<TrainingStore> m_training;
+    AppEvents m_appEvents;
     QTimer m_trainingTimer; // the store's daily check
     QHash<QString, ProjectOp> m_ops;   // by id
     QSet<QString> m_busyProjects;      // "<user>/<folder>" with an operation running

@@ -139,6 +139,7 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - `tasks_dir` is optional: an app may have quick requests only (then `project_model` `many_jobs`, `main_task` null). With `project_model: main_job`, `main_task` must name one of its tasks.
 - `quick_requests`: the only names the API forwards (dots allowed: `plates.list`).
 - `file_roots`: read-only folders served by name, `GET /apps/<app>/files/<root>/<relative path>`, read **as the asking user** (§7).
+- `screens_dir` (0.21.0): the folder of the program's screens built by `nucleo_add_screens` (§7.1). Each screen is checked again when Nucleo loads it; one that fails is left out with a warning in the service log, and the others are served.
 - `training_cases` (0.16.0): the AI training-data cases the app's quick requests and jobs may write (`docs/training-store.md` §7).
   - A quick request calls `QuickContext::trainingWrite({...})`, applied by the service with its table writes.
   - A task calls `TaskContext::trainingWrite({...})`; the line goes to `training.jsonl` and is recorded when the job succeeds, with the outcome in `training_state.json`.
@@ -151,6 +152,25 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - Runs `<tools> quick <name> --args-stdin` as the asking user, with the arguments (JSON) on stdin, so they may be large (up to 32 MiB through the API; a 3 MiB request is tested). By hand: `<tools> quick <name> --args '<json>'`. Time limit 30 s; the answer is the JSON object printed on stdout (one line; large answers are fine, a 0.5 MB answer is tested). A new process per call (no kept-warm process; tell nucleo when a call the window waits on takes over ~300 ms of start-up).
 - No project needed. With `?project=` (and `&job=`), the request runs with cwd = that project (or job) folder and `QuickContext::dir` = it, and may write the app's own files there (an editable results table, a session state). Never `job.json`, `params.json` or any other file of `job-folder.md`.
 - Errors: `502 tools_failed` with the tools program's `error` text.
+- **For screens (0.21.0, `ui-screens.md` §4.4).** A quick request a screen uses answers `{"ok", "message", "errors": {objectName: text}, "result", "events"}`. Build it with `nucleo/tools/ScreenAnswer.h`. A refusal is an answer: return `true` with `ok: false`, not an error. The `events` go to the app's event stream so other open pages refresh. The program re-checks everything it is sent.
+- **Roles (0.21.0, `api.md` §1.2).** `QuickContext::roles` holds the asking user's MFF roles, and `QuickContext::rolesKnown` is true only when MFF sent them. Decide what a user may do in the program: the MFF module only shows it.
+
+## 7.1 Screens: the `.ui` files in MFF (0.21.0)
+
+The program's Qt Creator `.ui` files become its MFF pages (`ui-screens.md`). In CMake:
+
+```cmake
+find_package(Nucleo 0.21 REQUIRED COMPONENTS Tools)
+nucleo_add_screens(myapp_screens APP myapp VERSION ${PROJECT_VERSION}
+    REGISTRATION ${CMAKE_CURRENT_SOURCE_DIR}/myapp.json      # quick_requests and file_roots are checked against it
+    BINDINGS ${CMAKE_CURRENT_SOURCE_DIR}/src/gui/screens      # <ui base name>.bind.json
+    TASKS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tasks
+    UI src/gui/mainwindow.ui src/gui/leftpanel.ui)
+```
+
+- `nucleo-uic` converts each `.ui`, checks each binding (§4.8 of `ui-screens.md`), and writes `<screen>.screen.json`, `<screen>.bind.json` and the icons. Any error fails the build and names the widget.
+- They are installed to `share/<app>/screens` (`DESTINATION` to change it). The registration's `screens_dir` names that folder.
+- By hand: `nucleo-uic --app … --version … --registration … --bindings … --out … file.ui…`. `nucleo-uic --test-expressions <cases.json>` runs expression cases (the shared file is `share/doc/nucleo/expressions.json`).
 
 ## 8. Secrets
 

@@ -1,0 +1,15 @@
+{"format": 1, "kind": "bindings", "app": "screentest", "screen": "main",
+ "roots": ["pics"],
+ "vars": {"item": {"default": null, "persist": true}},
+ "reads": {"items": {"quick": "items", "args": {}, "refresh": {"events": ["screentest.pinged"]}}},
+ "widgets": {
+   "pingButton": {"on": {"clicked": [{"quick": "ping", "args": {"item": "$item"}}]}},
+   "nameEdit": {"local": true},
+   "saveButton": {"on": {"clicked": [{"quick": "refuse", "args": {"name": "$nameEdit"}, "writes": true}]}},
+   "runButton": {"on": {"clicked": [{"submit": "noop", "params": {}}]}, "enabled": "$item != null"},
+   "itemsTable": {"rows": "reads.items.result.items", "columns": [{"key": "id", "title": "Id"},
+                  {"key": "label", "title": "Label", "editor": {"kind": "text", "on": {"changed": [{"quick": "ping", "args": {"id": "$row.id", "label": "$value"}}]}}}]},
+   "picture": {"custom": "ImageView", "props": {"image": {"root": "pics", "path": "a.png"}}},
+   "statusbar": {"shows": "reads.items.message"}
+ },
+ "actions": {"actionRefresh": {"on": {"triggered": [{"refresh": "*"}]}}}}

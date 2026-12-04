@@ -3,9 +3,11 @@
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Version.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
 
 namespace nucleo {
@@ -47,6 +49,7 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
     r.nucleoMinVersion = o.value("nucleo_min_version").toString();
     r.toolsProgram = absolute(o.value("tools_program").toString());
     r.tasksDir = absolute(o.value("tasks_dir").toString());
+    r.screensDir = absolute(o.value("screens_dir").toString());
     r.projectModel = o.value("project_model").toString();
     r.mainTask = o.value("main_task").toString();
     for (const auto &q : o.value("quick_requests").toArray()) r.quickRequests << q.toString();
@@ -201,8 +204,63 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
         if (error) *error = QStringLiteral("%1: project_model main_job needs main_task naming one of its tasks").arg(path);
         return false;
     }
+    loadScreens(&r);
     *out = r;
     return true;
+}
+
+void Registration::loadScreens(Registration *r)
+{
+    if (r->screensDir.isEmpty()) return;
+    const QDir dir(r->screensDir);
+    if (!dir.exists()) { r->screenErrors << QStringLiteral("screens_dir %1 does not exist").arg(r->screensDir); return; }
+    QList<screens::Screen> list;
+    QHash<QString, QJsonObject> bindings;
+    for (const QString &f : dir.entryList({QStringLiteral("*.screen.json")}, QDir::Files, QDir::Name)) {
+        const QString id = f.chopped(int(qstrlen(".screen.json")));
+        QJsonObject d, b;
+        QString e;
+        if (!readJsonObject(dir.filePath(f), &d, &e)) { r->screenErrors << e; continue; }
+        if (d.value("format").toInt() != screens::kFormat || d.value("kind").toString() != QLatin1String("screen")
+            || d.value("app").toString() != r->app || d.value("screen").toString() != id) {
+            r->screenErrors << QStringLiteral("%1: not a format %2 screen of %3 named %4").arg(f).arg(screens::kFormat).arg(r->app, id);
+            continue;
+        }
+        if (QFileInfo::exists(dir.filePath(id + QStringLiteral(".bind.json")))) {
+            if (!readJsonObject(dir.filePath(id + QStringLiteral(".bind.json")), &b, &e)) { r->screenErrors << e; continue; }
+            bindings.insert(id, b);
+        }
+        screens::Screen s;
+        s.id = id;
+        s.formClass = d.value("form_class").toString();
+        s.description = d;
+        list << s;
+    }
+    // The same check as at build time, against this registration (a file edited by hand after the build is caught).
+    screens::ProgramInfo p;
+    p.app = r->app;
+    p.quickRequests = r->quickRequests;
+    p.tasks = r->tasks.keys();
+    p.fileRoots = r->fileRoots.keys();
+    screens::Messages m;
+    screens::checkBindings(list, bindings, p, &m);
+    QHash<QString, QJsonObject> descriptions;
+    for (const screens::Screen &s : std::as_const(list)) descriptions.insert(s.id, s.description);
+    for (const screens::Screen &s : std::as_const(list)) {
+        QStringList own;
+        for (const QString &x : std::as_const(m.errors))
+            if (x.startsWith(s.id + QStringLiteral(".bind.json"))) own << x;
+        if (!own.isEmpty()) { r->screenErrors << own; continue; }
+        LoadedScreen ls;
+        ls.description = s.description;
+        ls.bindings = bindings.value(s.id);
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(QJsonDocument(ls.description).toJson(QJsonDocument::Compact));
+        h.addData(QJsonDocument(ls.bindings).toJson(QJsonDocument::Compact));
+        ls.hash = QString::fromLatin1(h.result().toHex());
+        ls.allow = screens::allowList(s.id, descriptions, bindings);
+        r->screens.insert(s.id, ls);
+    }
 }
 
 }

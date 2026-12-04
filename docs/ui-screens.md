@@ -1,6 +1,22 @@
 # Qt `.ui` screens in MFF — design (draft for the user's approval)
 
-The user's answers so far (03/12/2026, via master): questions 1, 2, 4, 5 and 6 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully.
+The user's answers so far (03/12/2026, via master): questions 1, 2, 4, 5 and 6 (§13), question 3 decided by master, and the rule that pages follow MFF's CSS while each window's organisation, button places and actions are ported faithfully. Approved by the user on 03/12/2026 ("we can try crystaleye").
+
+**UI only (the user's rule, 03/12/2026).** The MFF modules crystaleye, guidamx, scouteum, cremp and temcontrol are UI only, as much as possible. Every feature lives in Nucleo and the matching C++ program, never in the MFF module:
+- the bindings name only reads, steps and the renderer's own client actions (§4.2);
+- what a user may do is the program's decision, made from the facts Nucleo gives it, such as the user's MFF roles (`api.md` §1.2);
+- a module registers only its screens and the components that draw custom widgets.
+
+**Built (0.21.0, phase 1):**
+- `nucleo-uic` and `nucleo_add_screens`;
+- `screens_dir` and the screen routes;
+- the client's screen rules and the MFF roles;
+- the batch quick call;
+- the app event stream;
+- `?max=` previews;
+- `ScreenAnswer`.
+
+Tested by `tests/screens_test.py`.
 
 DESIGN ONLY: nothing is built until the user approves it. This follows the user's decision of 03/12/2026 (via master) and the brief `ui-converter-brief.md`.
 
@@ -199,6 +215,18 @@ Written by the program's session, checked at build time, served with the descrip
 | `context` | A right-click menu: `[{"text": "Copy", "steps": [{"client": "copy", "from": "selection"}]}]`. guida-MX's results-table Copy and CREMP's "Remove selected" are this case. |
 | `task_form` | A task's parameter form drawn from its task JSON (`GET /apps/{app}/tasks/{task}`), by the renderer's built-in form: `{"task": "$task", "project": "$project", "job": "$job", "read_only": "…"}`. CREMP's window builds its form in C++ with no `.ui`, from its own older copies of 4 task files compiled into the window (`resources/tasks_json/`), not from the task JSON Nucleo loads (cremp, 03/12/2026). The page uses Nucleo's task JSON, so it follows what Nucleo validates and runs. |
 | `private` | Never publish this widget's static text or items (above, §2). |
+| `page` | The page a QStackedWidget or QTabWidget shows: an expression giving the page's objectName or index. A `var` on the same widget keeps the user's tab. |
+| `none` | A combo box's empty first entry, with this label (its value is null). |
+| `multi`, `value` | Item views: several rows may be selected (the `var` then holds a list), and the row field kept as the selection's value. |
+| `sort_var`, `filter` | Item views: the var that keeps the user's sort column and direction (persist it to keep it), and an expression whose text filters the rows on all columns (`"$filterEdit"`). |
+| `tree` | A QTreeWidget drawn from flat rows: `{"key": "id", "parent": "parent_id"}`. |
+| `var_key`, `default_item` | On a repeated check box: `var` holds the list of ticked items' keys, `var_key` is the item's key (`"$model.id"`), and `default_item: true` ticks items not seen before. |
+| `colour`, `colour_swatch` | A colour that is **data from the program** (for example a score level's colour set in CrystalEye's Setup) on a button, or as a small swatch. It is never a Qt stylesheet colour. |
+| `image` | A picture on a label or button: `{"root": "<file root>", "path": <expr>, "max": 256}` (§5.4). |
+| `format` | `date`, `datetime` (shown dd/MM/yyyy), `number[:n]`, `bytes`, `percent`, `text`, or `html` (rich text from the program, sanitised by the renderer). |
+| `editor` (in `columns`) | An editable cell: `{"kind": "text"|"number"|"colour"|"choice"|"check", "items", "label", "value", "enabled", "on": {"changed": [steps]}}`; in its expressions and steps `$row` is the row and `$value` the new value. |
+
+In the steps of a widget's events, `$item` is the item chosen (combo box, list or table row). A custom widget's component names its own events, for example `clicked_at`, and their data is `$event`. `in` takes any list: `$model.id in $models`.
 | `local` | Pure page state with no Nucleo call (a filter box, a tab). |
 | `unsupported` | Not drawn in MFF, with the reason (a Qt-only tool). |
 
@@ -212,7 +240,11 @@ Steps run in order. A step that fails stops the list, and its errors are shown (
 - `{"step": "<var>", "by": 1, "in": "<list path>", "key": "<field>"}`: the next or previous item of a list, stopping at the ends. `"wrap": true` makes it wrap around. CrystalEye's previous/next well and drop steppers use this. `"is_first"` and `"is_last"` of the same step can be used in expressions: `first($well, reads.wells.wells, "id")`, `last(...)`.
 - `{"refresh": "<read>"}`, or `"*"` for every read.
 - `{"confirm": "<text>"}`: core's confirm dialog. Cancelling stops the list.
-- `{"client": "<action>", …}`: a client-only action a module registered (`openScreen`, `closeScreen`, `copy`, `download`, `pickServerFolder`).
+- `{"toggle": "<var>"}` flips a true/false var; with `"value": <expr>` it adds that value to a list var, or removes it if present.
+- `{"client": "<action>", …}`: one of the renderer's own actions; a module adds none (UI only).
+  - Actions: `openScreen` (`"screen"`, `"as": "dialog"|"tab"`), `closeScreen`, `copy`, `download`, `pickServerFolder`.
+  - `play`: `{"client": "play", "step": <var>, "in": <list>, "key": <field>, "every_ms": 800, "running": <var>}` steps the var through the list on a timer while `running` is true (CrystalEye's history Play).
+  - `stop`.
 
 Arguments are expressions or literals. `${…}` inside a string builds text, e.g. `"P${$plate}"`.
 
@@ -232,12 +264,12 @@ not     := "not" not | cmp
 cmp     := sum (("=="|"!="|"<"|">"|"<="|">=") sum | "in" list)?
 sum     := atom
 atom    := "$"name | "$it" ("." name)* | path | number | string | "true" | "false" | "null" | "(" expr ")" | func
-path    := ("reads"|"state"|"lease"|"vars") ("." name | "[" number "]")*
+path    := ("reads"|"state"|"lease"|"vars"|"program") ("." name | "[" number "]")*
 func    := ("isEmpty"|"count"|"len"|"first"|"last") "(" expr ("," expr)* ")"
 list    := "[" (expr ("," expr)*)? "]"
 ```
 
-An expression with a path that does not resolve is false, and its widget shows empty.
+An expression with a path that does not resolve is false, and its widget shows empty. `program.version` and `program.name` come from the screen description, for example a version label.
 
 The case file carries `"grammar": 1`. Nucleo owns it. Each new version goes to mff-core as a file in the shared notes, with its sha256; core vendors a copy and checks the hash.
 
@@ -355,14 +387,15 @@ Warnings, which do not stop the build: absolute geometry, `<connections>`, and a
 ### 5.3 Reads, steps and events (mff-core §8, questions 2–4)
 
 - **Reads** are quick requests, as now. To read several keys in one round trip, Nucleo adds a batch: `POST /apps/{app}/quick` with `{"requests": [{"id": "plates", "name": "plates.list", "args": {}}, …]}`.
-  - One tools process runs them in order: `<tools> quick-batch`, a new `nucleo-tools` command, so every app gets it by rebuilding against the new SDK.
-  - The answer is `{"answers": {"plates": <answer or {"error"}>, …}}`. The usual limits apply: 30 s and 32 MiB.
+  - Built in 0.21.0: Nucleo runs them side by side, each as any quick request (one tools process each), at most 20 per call. A single process for a whole batch (a `quick-batch` command) is not built. It will be considered if measured start-up times call for it.
+  - The answer is `{"answers": {"plates": <answer or {"error"}>, …}}`. The usual limits apply to each: 30 s and 32 MiB.
   - Instruments: `GET /instruments/{name}/state` (the whole snapshot); the bindings pick paths in it.
 - **Steps** need no new command route. A quick request, a job submit (`POST /apps/{app}/submit`) or an instrument command (`POST /instruments/{name}/commands`) answers the §4.4 object.
 - **Events.**
   - **Apps:** Nucleo keeps a per-app event stream with the same shape as an instrument's: `GET /apps/{app}/events?after=<seq>&wait=<s>`, a long-poll that resumes from `seq`. Entries come from:
     - the `events` of every action's answer;
-    - job changes in that app: `{"type": "job", "project", "job", "state"}`.
+    - job changes in that app: `{"type": "job", "project", "job", "task", "state"}`, shown only to the job's user.
+  - The stream is kept in memory, the last 10 000 entries per app. A Nucleo restart changes `epoch`, and pages then read again.
   - **Instruments:** the existing `GET /instruments/{name}/stream?after=&wait=` (replies, events, state, lease).
   - Core turns either into its one SSE connection per open screen. The resume token is `seq`, with `epoch` telling a reset.
   - Agreed with mff-core: one upstream long-poll per user and app, with that user's `X-Nucleo-On-Behalf-Of`, fanned out to that user's open screens only, never shared between users. On an `epoch` change core re-reads every read.
@@ -558,17 +591,19 @@ What the two inventories show for the design:
 
 ## 12. Phases (after the user's approval)
 
-1. **Nucleo:**
-   - `nucleo-uic` (converter and check), with golden tests;
+1. **Nucleo (done in 0.21.0):**
+   - `nucleo-uic` (converter and check) and `nucleo_add_screens`;
    - `screens_dir` and the screen routes;
-   - the batch quick call and `nucleo-tools` `quick-batch`;
+   - the batch quick call;
    - the per-app event stream;
    - `?max=` on file routes;
-   - `ScreenAnswer` in `nucleo-tools`.
+   - `ScreenAnswer`;
+   - the client's screen rules (§5.6, §5.7);
+   - the MFF roles (`api.md` §1.2).
 
    **mff-core:** its spike, then its routes and `ScreenHost`.
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
-3. **guida-MX, CREMP:** new classes and custom widgets only. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
+3. **guida-MX, CREMP:** new classes and custom widgets only, plus job action steps (cancel, hold, rerun, delete, copy) for CREMP's job cards: not in format 1 yet. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
 4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).
 
 ## 13. Questions for the user

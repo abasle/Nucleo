@@ -191,8 +191,14 @@ int ToolsProgram::quick(const QString &name, const QString &argsJson, const QStr
     QJsonObject result;
     QString error;
     const struct passwd *pw = getpwuid(getuid());
-    const QuickContext ctx{dir, qEnvironmentVariable("NUCLEO_APP_CONFIG"), pw ? QString::fromLocal8Bit(pw->pw_name) : QString(),
-                           QDir::homePath() + QStringLiteral("/.config/nucleo/") + m_app};
+    QuickContext ctx{dir, qEnvironmentVariable("NUCLEO_APP_CONFIG"), pw ? QString::fromLocal8Bit(pw->pw_name) : QString(),
+                     QDir::homePath() + QStringLiteral("/.config/nucleo/") + m_app};
+    // Facts the service adds about the request (never sent by a caller: the service removes them first).
+    const QJsonObject facts = args.take(QStringLiteral("_nucleo")).toObject();
+    if (facts.value("roles").isArray()) {
+        ctx.rolesKnown = true;
+        for (const auto &r : facts.value("roles").toArray()) ctx.roles << r.toString();
+    }
     if (!(*it)(ctx, args, &result, &error)) {
         printJson({{"error", error}});
         return TaskFailed;

@@ -1,0 +1,8 @@
+{"format": 1, "kind": "bindings", "app": "uitest", "screen": "leftpanel",
+ "vars": {"filter": {"default": "", "persist": true}},
+ "reads": {"plates": {"quick": "plates.list", "args": {"filter": "$filter"}}},
+ "widgets": {
+   "plateCombo": {"items": "reads.plates.plates", "label": "barcode", "value": "id", "var": "plate"},
+   "modelTemplate": {"repeat": {"items": "reads.plates.models", "template": "modelTemplate", "as": "model"}, "local": true},
+   "filterEdit": {"var": "filter"}
+ }}

@@ -2,6 +2,27 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.21.0 (03/12/2026)
+
+Added: Qt `.ui` screens in MFF, phase 1 (`docs/ui-screens.md`, approved by the user on 03/12/2026).
+- **`nucleo-uic`** (Qt Core only) converts a program's `.ui` files into screen descriptions (format 1) and checks their bindings.
+  - **Kept:** layouts, includes of promoted widgets that have their own `.ui`, menus, actions, icons from `.qrc`.
+  - **Dropped:** all Qt styling.
+  - **Refused:** unknown classes, credential-like text unless the widget is `private`, and unbound widgets, Qt default names, bad references and expressions.
+- **`nucleo_add_screens()`** builds and installs a program's screens in CMake. `nucleo-uic --test-expressions` runs the shared expression cases (`expressions.json`, grammar 1, installed with the docs).
+- **Serving.**
+  - Registration `screens_dir`; each screen is checked again when loaded, and one that fails is left out with a warning.
+  - `GET /apps/{app}/screens`, `…/screens/{screen}` (ETag, 304) and `…/icons/{file}`; `/health` gives `screens.formats`.
+- **Clients with `X-Nucleo-Screen`.**
+  - The entry's `"screens"` and `"screen_users": {"group"}`: any facility user of that group, only what the screen's served bindings offer.
+  - Logged with the screen.
+- **`X-Nucleo-Roles`** (`api.md` §1.2): the user's MFF roles, only from a client with `"roles": true`. Quick requests get `QuickContext::roles` and `rolesKnown`.
+- **`POST /apps/{app}/quick`** runs up to 20 quick requests side by side.
+- **`GET /apps/{app}/events`**: the app's event stream (long-poll), fed by answers' `events` and by job changes (shown to the job's user).
+- **`?max=`** gives JPEG previews on file routes.
+- **`nucleo/tools/ScreenAnswer.h`.**
+- **Tests:** `tests/screens_test.py`, 73 checks.
+
 ## 0.20.0 (02/12/2026)
 
 Added to the training store (asked by mff-ai for the user's crystal-volume plan of 02/12/2026):

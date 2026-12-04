@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>SidePanel</class>
+ <widget class="QWidget" name="SidePanel">
+  <layout class="QVBoxLayout" name="sideLayout">
+   <item><widget class="QComboBox" name="itemCombo"/></item>
+  </layout>
+ </widget>
+</ui>

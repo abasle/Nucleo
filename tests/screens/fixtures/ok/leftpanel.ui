@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>LeftPanel</class>
+ <widget class="QWidget" name="LeftPanel">
+  <layout class="QVBoxLayout" name="leftLayout">
+   <item><widget class="QComboBox" name="plateCombo"/></item>
+   <item><widget class="QCheckBox" name="modelTemplate"><property name="text"><string>model</string></property></widget></item>
+   <item><widget class="QLineEdit" name="filterEdit"><property name="placeholderText"><string>Filter</string></property></widget></item>
+  </layout>
+ </widget>
+</ui>

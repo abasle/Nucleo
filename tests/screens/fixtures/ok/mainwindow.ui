@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>1800</width><height>1100</height></rect></property>
+  <property name="windowTitle"><string>Test viewer</string></property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QHBoxLayout" name="mainLayout" stretch="0,1">
+    <property name="spacing"><number>6</number></property>
+    <property name="leftMargin"><number>4</number></property>
+    <item>
+     <widget class="LeftPanel" name="leftPanel">
+      <property name="minimumSize"><size><width>300</width><height>0</height></size></property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QSplitter" name="splitter">
+      <property name="orientation"><enum>Qt::Vertical</enum></property>
+      <widget class="QTabWidget" name="viewTabs">
+       <property name="currentIndex"><number>0</number></property>
+       <widget class="QWidget" name="tabDrop">
+        <attribute name="title"><string>Drop</string></attribute>
+        <layout class="QGridLayout" name="dropGrid" rowstretch="0,1" columnstretch="1,0">
+         <item row="0" column="0" colspan="2">
+          <widget class="ImageView" name="dropImage"/>
+         </item>
+         <item row="1" column="0">
+          <widget class="QPushButton" name="scoreButtonTemplate">
+           <property name="text"><string>0</string></property>
+          </widget>
+         </item>
+         <item row="1" column="1" alignment="Qt::AlignRight|Qt::AlignVCenter">
+          <spacer name="dropSpacer">
+           <property name="orientation"><enum>Qt::Horizontal</enum></property>
+           <property name="sizeType"><enum>QSizePolicy::Expanding</enum></property>
+           <property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property>
+          </spacer>
+         </item>
+        </layout>
+       </widget>
+       <widget class="QWidget" name="tabInfo">
+        <attribute name="title"><string>Information</string></attribute>
+        <layout class="QFormLayout" name="infoForm">
+         <item row="0" column="0"><widget class="QLabel" name="wellLabel"><property name="text"><string>Well</string></property><property name="buddy"><cstring>wellCombo</cstring></property></widget></item>
+         <item row="0" column="1"><widget class="QComboBox" name="wellCombo"><item><property name="text"><string>A1</string></property></item><item><property name="text"><string>A2</string></property></item></widget></item>
+         <item row="1" column="0" colspan="2"><widget class="QTableWidget" name="conditionsTable">
+          <property name="styleSheet"><string notr="true">color: red;</string></property>
+          <column><property name="text"><string>Layer</string></property></column>
+          <column><property name="text"><string>pH</string></property></column>
+         </widget></item>
+        </layout>
+       </widget>
+      </widget>
+      <widget class="QLabel" name="dropScoresLabel"><property name="font"><font><bold>true</bold></font></property></widget>
+     </widget>
+    </item>
+   </layout>
+  </widget>
+  <widget class="QMenuBar" name="menubar">
+   <widget class="QMenu" name="menuTools">
+    <property name="title"><string>Tools</string></property>
+    <addaction name="actionRefresh"/>
+    <addaction name="separator"/>
+    <addaction name="actionSetup"/>
+   </widget>
+   <addaction name="menuTools"/>
+  </widget>
+  <widget class="QStatusBar" name="statusbar"/>
+  <action name="actionRefresh">
+   <property name="icon"><iconset resource="res.qrc"><normaloff>:/icons/refresh.svg</normaloff></iconset></property>
+   <property name="text"><string>Refresh Plate Data</string></property>
+   <property name="shortcut"><string>F5</string></property>
+  </action>
+  <action name="actionSetup"><property name="text"><string>Setup...</string></property></action>
+ </widget>
+ <customwidgets>
+  <customwidget><class>ImageView</class><extends>QGraphicsView</extends><header>imageview.h</header></customwidget>
+  <customwidget><class>LeftPanel</class><extends>QWidget</extends><header>leftpanel.h</header><container>1</container></customwidget>
+ </customwidgets>
+ <tabstops><tabstop>wellCombo</tabstop><tabstop>conditionsTable</tabstop></tabstops>
+ <resources><include location="res.qrc"/></resources>
+ <connections/>
+</ui>

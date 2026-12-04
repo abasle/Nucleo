@@ -1,0 +1,2 @@
+{"format": 1, "kind": "bindings", "app": "screentest", "screen": "side",
+ "widgets": {"itemCombo": {"items": "reads.items.result.items", "label": "label", "value": "id", "var": "item"}}}

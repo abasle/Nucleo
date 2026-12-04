@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Nucleo VERSION 0.20.0 LANGUAGES CXX)
+project(Nucleo VERSION 0.21.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ if(NUCLEO_BUILD_SERVICE)
     include(cmake/MariaDbDriver.cmake)
     include(cmake/ImageFormats.cmake)
     add_subdirectory(src/core)
+    add_subdirectory(src/uic)
     add_subdirectory(src/tools)
     add_subdirectory(src/run)
     add_subdirectory(src/engine)
@@ -89,7 +90,7 @@ if(NUCLEO_BUILD_SERVICE)
     # The service loads plugins only from its own folder (also "nucleo --local" on a workstation).
     install(FILES $<TARGET_FILE:Qt6::QSQLiteDriverPlugin> DESTINATION ${CMAKE_INSTALL_LIBDIR}/nucleo/plugins/sqldrivers)
     # Documentation for the app sessions, who build against the installed Nucleo (design §16 Q5).
-    install(FILES docs/tools-guide.md docs/gui-guide.md docs/api.md docs/job-folder.md docs/design.md docs/ai-link.md docs/app-tables.md docs/training-store.md docs/adopt.md
+    install(FILES docs/tools-guide.md docs/gui-guide.md docs/api.md docs/job-folder.md docs/design.md docs/ai-link.md docs/app-tables.md docs/training-store.md docs/adopt.md docs/ui-screens.md tests/screens/expressions.json
                   CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/nucleo)
     # A complete app built against the installed Nucleo (tools program, registration, window): the example to copy.
     install(DIRECTORY examples/app/ DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/nucleo/examples/app)
@@ -102,4 +103,4 @@ configure_package_config_file(cmake/NucleoConfig.cmake.in
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/NucleoConfigVersion.cmake
     VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/NucleoConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/NucleoConfigVersion.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Nucleo)
+    cmake/NucleoScreens.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Nucleo)

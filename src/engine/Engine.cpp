@@ -39,6 +39,11 @@ Engine::Engine(Config config, QObject *parent)
     connect(&m_sampleTimer, &QTimer::timeout, this, &Engine::sampleLocal);
     connect(&m_tablesTimer, &QTimer::timeout, this, &Engine::tablesTick);
     connect(&m_heartbeat, &QTimer::timeout, this, &Engine::heartbeat);
+    // Screens follow job changes through the app's event stream; each entry is shown only to the job's user.
+    connect(this, &Engine::jobChanged, this, [this](const Job &j) {
+        m_appEvents.publish(j.app, QStringLiteral("job"), j.user,
+                            {{"project", j.project}, {"job", j.name}, {"task", j.task}, {"state", toString(j.state)}});
+    });
     connect(&m_trainingTimer, &QTimer::timeout, this, [this] {
         if (m_training) qInfo().noquote() << "training store check:" << QJsonDocument(m_training->check()).toJson(QJsonDocument::Compact);
     });
@@ -68,6 +73,8 @@ bool Engine::loadApps(QString *error)
                 return false;
             }
             qInfo().noquote() << "registered app" << r.app << r.version << "with" << r.tasks.size() << "tasks from" << r.sourceFile;
+            if (!r.screensDir.isEmpty()) qInfo().noquote() << "app" << r.app << "screens:" << QStringList(r.screens.keys()).join(QLatin1Char(','));
+            for (const QString &se : std::as_const(r.screenErrors)) qWarning().noquote() << "app" << r.app << "screen left out:" << se;
             for (const QString &se : std::as_const(r.skillErrors)) qWarning().noquote() << "AI skill left out:" << se;
             m_apps.insert(r.app, r);
         }
@@ -926,9 +933,17 @@ Result Engine::deleteJob(const QString &app, const QString &user, const QString 
     return {};
 }
 
-void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone done,
+void Engine::quick(const QString &app, const QString &user, const QString &name, const QJsonObject &args, QuickDone doneIn,
                    const QString &folder, const QString &jobName, const QString &actor)
 {
+    // The "events" an answer names (docs/ui-screens.md §4.4) go to the app's event stream, so other open pages refresh.
+    QuickDone done = [this, app, doneIn](const Result &r, const QJsonObject &a) {
+        if (r.ok())
+            for (const auto &ev : a.value("events").toArray())
+                if (ev.isString() && !ev.toString().isEmpty() && ev.toString().size() <= 128)
+                    m_appEvents.publish(app, QStringLiteral("event"), QString(), {{"name", ev.toString()}});
+        doneIn(r, a);
+    };
     const Registration *reg = nullptr;
     if (Result r = appFor(app, user, &reg); !r.ok()) { done(r, {}); return; }
     if (!reg->quickRequests.contains(name)) {

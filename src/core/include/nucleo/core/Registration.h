@@ -2,6 +2,7 @@
 #include "nucleo/core/AppTable.h"
 #include "nucleo/core/Skill.h"
 #include "nucleo/core/TaskSpec.h"
+#include "nucleo/core/UiScreens.h"
 
 #include <QHash>
 #include <QJsonObject>
@@ -34,6 +35,17 @@ struct Registration {
     QHash<QString, QJsonArray> quickTableInputs;
     // training_cases: the AI training-data cases its quick requests and jobs may write (docs/training-store.md §7).
     QStringList trainingCases;
+    // screens_dir (docs/ui-screens.md §5.1): the program's screens, built by nucleo-uic. Each one loaded is checked as
+    // at build time; one that fails is left out with its reason (screenErrors), the others are served.
+    struct LoadedScreen {
+        QJsonObject description;
+        QJsonObject bindings;
+        QString hash;               // sha256 of the description and bindings: the ETag
+        screens::AllowList allow;   // what a client using this screen may call (§5.6)
+    };
+    QString screensDir;
+    QHash<QString, LoadedScreen> screens;
+    QStringList screenErrors;
     const AppTable *appTable(const QString &name) const;
     QJsonObject raw;
     QHash<QString, TaskSpec> tasks;
@@ -46,6 +58,10 @@ struct Registration {
     // Reads the file and every <tasks_dir>/*.json (or, for "ai", every skill in skills_dirs).
     // Relative paths are taken from the file's folder.
     static bool load(const QString &path, Registration *out, QString *error);
+
+private:
+    static void loadScreens(Registration *r);
+public:
 };
 
 // Compares dotted versions; returns <0, 0, >0.

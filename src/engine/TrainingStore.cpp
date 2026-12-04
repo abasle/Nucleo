@@ -1,4 +1,5 @@
 #include "TrainingStore.h"
+#include "ImagePreview.h"
 
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Time.h"
@@ -126,37 +127,6 @@ QString extOf(const QString &type)
     return QStringLiteral("tif");
 }
 
-// A 16-bit greyscale image as 8 bits, stretched from its 2nd to its 98th percentile (§4.2).
-QImage stretch16(const QImage &in)
-{
-    std::vector<quint64> hist(65536, 0);
-    for (int y = 0; y < in.height(); ++y) {
-        const auto *row = reinterpret_cast<const quint16 *>(in.constScanLine(y));
-        for (int x = 0; x < in.width(); ++x) ++hist[row[x]];
-    }
-    const quint64 total = quint64(in.width()) * quint64(in.height());
-    const quint64 lowCount = total * 2 / 100, highCount = total * 98 / 100;
-    int lo = 0, hi = 65535;
-    quint64 cum = 0;
-    bool haveLo = false;
-    for (int v = 0; v < 65536; ++v) {
-        cum += hist[size_t(v)];
-        if (!haveLo && cum > lowCount) { lo = v; haveLo = true; }
-        if (cum >= highCount) { hi = v; break; }
-    }
-    if (hi <= lo) hi = lo + 1;
-    QImage out(in.width(), in.height(), QImage::Format_Grayscale8);
-    const double scale = 255.0 / double(hi - lo);
-    for (int y = 0; y < in.height(); ++y) {
-        const auto *row = reinterpret_cast<const quint16 *>(in.constScanLine(y));
-        uchar *o = out.scanLine(y);
-        for (int x = 0; x < in.width(); ++x) {
-            const double v = (double(row[x]) - lo) * scale;
-            o[x] = uchar(std::clamp(v, 0.0, 255.0));
-        }
-    }
-    return out;
-}
 } // namespace
 
 struct TrainingStore::Prepared {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ExtraDialog</class>
+ <widget class="QDialog" name="ExtraDialog">
+  <layout class="QVBoxLayout" name="extraLayout">
+   <item><widget class="QPushButton" name="otherButton"><property name="text"><string>Other</string></property></widget></item>
+  </layout>
+ </widget>
+</ui>

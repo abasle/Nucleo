@@ -17,6 +17,12 @@ struct QuickContext {
     QString appConfig;  // the registration's "config" file (NUCLEO_APP_CONFIG), else empty
     QString user;       // the user it runs as
     QString userAppDir; // $HOME/.config/nucleo/<app>: the user's own settings and secrets (TaskContext::userAppDir)
+    // The asking user's roles in MFF (developer, administrator, facility_manager, ...), from X-Nucleo-Roles. Nucleo
+    // passes them only from a service client its clients.json trusts for roles (MFF's backend) and drops any a caller
+    // put in the arguments (docs/api.md §1.2). rolesKnown is false for every other caller (a desktop window, a
+    // client not trusted for roles, a run by hand): the program then decides with what it knows itself.
+    QStringList roles;
+    bool rolesKnown = false;
 
     // App tables (docs/app-tables.md §3.2, §4.2). Rows the service read before the request (quick_table_inputs),
     // by "as" (or table) name; empty when the read matched nothing.

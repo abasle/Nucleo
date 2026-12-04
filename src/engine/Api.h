@@ -30,6 +30,11 @@ struct ServiceClient {
     bool trainingReview = false;
     QStringList trainingWrite;
     bool training() const { return trainingRead || trainingReview || !trainingWrite.isEmpty(); }
+    // "screens" and "screen_users" (docs/ui-screens.md §5.6, §5.7): app -> the screens it may use, with
+    // X-Nucleo-Screen; the on-behalf-of user must then be in this Unix group (MFF decides who has the page).
+    QHash<QString, QStringList> screens;
+    QString screenGroup;
+    bool trustRoles = false; // "roles": true: its X-Nucleo-Roles are passed to the apps (docs/api.md §1.2)
 };
 
 // Who is asking (design §11.1).
@@ -41,6 +46,9 @@ struct Caller {
     QString onBehalfOf;                     // X-Nucleo-On-Behalf-Of (service clients)
     QString actor;                          // X-Nucleo-Actor (service clients): the person who acts; recorded only
     const ServiceClient *service = nullptr; // set for a service token
+    QString screenApp, screen;              // X-Nucleo-Screen <app>/<screen> (service clients): the screen asking
+    QStringList roles;                      // X-Nucleo-Roles from a client trusted for roles
+    bool rolesGiven = false;
 };
 
 // The web API, /api/v1 (design §11.2), on Qt HTTP Server. One dispatcher routes every path.
@@ -59,6 +67,8 @@ private:
     // Agent request signature (docs/instruments.md §6).
     bool verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error);
     void loadClients();
+    // A quick request's arguments with the facts Nucleo hands to the app ("_nucleo": roles), any sent by the caller removed.
+    static QJsonObject withFacts(QJsonObject args, const Caller &caller);
     // /api/v1/training/... (docs/training-store.md §4), after identify.
     void training(const QStringList &r, const QHttpServerRequest &req, const QUrlQuery &query, const Caller &caller,
                   const std::function<void(int, const QJsonObject &)> &reply, const std::function<void(const QByteArray &, const QString &)> &replyBytes);
