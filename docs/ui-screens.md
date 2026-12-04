@@ -250,8 +250,12 @@ Steps run in order. A step that fails stops the list, and its errors are shown (
 
 Arguments are expressions or literals. `${…}` inside a string builds text, e.g. `"P${$plate}"`.
 
+- An argument whose expression does not resolve is sent as `null`, not left out.
+- A read's `args`, `project` and `when` may use another read's answer (`reads.<other>.<path>`): it runs once that answer is there (core 0.1.287).
+
 **Order and stale answers (the renderer's rules, for every screen).**
 - Steps that write (`quick` with `"writes": true`, `submit`, `command`) run one at a time per screen, in click order. CrystalEye's write queue is this case.
+- A step list with no writing step is not queued: such lists run side by side.
 - When a read is asked again before its answer arrives, the older answer is dropped.
 
 ### 4.3 Expressions
@@ -612,7 +616,7 @@ What the two inventories show for the design:
    - binding keys `context`, `task_form`, `page`, `none`, `multi`, `sort_var`, `filter`, `tree`, `var_key`, `default_item`, `colour`, `colour_swatch`, `image` on a label or button, `mode: server`, `needs_lease`, column `editor`, `edit_var`; `format: html` is shown as plain text;
    - steps `toggle`, `submit`, `command`, and client actions `download`, `pickServerFolder`, `play`, `stop`;
    - the `program` path root;
-   - `$item` for table and list rows (`$row` and `$value` are set); a custom widget's event data arrives under its own names (e.g. `$click`), not `$event` as §4.1 says.
+   Done in core 0.1.287 (48a5817): `$item` for table and list rows, and a custom widget's data as `$event` (ImageView `clicked`: `$event.x`, `$event.y`).
    Core also has `coreApi.screens.registerAction` (module client actions), which §4.2 rules out; left for master. The order in which core builds the missing parts is master's.
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
 3. **guida-MX, CREMP:** new classes and custom widgets only, plus job action steps (cancel, hold, rerun, delete, copy) for CREMP's job cards: not in format 1 yet. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
