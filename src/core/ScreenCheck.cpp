@@ -46,6 +46,34 @@ const QRegularExpression &defaultName()
     return re;
 }
 
+// Who writes each var in a binding file: "<screen>.<widget>.<key>" for var, sort_var and edit_var, and for the steps
+// set (not a null value), toggle, step and play. Used for edit_var (docs/ui-screens.md §4.1).
+void varWriters(const QString &screen, const QJsonObject &b, QHash<QString, QStringList> *out)
+{
+    auto stepsOf = [&](const QString &where, const QJsonValue &list) {
+        for (const auto &sv : list.toArray()) {
+            const QJsonObject st = sv.toObject();
+            if (st.contains("set") && !(st.contains("value") && st.value("value").isNull())) (*out)[st.value("set").toString()] << where + QStringLiteral(".set");
+            if (st.contains("toggle")) (*out)[st.value("toggle").toString()] << where + QStringLiteral(".toggle");
+            if (st.contains("step")) (*out)[st.value("step").toString()] << where + QStringLiteral(".step");
+            if (st.value("client").toString() == QLatin1String("play")) (*out)[st.value("step").toString()] << where + QStringLiteral(".play");
+        }
+    };
+    auto widget = [&](const QString &name, const QJsonObject &w) {
+        const QString where = screen + QLatin1Char('.') + name;
+        for (const char *k : {"var", "sort_var", "edit_var"})
+            if (w.contains(QLatin1String(k))) (*out)[w.value(QLatin1String(k)).toString()] << where + QLatin1Char('.') + QLatin1String(k);
+        const QJsonObject on = w.value("on").toObject();
+        for (auto it = on.begin(); it != on.end(); ++it) stepsOf(where, it.value());
+        for (const auto &c : w.value("columns").toArray())
+            for (const auto &e : c.toObject().value("editor").toObject().value("on").toObject()) stepsOf(where, e);
+        for (const auto &c : w.value("context").toArray()) stepsOf(where, c.toObject().value("steps"));
+    };
+    const QJsonObject widgets = b.value("widgets").toObject(), actions = b.value("actions").toObject();
+    for (auto it = widgets.begin(); it != widgets.end(); ++it) widget(it.key(), it.value().toObject());
+    for (auto it = actions.begin(); it != actions.end(); ++it) widget(it.key(), it.value().toObject());
+}
+
 class Checker {
 public:
     Checker(const QList<Screen> &screens, const QHash<QString, QJsonObject> &bindings, const ProgramInfo &p, Messages *m)
@@ -176,6 +204,20 @@ private:
                 else if (!m_p.commands.isEmpty() && !m_p.commands.contains(s.value("command").toString()))
                     err(screen, where, QStringLiteral("command %1 is not in the program's commands").arg(s.value("command").toString()));
                 value(screen, where, s.value("args"));
+            } else if (s.contains("client")) {
+                // Before set/step/toggle: a play step also carries "step".
+                // The renderer's own actions only: a module adds no behaviour (the user's rule of 03/12/2026).
+                static const QStringList actions{"openScreen", "closeScreen", "copy", "download", "pickServerFolder", "play", "stop"};
+                const QString c = s.value("client").toString();
+                if (!actions.contains(c)) err(screen, where, QStringLiteral("client action %1 is not one of %2").arg(c, actions.join(QStringLiteral(", "))));
+                if (c == QLatin1String("openScreen") && !m_desc.contains(s.value("screen").toString()))
+                    err(screen, where, QStringLiteral("openScreen: no screen %1").arg(s.value("screen").toString()));
+                if (c == QLatin1String("play")) {
+                    keysIn(screen, where, s, {"client", "step", "in", "key", "every_ms", "running"});
+                    for (const char *v : {"step", "running"})
+                        if (!m_vars.contains(s.value(QLatin1String(v)).toString())) err(screen, where, QStringLiteral("play: %1 %2 is not a declared var").arg(QLatin1String(v), s.value(QLatin1String(v)).toString()));
+                    expr(screen, where, s.value("in").toString());
+                }
             } else if (s.contains("set")) {
                 keysIn(screen, where, s, {"set", "value", "from"});
                 if (!m_vars.contains(s.value("set").toString())) err(screen, where, QStringLiteral("set: %1 is not a declared var").arg(s.value("set").toString()));
@@ -193,19 +235,6 @@ private:
                 if (r != QLatin1String("*") && !m_reads.contains(r)) err(screen, where, QStringLiteral("refresh: %1 is not a declared read").arg(r));
             } else if (s.contains("confirm")) {
                 keysIn(screen, where, s, {"confirm"});
-            } else if (s.contains("client")) {
-                // The renderer's own actions only: a module adds no behaviour (the user's rule of 03/12/2026).
-                static const QStringList actions{"openScreen", "closeScreen", "copy", "download", "pickServerFolder", "play", "stop"};
-                const QString c = s.value("client").toString();
-                if (!actions.contains(c)) err(screen, where, QStringLiteral("client action %1 is not one of %2").arg(c, actions.join(QStringLiteral(", "))));
-                if (c == QLatin1String("openScreen") && !m_desc.contains(s.value("screen").toString()))
-                    err(screen, where, QStringLiteral("openScreen: no screen %1").arg(s.value("screen").toString()));
-                if (c == QLatin1String("play")) {
-                    keysIn(screen, where, s, {"client", "step", "in", "key", "every_ms", "running"});
-                    for (const char *v : {"step", "running"})
-                        if (!m_vars.contains(s.value(QLatin1String(v)).toString())) err(screen, where, QStringLiteral("play: %1 %2 is not a declared var").arg(QLatin1String(v), s.value(QLatin1String(v)).toString()));
-                    expr(screen, where, s.value("in").toString());
-                }
             } else {
                 err(screen, where, QStringLiteral("a step is one of quick, submit, command, set, step, refresh, confirm, client"));
             }
@@ -218,12 +247,23 @@ private:
                                       "enabled", "visible", "checked", "role", "custom", "props", "needs_lease", "repeat", "key", "context",
                                       "task_form", "private", "local", "unsupported",
                                       // 0.21.0, from CrystalEye's bindings:
-                                      "page", "none", "multi", "sort_var", "filter", "tree", "var_key", "default_item", "colour", "colour_swatch", "image"};
+                                      "page", "none", "multi", "sort_var", "filter", "tree", "var_key", "default_item", "colour", "colour_swatch", "image",
+                                      // 0.23.0, agreed with mff-core for CrystalEye's Setup tables:
+                                      "edit_var",
+                                      // 0.23.0, from CrystalEye's bindings: a tool tip from data
+                                      "tooltip"};
         keysIn(screen, name, b, keys);
         for (const char *k : {"enabled", "visible", "checked"})
             if (b.contains(QLatin1String(k))) expr(screen, name, b.value(QLatin1String(k)).toString());
-        for (const char *k : {"shows", "items", "rows"})
+        for (const char *k : {"items", "rows"})
             if (b.contains(QLatin1String(k))) expr(screen, name, b.value(QLatin1String(k)).toString());
+        // shows and tooltip: an expression, or a text with ${…} parts ("Drop ${$d.number}", 0.23.0).
+        for (const char *k : {"shows", "tooltip"}) {
+            if (!b.contains(QLatin1String(k))) continue;
+            const QJsonValue v = b.value(QLatin1String(k));
+            if (kindOf(v) == ValueKind::Template) value(screen, name, v);
+            else expr(screen, name, v.toString());
+        }
         if (b.contains("where")) expr(screen, name, b.value("where").toString(), true);
         if (b.contains("role")) {
             static const QStringList roles{"danger", "warn", "ok", "muted", "accent"};
@@ -239,6 +279,16 @@ private:
             if (b.contains(QLatin1String(k))) value(screen, name, b.value(QLatin1String(k)));
         if (b.contains("image")) value(screen, name, b.value("image"));
         if (b.contains("var_key") && !b.contains("var")) err(screen, name, QStringLiteral("var_key goes with var (a list of the ticked items' keys)"));
+        // edit_var: the table's rows with the user's unsaved edits (docs/ui-screens.md §4.1). Who else writes it is
+        // checked in checkScreen, over the screens that share vars.
+        if (b.contains("edit_var")) {
+            const QString v = b.value("edit_var").toString();
+            if (!m_vars.contains(v)) err(screen, name, QStringLiteral("edit_var %1 is not declared in \"vars\"").arg(v));
+            if (b.value("var").toString() == v) err(screen, name, QStringLiteral("edit_var and var are different vars (var is the selection)"));
+            bool editor = false;
+            for (const auto &c : b.value("columns").toArray()) editor = editor || c.toObject().contains("editor");
+            if (!b.contains("rows") || !editor) err(screen, name, QStringLiteral("edit_var goes on an item view with \"rows\" and at least one editor column"));
+        }
         if (b.contains("tree")) keysIn(screen, name + QStringLiteral(".tree"), b.value("tree").toObject(), {"key", "parent"});
         if (b.contains("format")) {
             static const QRegularExpression fmt(QStringLiteral("^(date|datetime|bytes|percent|html|text|number(:[0-9])?)$"));
@@ -371,6 +421,15 @@ private:
                 continue;
             }
             widget(id, it.key(), it.value().toObject(), nodes.value(it.key()), false);
+        }
+        // An edit_var is written only by its table, and by {"set": var, "value": null} (discard the draft).
+        QHash<QString, QStringList> writers;
+        for (const QString &f : family(id)) varWriters(f, m_bindings.value(f), &writers);
+        for (auto it = widgets.begin(); it != widgets.end(); ++it) {
+            const QString v = it.value().toObject().value("edit_var").toString();
+            if (v.isEmpty()) continue;
+            const QStringList others = writers.value(v).filter(QRegularExpression(QStringLiteral("^(?!") + QRegularExpression::escape(id + QLatin1Char('.') + it.key() + QStringLiteral(".edit_var")) + QStringLiteral("$)")));
+            if (!others.isEmpty()) err(id, it.key(), QStringLiteral("edit_var %1 is also written by %2; only its table writes it (and {\"set\": \"%1\", \"value\": null} to discard)").arg(v, others.join(QStringLiteral(", "))));
         }
         const QJsonObject actions = b.value("actions").toObject(), declared = s.description.value("actions").toObject();
         for (auto it = actions.begin(); it != actions.end(); ++it) {

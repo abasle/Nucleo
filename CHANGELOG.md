@@ -2,6 +2,21 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.23.0 (04/12/2026)
+
+Added to the screens' bindings (format 1, for CrystalEye; edit_var agreed with mff-core):
+- **`edit_var`** on an item view with editor columns: the var holds the table's rows with the unsaved edits, for a save step (`ui-screens.md` §4.1). `nucleo-uic` checks it:
+  - it is a declared var, not the table's selection var;
+  - it is on a widget with `rows` and an editor column;
+  - nothing but its table writes it, apart from `{"set": var, "value": null}`.
+- **`tooltip`**: a tool tip from data, as an expression or a `${…}` text.
+- **`shows` text:** `shows` takes a `${…}` text as well as an expression.
+- **Fixed:** the `play` client step was refused as a `step` step.
+- **`ui-screens.md` §4.4** now states the answer rule that core 0.1.285 applies:
+  - every screen request answers `{ok, message, errors, result, events}`;
+  - read paths resolve inside `result`;
+  - a 200 without `ok` is a program error.
+
 ## 0.22.0 (04/12/2026)
 
 Changed, the instrument lease (`instruments.md` §4.1; asked by mff-temcontrol through master, 03/12/2026, so that MFF's `temcontrol` module is only a relay). **Breaking for controllers:**

@@ -199,7 +199,7 @@ Written by the program's session, checked at build time, served with the descrip
 
 | Key | Meaning |
 |---|---|
-| `shows` | A value to display (label text, field value, progress), as a path such as `reads.<read>.<path>`, `state.<path>` (an instrument), or `$var`. Optional `format`: `date`, `datetime`, `number:2`, `bytes` or `percent`. Dates are shown dd/MM/yyyy. |
+| `shows` | A value to display (label text, field value, progress), as a path such as `reads.<read>.<path>`, `state.<path>` (an instrument), or `$var`, or a text with `${…}` parts (`"Drop ${$d.number}"`, 0.23.0). Optional `format`: `date`, `datetime`, `number:2`, `bytes` or `percent`. Dates are shown dd/MM/yyyy. |
 | `items`, `label`, `value` | The options of a combo box, list or radio group, from a read; which field is the label and which is the value. |
 | `where` | A filter on `items`, `rows` or a `repeat` list: an expression over `$it`, the list item, e.g. `"$it.picture == $picture"` (CrystalEye's marks of the shown picture). |
 | `rows`, `columns`, `mode` | Item views: the rows (a list in a read), the columns `[{key, title, format, sort}]`, and `mode` `client` (≤ 2000 rows) or `server`. In server mode the read takes `{offset, limit, sort, filter}` (mff-core §7). |
@@ -224,6 +224,8 @@ Written by the program's session, checked at build time, served with the descrip
 | `colour`, `colour_swatch` | A colour that is **data from the program** (for example a score level's colour set in CrystalEye's Setup) on a button, or as a small swatch. It is never a Qt stylesheet colour. |
 | `image` | A picture on a label or button: `{"root": "<file root>", "path": <expr>, "max": 256}` (§5.4). |
 | `format` | `date`, `datetime` (shown dd/MM/yyyy), `number[:n]`, `bytes`, `percent`, `text`, or `html` (rich text from the program, sanitised by the renderer). |
+| `tooltip` | A tool tip from data (0.23.0): an expression or a text with `${…}` parts, e.g. on a repeated button `"Score ${$level.level}: ${$level.description}"`. A static tool tip stays in the `.ui` (`toolTip`). |
+| `edit_var` | Item views with editor columns (0.23.0, agreed with mff-core 04/12/2026): the var that holds the table's rows with the user's unsaved edits, passed whole to a save step (`{"quick": "setup.save", "args": {"levels": "$levelRows"}, "writes": true}`). CrystalEye's Setup > Scoring tables are this case. Rules:<br>• The rows of the read are copied into the var only while it is clean or null, so a refresh never overwrites unsaved edits. It is clean again after a `writes: true` quick that takes the var as an argument answers `ok`. `{"set": "<var>", "value": null}` discards the draft, and the rows are copied again.<br>• Rows are matched by the table's `value` key (default `id`), which must be unique and stable. The table draws from the var, and does not re-sort while a cell is being edited.<br>• Text and number cells commit on Enter or on leaving the cell; then the editor's `on.changed` runs, if given, with `$row` (updated) and `$value`.<br>• `persist` on the var keeps the unsaved draft over leaving or reloading the page (drafts are not lost).<br>• All the arguments of one request stay under 64 KB.<br>The build check refuses an `edit_var` that is not a declared var, is the same var as the table's `var` (the selection), is on a widget without `rows` and an editor column, or is written by anything else than its table and the null `set`. |
 | `editor` (in `columns`) | An editable cell: `{"kind": "text"|"number"|"colour"|"choice"|"check", "items", "label", "value", "enabled", "on": {"changed": [steps]}}`; in its expressions and steps `$row` is the row and `$value` the new value. |
 
 In the steps of a widget's events, `$item` is the item chosen (combo box, list or table row). A custom widget's component names its own events, for example `clicked_at`, and their data is `$event`. `in` takes any list: `$model.id in $models`.
@@ -282,8 +284,12 @@ A quick request or command used by a screen answers this object:
  "events": ["scores.changed"]}
 ```
 
+- **Every** request a screen uses answers this object, whoever else calls it: one shape per request, not one per caller. Nucleo does not tell the tools whether the caller is a screen. A 200 answer without `ok` (or an array) is a program error (`bad_answer`), shown on the page and never guessed (core 0.1.285, 04/12/2026).
 - `ok`: when false, the renderer shows `message` and puts each `errors` entry at its widget. It also takes its keys from the `.ui`'s objectNames.
-- `result`: what the read or the step gives back.
+  - On a step: `message` is shown ("The request failed" when there is none), each `errors[objectName]` under that widget (any class), `events` are still handled, the remaining steps stop, and `result` is ignored.
+  - On a read: `reads.<name>` is undefined, the message is shown until that read next works, and its `errors` and `events` are ignored.
+  - Nucleo's own failure (`502 {"error": {"code", "message"}}`) is handled as `ok: false` with the message "Nucleo: <message>".
+- `result`: what the read or the step gives back. `reads.<name>.<path>` resolves inside `result` (no `result`: undefined). `{"set": "<var>", "from": "result.<path>"}` reads the `result` of the latest quick before it in the same step list.
 - `events`: app events this action caused. Nucleo publishes them (§5.3) so that other open pages refresh.
 - `nucleo-tools` gets a helper for this answer, `ScreenAnswer`. An instrument agent's reply uses the same object in `data`.
 - Today a quick request that fails exits with `{"error": …}` and answers 502 `tools_failed`. A screen action answers 200 with `ok: false` instead, so a refusal is not an error.

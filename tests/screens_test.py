@@ -120,6 +120,19 @@ mutated("a binding for a widget the screen lacks", lambda d: edit_json(f"{d}/bin
         lambda o: o["widgets"].__setitem__("ghost", {"local": True})), "no widget of that name")
 mutated("a var declared twice among included screens", lambda d: edit_json(f"{d}/bind/leftpanel.bind.json",
         lambda o: o["vars"].__setitem__("plate", {"default": None})), "included screens share their vars")
+mutated("a play step with an undeclared running var", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["actions"]["actionRefresh"]["on"]["triggered"][2].__setitem__("running", "nosuchvar")), "play: running nosuchvar is not a declared var")
+mutated("a tooltip template with a bad expression", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["widgets"]["scoreButtonTemplate"].__setitem__("tooltip", "Score ${$level.level ==}")), "expression")
+mutated("edit_var not declared", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["widgets"]["conditionsTable"].__setitem__("edit_var", "nodraft")), "edit_var nodraft is not declared")
+mutated("edit_var on a table with no editor", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["widgets"]["conditionsTable"]["columns"][1].pop("editor")), "at least one editor column")
+mutated("edit_var written by another step", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["widgets"]["scoreButtonTemplate"]["on"]["clicked"].append({"set": "conditionRows", "value": "$plate"})),
+        "edit_var conditionRows is also written by mainwindow.scoreButtonTemplate.set")
+mutated("edit_var that is also the selection var", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
+        lambda o: o["widgets"]["conditionsTable"].__setitem__("var", "conditionRows")), "edit_var and var are different vars")
 mutated("an unknown binding key", lambda d: edit_json(f"{d}/bind/mainwindow.bind.json",
         lambda o: o["widgets"]["wellCombo"].__setitem__("onClick", [])), "unknown key \"onClick\"")
 
