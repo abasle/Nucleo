@@ -26,9 +26,9 @@ TRAINING_ROOT="${TRAINING_ROOT-/home/local/nusbf/MFF-core/ai-training}"
 TRAINING_REVIEWERS="${TRAINING_REVIEWERS:-}"
 # Science's projects route (docs/app-tables.md §3.3; master, 04/12/2026): the projects a user may see, for CrystalEye's
 # Plate links (links.projects, links.view). Its token is issued by MFF and installed by root as
-# /etc/nucleo/science-route.token (nucleo:nucleo 0600). The URL is mff-science's route on the production backend (port 5000, /api).
+# /etc/nucleo/science-route.token (nucleo:nucleo 0600). The URL is mff-science's route on the production backend (port 5000, API base /mff-api).
 # SCIENCE_PROJECTS_URL= (empty): the section is not written and Plate links fail.
-SCIENCE_PROJECTS_URL="${SCIENCE_PROJECTS_URL-http://127.0.0.1:5000/api/science/service/projects}"
+SCIENCE_PROJECTS_URL="${SCIENCE_PROJECTS_URL-http://127.0.0.1:5000/mff-api/science/service/projects}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
