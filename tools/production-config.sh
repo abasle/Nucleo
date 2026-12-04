@@ -13,7 +13,9 @@ MFF_USERS="${MFF_USERS:-namlb}"
 # the pickers atlases.list and collections.list (called with ?project=, Nucleo 0.19.0). epu_scan writes the table
 # cryoem_epu_sessions through [table_target.cryoem] below (apps=cremp): that target needs no change, only the grant.
 MFF_APPS='{"guidamx": ["rawscan"], "cremp": ["rawdata_scan", "import_epu", "copy_epu", "epu_scan"]}'
-MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check"], "cremp": ["atlases.list", "collections.list"]}'
+# CrystalEye's quick requests called by MFF's crystaleye module pages (mff-crystaleye, 04/12/2026); writes (setup.save,
+# usermap.set) stay governed by crystaleye-tools' own checks and the user's MFF roles.
+MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check", "user.current", "setup.saved", "setup.save", "usermap.list", "usermap.set", "plates.list", "plate.inspections", "plate.wells", "plate.scores", "plate.conditions", "plate.location", "links.plates"], "cremp": ["atlases.list", "collections.list"]}'
 # MFF's screens (docs/ui-screens.md §5.6-5.7; master, 04/12/2026): the top screens MFF's client may show, for any user
 # of MFF_SCREEN_GROUP (no system account); every request through a screen is limited to that screen's served bindings.
 # MFF_ROLES=true: Nucleo accepts the users' MFF roles from this client (X-Nucleo-Roles, docs/api.md §1.2).
