@@ -608,6 +608,12 @@ What the two inventories show for the design:
    - the MFF roles (`api.md` §1.2).
 
    **mff-core:** its spike, then its routes and `ScreenHost`.
+   **Renderer status (mff-core, core 0.1.286, 04/12/2026; reported by mff-core, not checked here).** Drawn: the rest of §4, including `tooltip` and `${…}` in `shows`; an ISO date with no `format` is shown day month year. **Not drawn yet** (keys ignored, cells read-only):
+   - binding keys `context`, `task_form`, `page`, `none`, `multi`, `sort_var`, `filter`, `tree`, `var_key`, `default_item`, `colour`, `colour_swatch`, `image` on a label or button, `mode: server`, `needs_lease`, column `editor`, `edit_var`; `format: html` is shown as plain text;
+   - steps `toggle`, `submit`, `command`, and client actions `download`, `pickServerFolder`, `play`, `stop`;
+   - the `program` path root;
+   - `$item` for table and list rows (`$row` and `$value` are set); a custom widget's event data arrives under its own names (e.g. `$click`), not `$event` as §4.1 says.
+   Core also has `coreApi.screens.registerAction` (module client actions), which §4.2 rules out; left for master. The order in which core builds the missing parts is master's.
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
 3. **guida-MX, CREMP:** new classes and custom widgets only, plus job action steps (cancel, hold, rerun, delete, copy) for CREMP's job cards: not in format 1 yet. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
 4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).
