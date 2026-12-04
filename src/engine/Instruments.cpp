@@ -353,15 +353,14 @@ InstrumentResult Instrument::submit(const QJsonObject &body, const QString &by, 
         for (const auto &c : m_agentCommands) known = known || c.toObject().value("name").toString() == name;
         if (!known) return refuse(422, QStringLiteral("unknown_command"), QStringLiteral("%1 does not offer the command %2").arg(m_config.name, name));
     }
-    const QString leaseId = body.value("lease_id").toString();
     if (isControlCommand(name)) {
         if (m_localControl)
             return refuse(409, QStringLiteral("local_control"), QStringLiteral("the local operator of %1 has control (since %2)").arg(m_config.name, m_localSince), leaseJson());
         // The holder is the MUNGE user and on_behalf_of: every web user reaches Nucleo as the same Unix user.
-        if (!m_lease || m_lease->id != leaseId || m_lease->by != by || m_lease->onBehalfOf != onBehalf)
+        if (!isHolder(by, onBehalf))
             return refuse(409, QStringLiteral("lease_required"),
-                          QStringLiteral("%1 is a control command: it needs the remote control lease of %2, sent by its holder (POST /instruments/%2/lease)%3")
-                              .arg(name, m_config.name, m_lease ? QStringLiteral("; held by %1 until %2").arg(m_lease->onBehalfOf.isEmpty() ? m_lease->by : m_lease->onBehalfOf, m_lease->expires) : QString()),
+                          QStringLiteral("%1 is a control command: it needs the remote control lease of %2, for on_behalf_of \"%3\" (POST /instruments/%2/lease)%4")
+                              .arg(name, m_config.name, onBehalf, m_lease ? QStringLiteral("; held by %1 until %2").arg(holderName(), m_lease->expires) : QString()),
                           leaseJson());
     }
     if (!online() && !body.value("queue_if_offline").toBool())
@@ -379,7 +378,7 @@ InstrumentResult Instrument::submit(const QJsonObject &body, const QString &by, 
     c.by = by;
     c.onBehalfOf = onBehalf;
     c.session = m_log->currentSession();
-    if (isControlCommand(name)) c.leaseId = leaseId;
+    if (isControlCommand(name)) c.leaseId = m_lease->id;
     m_commands.insert(c.id, c);
     m_order << c.id;
     m_requestIds.insert(by + QLatin1Char('\n') + requestId, c.id);
@@ -819,8 +818,8 @@ InstrumentResult Instrument::requestLease(const QJsonObject &body, const QString
     const QString onBehalf = body.value("on_behalf_of").toString();
     logMessage(QStringLiteral("controller→nucleo"), by + (onBehalf.isEmpty() ? QString() : QStringLiteral(" for ") + onBehalf), address,
                QStringLiteral("lease_request"), {}, body);
-    const int ttl = body.contains("ttl_s") ? body.value("ttl_s").toInt(-1) : 300;
-    if (ttl < 30 || ttl > 3600) return {400, QStringLiteral("bad_request"), QStringLiteral("ttl_s must be 30-3600"), {}};
+    const int ttl = leaseTtl(body);
+    if (ttl < 0) return {400, QStringLiteral("bad_request"), QStringLiteral("ttl_s must be 30-3600"), {}};
     static const QRegularExpression printable(QStringLiteral("^[\\x20-\\x7E]{0,128}$"));
     if (!printable.match(onBehalf).hasMatch())
         return {400, QStringLiteral("bad_request"), QStringLiteral("on_behalf_of: at most 128 printable ASCII characters"), {}};
@@ -829,9 +828,8 @@ InstrumentResult Instrument::requestLease(const QJsonObject &body, const QString
     const qint64 expiresMs = nowMs() + qint64(ttl) * 1000;
     const QString expires = toIso(QDateTime::fromMSecsSinceEpoch(expiresMs, QTimeZone::UTC));
     if (m_lease) {
-        if (m_lease->by != by || m_lease->onBehalfOf != onBehalf)
-            return {409, QStringLiteral("lease_held"), QStringLiteral("remote control of %1 is held by %2 until %3")
-                                                            .arg(m_config.name, m_lease->onBehalfOf.isEmpty() ? m_lease->by : m_lease->onBehalfOf, m_lease->expires),
+        if (!isHolder(by, onBehalf))
+            return {409, QStringLiteral("lease_held"), QStringLiteral("remote control of %1 is held by %2 until %3").arg(m_config.name, holderName(), m_lease->expires),
                     leaseJson()};
         m_lease->expires = expires; // the same holder asks again: renewed
         m_lease->expiresMs = expiresMs;
@@ -851,31 +849,46 @@ InstrumentResult Instrument::requestLease(const QJsonObject &body, const QString
     return {201, {}, {}, l.toJson()};
 }
 
-InstrumentResult Instrument::renewLease(const QString &id, const QJsonObject &body, const QString &by, const QString &address)
+InstrumentResult Instrument::renewLease(const QJsonObject &body, const QString &by, const QString &address)
 {
-    logMessage(QStringLiteral("controller→nucleo"), by, address, QStringLiteral("lease_renew"), {}, {{"lease_id", id}, {"body", body}});
-    if (!m_lease || m_lease->id != id) return {404, QStringLiteral("not_found"), QStringLiteral("%1 is not the current lease of %2").arg(id, m_config.name), leaseJson()};
-    if (m_lease->by != by || m_lease->onBehalfOf != body.value("on_behalf_of").toString())
-        return {403, QStringLiteral("forbidden"), QStringLiteral("only the holder renews the lease (by %1, on_behalf_of \"%2\")").arg(m_lease->by, m_lease->onBehalfOf), leaseJson()};
-    const int ttl = body.contains("ttl_s") ? body.value("ttl_s").toInt(-1) : 300;
-    if (ttl < 30 || ttl > 3600) return {400, QStringLiteral("bad_request"), QStringLiteral("ttl_s must be 30-3600"), {}};
+    const QString onBehalf = body.value("on_behalf_of").toString();
+    logMessage(QStringLiteral("controller→nucleo"), by + (onBehalf.isEmpty() ? QString() : QStringLiteral(" for ") + onBehalf), address,
+               QStringLiteral("lease_renew"), {}, body);
+    const int ttl = leaseTtl(body);
+    if (ttl < 0) return {400, QStringLiteral("bad_request"), QStringLiteral("ttl_s must be 30-3600"), {}};
+    if (m_localControl)
+        return {409, QStringLiteral("local_control"), QStringLiteral("the local operator of %1 has control (since %2)").arg(m_config.name, m_localSince), leaseJson()};
+    if (!m_lease)
+        return {409, QStringLiteral("lease_required"), QStringLiteral("no remote control lease of %1 is held (expired, released or revoked); ask for one with POST /instruments/%1/lease").arg(m_config.name), leaseJson()};
+    if (!isHolder(by, onBehalf))
+        return {409, QStringLiteral("lease_held"), QStringLiteral("remote control of %1 is held by %2 until %3").arg(m_config.name, holderName(), m_lease->expires), leaseJson()};
     m_lease->expiresMs = nowMs() + qint64(ttl) * 1000;
     m_lease->expires = toIso(QDateTime::fromMSecsSinceEpoch(m_lease->expiresMs, QTimeZone::UTC));
     saveLease();
     return {200, {}, {}, m_lease->toJson()};
 }
 
-InstrumentResult Instrument::releaseLease(const QString &id, const QJsonObject &body, const QString &by, bool admin, const QString &address)
+InstrumentResult Instrument::releaseLease(const QJsonObject &body, const QString &by, bool admin, const QString &address)
 {
-    logMessage(QStringLiteral("controller→nucleo"), by, address, QStringLiteral("lease_release"), {}, {{"lease_id", id}, {"body", body}});
-    if (!m_lease || m_lease->id != id) return {404, QStringLiteral("not_found"), QStringLiteral("%1 is not the current lease of %2").arg(id, m_config.name), leaseJson()};
     const QString onBehalf = body.value("on_behalf_of").toString();
-    const bool holder = m_lease->by == by && m_lease->onBehalfOf == onBehalf;
-    if (!holder && !(admin && body.value("force").toBool()))
-        return {403, QStringLiteral("forbidden"), QStringLiteral("only the holder releases the lease (by %1, on_behalf_of \"%2\"); an admin may with \"force\": true")
-                                                       .arg(m_lease->by, m_lease->onBehalfOf), leaseJson()};
+    logMessage(QStringLiteral("controller→nucleo"), by + (onBehalf.isEmpty() ? QString() : QStringLiteral(" for ") + onBehalf), address,
+               QStringLiteral("lease_release"), {}, body);
+    const bool force = admin && body.value("force").toBool();
+    // Nothing held, or held by someone else without force: nothing is released. Only the second is an error
+    // (a sign-out releases whatever its user may hold, and finds nothing when the lease already ended).
+    if (!m_lease) {
+        QJsonObject o = leaseJson();
+        o.insert("released", false);
+        return {200, {}, {}, o};
+    }
+    const bool holder = isHolder(by, onBehalf);
+    if (!holder && !force)
+        return {409, QStringLiteral("lease_held"), QStringLiteral("remote control of %1 is held by %2 until %3; only its holder releases it (an admin may with \"force\": true)")
+                                                       .arg(m_config.name, holderName(), m_lease->expires), leaseJson()};
     endLease(QStringLiteral("released"), holder ? QStringLiteral("released by its holder") : QStringLiteral("released by admin %1 (force)").arg(by));
-    return {200, {}, {}, leaseJson()};
+    QJsonObject o = leaseJson();
+    o.insert("released", true);
+    return {200, {}, {}, o};
 }
 
 InstrumentResult Instrument::agentLease(const QJsonObject &body, const QString &address)
@@ -927,7 +940,7 @@ bool InstrumentHub::load(const Config &config, QString *error)
         return false;
     }
     static const QRegularExpression nameRx(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
-    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "training_cases"};
+    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "lease_ttl_s", "training_cases"};
     for (const QString &file : reg.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
         const QString path = reg.filePath(file);
         InstrumentConfig c;
@@ -951,6 +964,11 @@ bool InstrumentHub::load(const Config &config, QString *error)
         }
         c.defaultTimeoutS = i.value("default_timeout_s").toInt(60);
         c.ackTimeoutS = i.value("ack_timeout_s").toInt(10);
+        c.leaseTtlS = i.value("lease_ttl_s").toInt(120);
+        if (c.leaseTtlS < 30 || c.leaseTtlS > 3600) {
+            if (error) *error = QStringLiteral("%1: lease_ttl_s must be 30-3600").arg(path);
+            return false;
+        }
         for (const auto &x : i.value("controllers").toArray()) c.controllers << x.toString();
         for (const auto &x : i.value("training_cases").toArray()) {
             if (trainingCase(x.toString()).isEmpty()) {

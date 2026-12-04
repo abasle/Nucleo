@@ -9,6 +9,7 @@ agent for the real instrument named by the key file (<name>.key) that signs its 
     tests/instruments_smoke.py http://127.0.0.1:8741 build/dev-instruments/scouteum.key
 """
 import base64, hashlib, hmac, json, os, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+from datetime import datetime, timezone
 
 BASE = sys.argv[1].rstrip("/") + "/api/v1"
 AGENT = os.path.basename(sys.argv[2]).removesuffix(".key")
@@ -29,15 +30,13 @@ def munge():
     return subprocess.run(["munge", "-n"], capture_output=True, text=True, check=True).stdout.strip()
 
 
-LEASES = {}  # instrument path -> lease id, added to every command sent there (control commands need it)
+LEASES = set()  # instrument paths where the test holds the lease: commands sent there get on_behalf_of "smoketest"
 
 
 def call(method, path, body=None, auth="munge", timeout=40, ts_offset=0, raw=None):
-    if method == "POST" and path.endswith("/commands") and isinstance(body, dict) and "lease_id" not in body:
-        inst = path[: -len("/commands")]
-        if inst in LEASES:
-            body = dict(body, lease_id=LEASES[inst])
-            body.setdefault("on_behalf_of", "smoketest")  # the lease holder is the MUNGE user + on_behalf_of
+    if method == "POST" and path.endswith("/commands") and isinstance(body, dict) and "on_behalf_of" not in body:
+        if path[: -len("/commands")] in LEASES:
+            body = dict(body, on_behalf_of="smoketest")  # the lease holder is the MUNGE user + on_behalf_of
     data = raw if raw is not None else json.dumps(body).encode() if body is not None else b""
     req = urllib.request.Request(BASE + path, data=data if method != "GET" else None, method=method)
     req.add_header("Content-Type", "application/json")
@@ -89,21 +88,25 @@ s, e = call("POST", SIM + "/commands", {"request_id": rid(), "command": "set_spo
 check("control command without the lease -> 409 lease_required", s == 409 and e["error"]["code"] == "lease_required", e)
 s, g = call("POST", SIM + "/commands", {"request_id": rid(), "command": "get_state"})
 check("read command (control: false) needs no lease", s == 202, g)
+call("POST", SIM + "/lease/release", {"force": True})  # a lease left by an interrupted run (admin)
 s, lease = call("POST", SIM + "/lease", {"ttl_s": 300, "on_behalf_of": "smoketest"})
-if s == 409 and lease["error"]["code"] == "lease_held" and lease["error"]["details"]["remote"]["on_behalf_of"].startswith("smoke"):
-    call("POST", SIM + f"/lease/{lease['error']['details']['remote']['id']}/release", {"on_behalf_of": "smoketest"})  # left by an interrupted run
-    s, lease = call("POST", SIM + "/lease", {"ttl_s": 300, "on_behalf_of": "smoketest"})
 check("lease granted 201", s == 201 and lease["id"].startswith("l-") and lease["on_behalf_of"] == "smoketest", lease)
-LEASES[SIM] = lease["id"]
+LEASES.add(SIM)
+s, rn = call("POST", SIM + "/lease/renew", {"on_behalf_of": "smoketest"})
+check("renew by the holder, no ttl_s -> 200, the registration's default length (120 s)", s == 200 and rn["id"] == lease["id"]
+      and 110 <= (datetime.fromisoformat(rn["expires"].replace("Z", "+00:00")) - datetime.now(timezone.utc)).total_seconds() <= 121, rn)
+s, rn = call("POST", SIM + "/lease/renew", {"on_behalf_of": "someone-else"})
+check("renew by another on_behalf_of -> 409 lease_held", s == 409 and rn["error"]["code"] == "lease_held"
+      and rn["error"]["details"]["remote"]["on_behalf_of"] == "smoketest", rn)
+s, rn = call("POST", SIM + "/lease/renew", {"on_behalf_of": "smoketest", "ttl_s": 10})
+check("renew with ttl_s 10 -> 400", s == 400, rn)
 s, again = call("POST", SIM + "/lease", {"ttl_s": 600, "on_behalf_of": "smoketest"})
 check("same holder asks again -> 200, same lease renewed", s == 200 and again["id"] == lease["id"] and again["expires"] > lease["expires"], again)
 s, other = call("POST", SIM + "/lease", {"ttl_s": 300, "on_behalf_of": "someone-else"})
 check("another holder -> 409 lease_held with the holder", s == 409 and other["error"]["code"] == "lease_held"
       and other["error"]["details"]["remote"]["on_behalf_of"] == "smoketest", other)
-s, bad = call("POST", SIM + "/commands", {"request_id": rid(), "command": "set_spot_size", "args": {"value": 3}, "lease_id": "l-wrong"})
-check("wrong lease id -> 409 lease_required", s == 409 and bad["error"]["code"] == "lease_required", bad)
-s, bad = call("POST", SIM + "/commands", {"request_id": rid(), "command": "set_spot_size", "args": {"value": 3}, "lease_id": lease["id"], "on_behalf_of": "intruder"})
-check("right lease id, other on_behalf_of -> 409 lease_required with the state", s == 409 and bad["error"]["code"] == "lease_required"
+s, bad = call("POST", SIM + "/commands", {"request_id": rid(), "command": "set_spot_size", "args": {"value": 3}, "on_behalf_of": "intruder"})
+check("control command from another on_behalf_of -> 409 lease_required with the state", s == 409 and bad["error"]["code"] == "lease_required"
       and bad["error"]["details"]["remote"]["on_behalf_of"] == "smoketest", bad)
 s, cur = call("GET", SIM + "/lease")
 check("GET lease shows the holder and no local control", cur["remote"]["id"] == lease["id"] and cur["local"]["taken"] is False, cur)
@@ -126,6 +129,13 @@ check("stream: queued, delivered, acknowledged, reply, succeeded in order",
 seqs = [e["seq"] for e in stream["entries"]]
 check("stream seq strictly +1", seqs == list(range(seqs[0], seqs[0] + len(seqs))), seqs)
 check("stream has epoch (string) and boot_id", isinstance(stream["epoch"], str) and stream["boot_id"], stream.keys())
+s, tl = call("GET", SIM + "/stream?tail=5")
+check("stream?tail=5: the latest 5 entries, ending at last_seq", s == 200 and len(tl["entries"]) == 5
+      and tl["entries"][-1]["seq"] == tl["last_seq"] and tl["entries"][0]["seq"] == tl["last_seq"] - 4, (s, tl.get("last_seq"), [e["seq"] for e in tl.get("entries", [])]))
+s, tl = call("GET", SIM + "/stream?tail=5&after=3")
+check("stream?tail with after -> 400", s == 400, tl)
+s, tl = call("GET", SIM + "/stream?tail=0")
+check("stream?tail=0 -> 400", s == 400, tl)
 s, state = call("GET", SIM + "/state")
 check("state shows the new magnification", state["state"]["magnification"] == 81000, state)
 
@@ -191,13 +201,18 @@ wait_status("temcontrol-sim", ab["id"], {"succeeded", "failed"})
 # Releasing the lease cancels the control commands still queued under it.
 call("POST", SIM + "/simulator", {"online": False})
 s, q2 = call("POST", SIM + "/commands", {"request_id": rid(), "command": "set_spot_size", "args": {"value": 4}, "queue_if_offline": True})
-s, nope = call("POST", SIM + f"/lease/{LEASES[SIM]}/release", {"on_behalf_of": "someone-else"})
-check("release by another on_behalf_of -> 403", s == 403, nope)
-s, rel = call("POST", SIM + f"/lease/{LEASES[SIM]}/release", {"on_behalf_of": "smoketest"})
+s, nope = call("POST", SIM + "/lease/release", {"on_behalf_of": "someone-else"})
+check("release by another on_behalf_of -> 409 lease_held", s == 409 and nope["error"]["code"] == "lease_held", nope)
+s, rel = call("POST", SIM + "/lease/release", {"on_behalf_of": "smoketest"})
 gone = call("GET", SIM + f"/commands/{q2['id']}")[1]
-check("release -> lease gone, its queued command cancelled", s == 200 and rel["remote"] is None and gone["status"] == "cancelled", (rel, gone["status"]))
+check("release -> released: true, lease gone, its queued command cancelled",
+      s == 200 and rel["released"] is True and rel["remote"] is None and gone["status"] == "cancelled", (rel, gone["status"]))
+s, rel = call("POST", SIM + "/lease/release", {"on_behalf_of": "smoketest"})
+check("release with nothing held -> 200 released: false", s == 200 and rel["released"] is False and rel["remote"] is None, rel)
+s, rn = call("POST", SIM + "/lease/renew", {"on_behalf_of": "smoketest"})
+check("renew with nothing held -> 409 lease_required", s == 409 and rn["error"]["code"] == "lease_required", rn)
 call("POST", SIM + "/simulator", {"online": True})
-del LEASES[SIM]
+LEASES.discard(SIM)
 # The simulator's local-operator switch (test aid).
 s, l2 = call("POST", SIM + "/lease", {"on_behalf_of": "smoketest"})
 s, st2 = call("POST", SIM + "/simulator", {"local": True, "by": "sim-operator"})
@@ -209,7 +224,7 @@ check("lease while local control -> 409 local_control with the state", s == 409 
 call("POST", SIM + "/simulator", {"local": False})
 s, l3 = call("POST", SIM + "/lease", {"on_behalf_of": "smoketest"})
 check("local switch off -> lease granted again", s == 201, l3)
-call("POST", SIM + f"/lease/{l3['id']}/release", {"on_behalf_of": "smoketest"})
+call("POST", SIM + "/lease/release", {"on_behalf_of": "smoketest"})
 
 # --- HTTP agent for AGENT with HMAC signatures
 TC = f"/instruments/{AGENT}"
@@ -228,9 +243,9 @@ s, h = call("POST", TC + "/agent/hello", {"agent": "smoke-agent", "version": "0"
 check("agent hello accepted", s == 200 and h["agent"]["id"] == "smoke-agent", h)
 cur = call("GET", TC + "/lease")[1]
 if cur["remote"]:
-    call("POST", TC + f"/lease/{cur['remote']['id']}/release", {"force": True})
+    call("POST", TC + "/lease/release", {"force": True})
 s, lease = call("POST", TC + "/lease", {"on_behalf_of": "smoketest"})
-LEASES[TC] = lease.get("id")
+LEASES.add(TC)
 s, c = call("POST", TC + "/commands", {"request_id": rid(), "command": "ping", "args": {"n": 1}, "on_behalf_of": "smoketest"})
 check("controller command for the HTTP agent accepted", s == 202, c)
 s, polled = call("POST", TC + "/agent/poll", {"agent": "smoke-agent", "wait": 5}, auth="agent")
@@ -270,7 +285,7 @@ for x in p.get("commands", []):
 s, lc = call("POST", TC + "/agent/lease", {"local": False}, auth="agent")
 s, lease = call("POST", TC + "/lease", {"on_behalf_of": "smoketest"})
 check("local control released -> a lease can be granted again", s == 201, lease)
-call("POST", TC + f"/lease/{lease['id']}/release", {"on_behalf_of": "smoketest"})
+call("POST", TC + "/lease/release", {"on_behalf_of": "smoketest"})
 
 # Sizes: one oversized event is rejected and the rest of the batch stored; batches up to 4 MiB.
 small = [{"id": str(uuid.uuid4()), "kind": "note", "command_id": "", "data": {"text": "x" * 1000}} for _ in range(300)]

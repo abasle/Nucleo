@@ -2,6 +2,19 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.22.0 (04/12/2026)
+
+Changed, the instrument lease (`instruments.md` §4.1; asked by mff-temcontrol through master, 03/12/2026, so that MFF's `temcontrol` module is only a relay). **Breaking for controllers:**
+- **Renew and release by holder:** `POST /instruments/{name}/lease/renew` and `…/lease/release` with `{"on_behalf_of"}`. The routes with a lease id (`…/lease/{id}/renew`, `…/lease/{id}/release`) are gone.
+- **Errors:**
+  - another holder → `409 lease_held` (was `403`);
+  - renew with no lease → `409 lease_required` (was `404`);
+  - release with no lease → `200 {"released": false}`, and a release answers `"released": true`.
+- **Control commands** are accepted from the holder's MUNGE user and `on_behalf_of`; `lease_id` is no longer sent.
+- **Default lease length:** the registration's `lease_ttl_s` (30–3600 s, default 120; was a fixed 300).
+
+Added: `GET /instruments/{name}/stream?tail=N`, the latest N entries at once.
+
 ## 0.21.0 (03/12/2026)
 
 Added: Qt `.ui` screens in MFF, phase 1 (`docs/ui-screens.md`, approved by the user on 03/12/2026).

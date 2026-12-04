@@ -106,7 +106,7 @@ def log_kinds():
 # Clean start: no lease left by an earlier run.
 cur = call("GET", f"{I}/lease")[1]
 if cur.get("remote"):
-    call("POST", f"{I}/lease/{cur['remote']['id']}/release", {"force": True})
+    call("POST", f"{I}/lease/release", {"force": True})
 
 # 1. A clock 400 s wrong: the first requests get 401, the agent adopts the server's clock and goes online.
 write_config(True)
@@ -139,17 +139,17 @@ s, e = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command"
 check("control without lease -> 409 lease_required", s == 409 and e["error"]["code"] == "lease_required", e)
 s, lease = call("POST", f"{I}/lease", {"on_behalf_of": "e2e"})
 check("lease granted", s == 201, lease)
-s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 18}, "lease_id": lease["id"], "on_behalf_of": "e2e"})
+s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 18}, "on_behalf_of": "e2e"})
 d = wait_cmd(c["id"])
 check("set_setpoint 18 through Nucleo succeeds", d["status"] == "succeeded" and d["reply"]["result"]["setpoint_c"] == 18, d)
 rc, local, _ = ctl("get_state")
 check("the local client sees setpoint 18", local["chiller"]["setpoint_c"]["value"] == 18, local)
 rc, status, _ = ctl("status")
 check("the server shows the remote lease", status["lease"]["remote"]["id"] == lease["id"], status)
-s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 99}, "lease_id": lease["id"], "on_behalf_of": "e2e"})
+s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 99}, "on_behalf_of": "e2e"})
 d = wait_cmd(c["id"])
 check("out-of-range value refused by the agent", d["status"] == "failed" and "out of range" in d["reply"]["error"], d)
-s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 12, "x": 1}, "lease_id": lease["id"], "on_behalf_of": "e2e"})
+s, c = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "set_setpoint", "args": {"value": 12, "x": 1}, "on_behalf_of": "e2e"})
 d = wait_cmd(c["id"])
 check("unknown argument refused by the agent", d["status"] == "failed" and "unknown argument" in d["reply"]["error"], d)
 
@@ -157,7 +157,7 @@ check("unknown argument refused by the agent", d["status"] == "failed" and "unkn
 rc, _, err = ctl("take_control", "by=operator")
 cur = get_when(f"{I}/lease", lambda l: l["local"]["taken"], 10)
 check("take_control -> Nucleo: local control, lease revoked", cur and cur["local"]["by"] == "operator" and cur["remote"] is None, cur)
-s, e = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "start", "lease_id": lease["id"], "on_behalf_of": "e2e"})
+s, e = call("POST", f"{I}/commands", {"request_id": str(uuid.uuid4()), "command": "start", "on_behalf_of": "e2e"})
 check("remote control while local control -> 409 local_control", s == 409 and e["error"]["code"] == "local_control", e)
 rc, r, _ = ctl("set_setpoint", "value=10")
 check("the local operator always may", rc == 0 and r["setpoint_c"] == 10, r)

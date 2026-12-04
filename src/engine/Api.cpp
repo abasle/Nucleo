@@ -692,8 +692,17 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             answer(inst->requestLease(body, caller.user, addr));
             return;
         }
-        if (r.size() == 5 && sub == QLatin1String("lease") && r[4] == QLatin1String("renew") && POST) { answer(inst->renewLease(r[3], body, caller.user, addr)); return; }
-        if (r.size() == 5 && sub == QLatin1String("lease") && r[4] == QLatin1String("release") && POST) { answer(inst->releaseLease(r[3], body, caller.user, admin, addr)); return; }
+        // Renew and release name the holder (MUNGE user + on_behalf_of in the body), not a lease id (0.22.0).
+        if (r.size() == 4 && sub == QLatin1String("lease") && r[3] == QLatin1String("renew") && POST) {
+            log->insert("on_behalf_of", body.value("on_behalf_of").toString());
+            answer(inst->renewLease(body, caller.user, addr));
+            return;
+        }
+        if (r.size() == 4 && sub == QLatin1String("lease") && r[3] == QLatin1String("release") && POST) {
+            log->insert("on_behalf_of", body.value("on_behalf_of").toString());
+            answer(inst->releaseLease(body, caller.user, admin, addr));
+            return;
+        }
         if (r.size() == 4 && sub == QLatin1String("commands") && GET) { answer(inst->command(r[3])); return; }
         if (r.size() == 5 && sub == QLatin1String("commands") && r[4] == QLatin1String("cancel") && POST) {
             answer(inst->cancel(r[3], caller.user + (body.value("on_behalf_of").toString().isEmpty() ? QString() : QStringLiteral(" for ") + body.value("on_behalf_of").toString()), addr));
@@ -701,9 +710,21 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         }
         if (r.size() == 3 && sub == QLatin1String("stream") && GET) {
             bool ok = true;
-            const qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after", QUrl::FullyDecoded).toLongLong(&ok) : 0;
+            qint64 after = query.hasQueryItem("after") ? query.queryItemValue("after", QUrl::FullyDecoded).toLongLong(&ok) : 0;
             if (!ok || after < 0) { fail(400, "bad_request", QStringLiteral("after must be a sequence number >= 0")); return; }
-            inst->readStream(after, query.queryItemValue("wait", QUrl::FullyDecoded).toInt(), query.hasQueryItem("limit") ? query.queryItemValue("limit", QUrl::FullyDecoded).toInt() : 500,
+            int limit = query.hasQueryItem("limit") ? query.queryItemValue("limit", QUrl::FullyDecoded).toInt() : 500;
+            // tail=N: the latest N entries at once (0.22.0), in place of after/wait/limit.
+            if (query.hasQueryItem("tail")) {
+                const int tail = query.queryItemValue("tail", QUrl::FullyDecoded).toInt(&ok);
+                if (!ok || tail < 1 || tail > 5000) { fail(400, "bad_request", QStringLiteral("tail must be 1-5000")); return; }
+                if (query.hasQueryItem("after") || query.hasQueryItem("wait") || query.hasQueryItem("limit")) {
+                    fail(400, "bad_request", QStringLiteral("tail is not combined with after, wait or limit"));
+                    return;
+                }
+                after = std::max<qint64>(0, inst->lastSeq() - tail);
+                limit = tail;
+            }
+            inst->readStream(after, query.hasQueryItem("tail") ? 0 : query.queryItemValue("wait", QUrl::FullyDecoded).toInt(), limit,
                              [reply](const QJsonObject &o) mutable { reply(200, o); });
             return;
         }

@@ -21,13 +21,14 @@ Each instrument is **registered by two files** in the folder `[instruments] dir`
 - `<name>.json` (root:nucleo 0640), the registration:
   ```json
   {"title": "TemControl", "agent_networks": ["192.168.1.0/24"], "controllers": ["namlb"],
-   "default_timeout_s": 60, "ack_timeout_s": 10}
+   "default_timeout_s": 60, "ack_timeout_s": 10, "lease_ttl_s": 120}
   ```
 - `<name>.key` (root:nucleo 0640): the agent's HMAC key, one line of base64 (`openssl rand -base64 32`). It is required unless the instrument is a built-in simulator.
 
 - `<name>` comes from the file name: 1–64 characters, `a-z 0-9 _ -`.
 - `agent_networks`: the addresses the agent may connect from (required for a real agent).
 - `controllers`: the Unix user names allowed to command the instrument (from the MUNGE credential). Nucleo admins (`[access] admins`) may too.
+- `lease_ttl_s`: the length of a remote control lease when the request sends no `ttl_s` (§4.1), 30–3600 s, 120 by default.
 - `"simulator": "tem"` makes the instrument Nucleo's built-in TEM simulator (§8; no key, no agent).
 - Unknown fields are refused, so a misspelt field stops Nucleo with an error naming it.
 
@@ -73,10 +74,10 @@ Registered today: `temcontrol` (TemControl, the Krios), `temcontrol-sim` (simula
 
 ```json
 {"request_id": "mff-7f3a...", "command": "set_magnification", "args": {"value": 105000},
- "timeout_s": 30, "queue_if_offline": false, "on_behalf_of": "jsmith", "lease_id": "l-7997f66a-c7cd"}
+ "timeout_s": 30, "queue_if_offline": false, "on_behalf_of": "jsmith"}
 ```
 
-- `lease_id`: the remote control lease (§4.1). It is **required for control commands**. A control command is any command the agent did not publish with `"control": false`, so every command also when no list is published.
+- **Control commands need the remote control lease** (§4.1): their MUNGE user and `on_behalf_of` must be the lease's holder. A control command is any command the agent did not publish with `"control": false`, so every command also when no list is published.
 
 - `request_id` (required, ≤ 128 chars, unique per controller): idempotency key. Repeating a `request_id` returns the existing command (HTTP 200, `"duplicate": true`); it is never executed twice. Kept for 24 h.
 - `timeout_s` (optional, 1–3600; default `default_timeout_s`): deadline from acceptance to a reply.
@@ -105,22 +106,26 @@ Ordering and concurrency: commands are delivered to the agent in acceptance orde
 
 The local operator always comes first. Remote control, from the web GUI or the AI through Nucleo, is a **lease** that Nucleo grants to one holder at a time and for a limited time. The local operator can take control back at any moment.
 
+Changed in 0.22.0 (asked by mff-temcontrol through master, 03/12/2026): renew and release name the holder, not a lease id, and control commands carry no lease id.
+
 | Request | Answer |
 |---|---|
 | `GET /instruments/{name}/lease` | `{"remote": <lease> or null, "local": {"taken", "by", "since"}}` |
-| `POST /instruments/{name}/lease` `{"ttl_s": 300, "on_behalf_of": "jsmith"}` | `201 <lease>`; `200 <lease>` renewed when the same holder asks again; `409 lease_held` (details: the state); `409 local_control` |
-| `POST /instruments/{name}/lease/{id}/renew` `{"ttl_s": 300, "on_behalf_of": "jsmith"}` | `200 <lease>`; `404` when it is not the current lease (expired, released or revoked); `403` when not sent by the holder |
-| `POST /instruments/{name}/lease/{id}/release` `{"on_behalf_of": "jsmith"}` (an admin: `{"force": true}`) | `200` the state; `403` when not the holder |
+| `POST /instruments/{name}/lease` `{"on_behalf_of": "jsmith", "ttl_s": 120}` | `201 <lease>` granted; `200 <lease>` renewed when the same holder asks again; `409 lease_held` (held by another holder); `409 local_control` |
+| `POST /instruments/{name}/lease/renew` `{"on_behalf_of": "jsmith", "ttl_s": 120}` | `200 <lease>`; `409 lease_held` (held by another holder); `409 lease_required` (no lease held: expired, released or revoked); `409 local_control` |
+| `POST /instruments/{name}/lease/release` `{"on_behalf_of": "jsmith"}` (an admin: `{"force": true}`) | `200 {"released": true, "remote": null, "local": …}`; `200 {"released": false, …}` when no lease is held; `409 lease_held` (held by another holder, no `force`) |
 
-`<lease>`: `{"id": "l-…", "by": "<MUNGE user>", "on_behalf_of": "…", "granted": "…", "expires": "…"}`.
+`<lease>`: `{"id": "l-…", "by": "<MUNGE user>", "on_behalf_of": "…", "granted": "…", "expires": "…"}`. `ttl_s` is optional in every request; `400 bad_request` when it is outside 30–3600.
 
 - **Holder.** The holder is the MUNGE user plus `on_behalf_of`, because every web user reaches Nucleo as the same Unix user.
-  - A request from the same MUNGE user with another `on_behalf_of` is another holder: it gets `409 lease_held`.
-  - A control command must carry the lease's `id` and the holder's `on_behalf_of`, from the holder's MUNGE user.
+  - A request from the same MUNGE user with another `on_behalf_of` is another holder: it gets `409 lease_held`, which names the holder (`error.details.remote.on_behalf_of`).
+  - `POST /lease` is atomic: free → granted, same holder → renewed, another holder → `409 lease_held`, local operator → `409 local_control`.
+  - A control command (`POST /instruments/{name}/commands`) is accepted only when its `on_behalf_of`, from its MUNGE user, is the current holder. Otherwise it gets `409 lease_required`, or `409 local_control` while the local operator has control. A `lease_id` in the body is ignored. Nucleo records the id of the lease the command was accepted under.
   - Only the holder renews or releases. An admin may release someone else's lease with `"force": true`.
-- **Errors.** Every lease error (`403`, `404`, `409 lease_held`, `409 local_control`, `409 lease_required`) carries the state in `error.details`. `GET /instruments/{name}` includes it as `lease`.
+  - Release with nothing held is not an error (`"released": false`), so a sign-out can always release its user's lease.
+- **Errors.** Every lease error (`409 lease_held`, `409 local_control`, `409 lease_required`) carries the state in `error.details`. `GET /instruments/{name}` includes it as `lease`.
 - **Read commands.** They are not checked for a lease, and no lease is recorded for them.
-- **Time.** `ttl_s` is 30–3600 s, 300 by default. A lease not renewed expires. When the lease ends (expired, released or revoked), its control commands still queued are cancelled. Commands already delivered are the agent's to finish or refuse.
+- **Time.** `ttl_s` is 30–3600 s; without it, the registration's `lease_ttl_s` (120 s by default). A lease not renewed expires. When the lease ends (expired, released or revoked), its control commands still queued are cancelled. Commands already delivered are the agent's to finish or refuse.
 - **Local control.** The agent reports whether the local operator has taken control (`POST /agent/lease {"local": true|false, "by": "<operator>"}`, docs/instrument-agent.md §4).
   - While it is taken, the current lease is **revoked** at once, and new leases and control commands are refused with `409 local_control`.
   - A new agent run (`hello`) starts without local control.
@@ -139,6 +144,7 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 
 - Returns entries with `seq > after`, oldest first, at most `limit` (default 500, max 5000).
 - `wait` (0–30 s): if there is nothing yet, the request is held until an entry arrives or `wait` passes (long-poll).
+- `GET /instruments/{name}/stream?tail=<n>` (0.22.0): the latest `n` entries (1–5000) at once, oldest first, with `epoch`, `last_seq` and the rest as usual. It is not combined with `after`, `wait` or `limit` (`400`). Then follow with `after=<last_seq>`.
 
 ```json
 {

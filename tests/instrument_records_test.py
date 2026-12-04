@@ -72,11 +72,10 @@ def ev(kind, session, **data):
 sim_session = call("GET", "/instruments/temcontrol-sim/sessions?limit=1")[1]["sessions"][0]["session"]
 cur = call("GET", "/instruments/temcontrol-sim/lease")[1]
 if cur["remote"]:
-    call("POST", f"/instruments/temcontrol-sim/lease/{cur['remote']['id']}/release", {"force": True})
+    call("POST", "/instruments/temcontrol-sim/lease/release", {"force": True})
 s, lease = call("POST", "/instruments/temcontrol-sim/lease", {"on_behalf_of": "records-test"})
 s, c = call("POST", "/instruments/temcontrol-sim/commands",
-            {"request_id": str(uuid.uuid4()), "command": "set_magnification", "args": {"value": 81000}, "on_behalf_of": "records-test",
-             "lease_id": lease["id"]})
+            {"request_id": str(uuid.uuid4()), "command": "set_magnification", "args": {"value": 81000}, "on_behalf_of": "records-test"})
 done = wait_final("temcontrol-sim", c["id"])
 time.sleep(0.3)
 r = mrow("temcontrol-sim", c["id"])
@@ -88,7 +87,7 @@ check("simulator command: created, delivered, acknowledged, finished times",
       r and all(r[k].endswith("Z") for k in ("created", "delivered", "acknowledged", "finished")) and r["created"] <= r["finished"], r)
 check("simulator command: linked to the simulator's run in progress", r and r["session"] == sim_session, (r and r["session"], sim_session))
 check("simulator command: lease recorded", r and r["lease_id"] == lease["id"], r)
-call("POST", f"/instruments/temcontrol-sim/lease/{lease['id']}/release", {"on_behalf_of": "records-test"})
+call("POST", "/instruments/temcontrol-sim/lease/release", {"on_behalf_of": "records-test"})
 f = json.load(open(f"{DATA}/temcontrol-sim/commands/{c['id']}.json"))
 check("command file (the truth) holds the same record", f["status"] == "succeeded" and f["on_behalf_of"] == "records-test" and f["reply"]["ok"], f)
 con = sqlite3.connect(f"{DATA}/temcontrol-sim/log/log.sqlite")
@@ -101,14 +100,13 @@ call("POST", f"/instruments/{AGENT}/agent/hello", {"agent": "records-test", "ver
 call("POST", f"/instruments/{AGENT}/agent/log", {"events": [ev("session_start", run, version="t"), ev("note", run, text="a")]}, agent=True)
 cur = call("GET", f"/instruments/{AGENT}/lease")[1]
 if cur["remote"]:
-    call("POST", f"/instruments/{AGENT}/lease/{cur['remote']['id']}/release", {"force": True})
+    call("POST", f"/instruments/{AGENT}/lease/release", {"force": True})
 s, lease2 = call("POST", f"/instruments/{AGENT}/lease", {})
-s, c2 = call("POST", f"/instruments/{AGENT}/commands", {"request_id": str(uuid.uuid4()), "command": "ping", "args": {"n": 2},
-                                                        "lease_id": lease2["id"]})
+s, c2 = call("POST", f"/instruments/{AGENT}/commands", {"request_id": str(uuid.uuid4()), "command": "ping", "args": {"n": 2}})
 s, polled = call("POST", f"/instruments/{AGENT}/agent/poll", {"agent": "records-test", "wait": 5}, agent=True)
 call("POST", f"/instruments/{AGENT}/agent/ack", {"ids": [c2["id"]]}, agent=True)
 call("POST", f"/instruments/{AGENT}/agent/reply", {"id": c2["id"], "ok": False, "error": "busy: test"}, agent=True)
-call("POST", f"/instruments/{AGENT}/lease/{lease2['id']}/release", {})
+call("POST", f"/instruments/{AGENT}/lease/release", {})
 time.sleep(0.3)
 r2 = mrow(AGENT, c2["id"])
 check("agent command: failed, error recorded, linked to the agent's run",

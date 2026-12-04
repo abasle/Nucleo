@@ -34,6 +34,7 @@ struct InstrumentConfig {
     QStringList trainingCases; // the AI training-data cases its agent may write (docs/training-store.md §6)
     int defaultTimeoutS = 60;
     int ackTimeoutS = 10;
+    int leaseTtlS = 120; // remote control lease length when the request sends no ttl_s (docs/instruments.md §4.1)
     bool simulated() const { return !simulator.isEmpty(); }
 };
 
@@ -55,7 +56,7 @@ struct InstrumentCommand {
     QString acknowledged;
     QString finished;
     QString session;      // the agent's run in progress when the command was accepted
-    QString leaseId;      // the remote control lease it was sent under (control commands)
+    QString leaseId;      // the remote control lease it was accepted under (control commands; set by Nucleo)
     bool isOpen() const { return status == QLatin1String("queued") || status == QLatin1String("delivered") || status == QLatin1String("acknowledged"); }
     QJsonObject toJson() const;
     static InstrumentCommand fromJson(const QJsonObject &o);
@@ -100,6 +101,7 @@ public:
     InstrumentResult command(const QString &id) const;
     QJsonObject openCommands() const;
     void readStream(qint64 after, int waitS, int limit, JsonDone done);
+    qint64 lastSeq() const { return m_nextSeq - 1; }
 
     // Agent (HTTP agent or the simulator)
     void hello(const QJsonObject &body, const QString &address);
@@ -122,8 +124,9 @@ public:
     // Remote control lease (docs/instruments.md §4.1)
     QJsonObject leaseJson() const; // {remote: <lease> | null, local: {taken, by, since}}
     InstrumentResult requestLease(const QJsonObject &body, const QString &by, const QString &address);
-    InstrumentResult renewLease(const QString &id, const QJsonObject &body, const QString &by, const QString &address);
-    InstrumentResult releaseLease(const QString &id, const QJsonObject &body, const QString &by, bool admin, const QString &address);
+    // Renew and release name the holder (MUNGE user + on_behalf_of), not a lease id (0.22.0).
+    InstrumentResult renewLease(const QJsonObject &body, const QString &by, const QString &address);
+    InstrumentResult releaseLease(const QJsonObject &body, const QString &by, bool admin, const QString &address);
     // The agent reports whether the local operator has control: {"local": bool, "by": "<local user>"}.
     InstrumentResult agentLease(const QJsonObject &body, const QString &address);
 
@@ -150,6 +153,10 @@ private:
     void endLease(const QString &state, const QString &reason);
     void setLocal(bool taken, const QString &by, const QString &reason);
     void saveLease();
+    bool isHolder(const QString &by, const QString &onBehalf) const { return m_lease && m_lease->by == by && m_lease->onBehalfOf == onBehalf; }
+    QString holderName() const { return m_lease ? (m_lease->onBehalfOf.isEmpty() ? m_lease->by : m_lease->onBehalfOf) : QString(); }
+    // The ttl_s of a lease request or renewal (30-3600), or the registration's lease_ttl_s; -1 when invalid.
+    int leaseTtl(const QJsonObject &body) const { const int t = body.contains("ttl_s") ? body.value("ttl_s").toInt(-1) : m_config.leaseTtlS; return t >= 30 && t <= 3600 ? t : -1; }
     void announceLease(); // stream entry, and the held poll answered so that the agent learns it at once
     QJsonObject pollAnswer(const QJsonArray &commands) const { return {{"commands", commands}, {"lease", leaseJson()}}; }
     bool online() const;

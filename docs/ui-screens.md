@@ -517,8 +517,8 @@ The user's decision of 03/12/2026: nobody gets the generated pages by default. T
 ## 6. Lease (instrument programs)
 
 The lease exists already (`docs/instruments.md` §4.1, since 28/11/2026):
-- the routes `GET/POST /instruments/{name}/lease`, `…/lease/{id}/renew` and `…/release`;
-- a `ttl_s` of 30–3600 s;
+- the routes `GET/POST /instruments/{name}/lease`, `…/lease/renew` and `…/lease/release`, by holder (`on_behalf_of`) since 0.22.0;
+- a `ttl_s` of 30–3600 s, the registration's `lease_ttl_s` (120 s) by default;
 - the local operator first: while they hold control, leases are revoked and refused with `409 local_control`;
 - every change is a `lease` entry in the stream.
 
