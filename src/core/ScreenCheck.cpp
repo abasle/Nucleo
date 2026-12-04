@@ -514,6 +514,7 @@ AllowList allowList(const QString &screen, const QHash<QString, QJsonObject> &de
         const QString s = todo.takeFirst();
         if (seen.contains(s)) continue;
         seen.insert(s);
+        out.screens.insert(s);
         const QJsonObject b = bindings.value(s);
         collectBinding(b, &out);
         forEachNode(descriptions.value(s).value("root").toObject(), [&](const QJsonObject &n) {

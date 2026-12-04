@@ -509,7 +509,9 @@ The user's decision of 03/12/2026: nobody gets the generated pages by default. T
   - MFF's developer and administrator roles always pass core's checks; Nucleo's group check still applies to them.
 - Core refuses the user unless their MFF account is active and can sign in.
 - Core then sends `X-Nucleo-On-Behalf-Of: <that user>` (the MFF user name is the Unix account name, the user's decision of 30/11/2026).
-- Core also sends `X-Nucleo-Screen: <app>/<screen>`, naming the screen the request comes from. That screen must be in the module manifest's `nucleoScreens`, and the request in its served bindings (§5.6).
+- Core also sends `X-Nucleo-Screen: <app>/<screen>`, naming the page's top screen (the window or dialog the page shows, e.g. `crystaleye/mainwindow`), also for requests from widgets of the screens it includes or repeats. That screen must be in the module manifest's `nucleoScreens` and in the client entry's `screens`, and the request in its served bindings or those of a screen it includes (§5.6).
+- Under that header, `GET /apps/{app}/screens/{screen}` serves the top screen and every screen it includes or repeats (0.24.0). The client entry lists only top screens.
+- A screen the client entry does not list, or a user outside `screen_users`, is refused with `403` (0.24.0; it was 401, which reads as a bad token).
 - A user without page access never reaches Nucleo.
 
 **Nucleo:**
@@ -612,12 +614,7 @@ What the two inventories show for the design:
    - the MFF roles (`api.md` §1.2).
 
    **mff-core:** its spike, then its routes and `ScreenHost`.
-   **Renderer status (mff-core, core 0.1.286, 04/12/2026; reported by mff-core, not checked here).** Drawn: the rest of §4, including `tooltip` and `${…}` in `shows`; an ISO date with no `format` is shown day month year. **Not drawn yet** (keys ignored, cells read-only):
-   - binding keys `context`, `task_form`, `page`, `none`, `multi`, `sort_var`, `filter`, `tree`, `var_key`, `default_item`, `colour`, `colour_swatch`, `image` on a label or button, `mode: server`, `needs_lease`, column `editor`, `edit_var`; `format: html` is shown as plain text;
-   - steps `toggle`, `submit`, `command`, and client actions `download`, `pickServerFolder`, `play`, `stop`;
-   - the `program` path root;
-   Done in core 0.1.287 (48a5817): `$item` for table and list rows, and a custom widget's data as `$event` (ImageView `clicked`: `$event.x`, `$event.y`).
-   `coreApi.screens.registerAction` (module client actions, against §4.2) was removed in core 0.1.288 (master's decision). master has ordered the missing parts in crystaleye's order (main window first, then Setup).
+   **Renderer status (reported by mff-core, not checked here).** Core 0.1.291 (04/12/2026) draws every key of §4 except: `context`, `task_form`, `mode: server`, `needs_lease`, and the steps `submit`, `command`, and the client actions `download` and `pickServerFolder`. `coreApi.screens.registerAction` was removed in 0.1.288 (master's decision); `$item` and `$event` follow §4.1 since 0.1.287.
 2. **CrystalEye:** crystaleye moves C++-built parts into `.ui` where needed, writes `main.bind.json`, and gives its quick requests the §4.4 answer. Then comes the Qt-against-MFF comparison.
 3. **guida-MX, CREMP:** new classes and custom widgets only, plus job action steps (cancel, hold, rerun, delete, copy) for CREMP's job cards: not in format 1 yet. CREMP's job forms are drawn by the renderer from Nucleo's task JSON (`task_form`). Whether CREMP's window also moves from its own copies of the task files to Nucleo's task JSON is cremp's decision; nucleo-gui's `ParameterForm` does this.
 4. **TemControl, Scouteum:** the agent's screen bundle (§5.2), the lease strip, live frames, and the instrument access decision (§6).

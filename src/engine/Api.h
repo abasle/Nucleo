@@ -47,6 +47,7 @@ struct Caller {
     QString actor;                          // X-Nucleo-Actor (service clients): the person who acts; recorded only
     const ServiceClient *service = nullptr; // set for a service token
     QString screenApp, screen;              // X-Nucleo-Screen <app>/<screen> (service clients): the screen asking
+    QString screenRefused;                  // why that screen is refused to this client or user (answered 403 in dispatch)
     QStringList roles;                      // X-Nucleo-Roles from a client trusted for roles
     bool rolesGiven = false;
 };

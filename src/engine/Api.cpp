@@ -363,10 +363,9 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
         const QString screenHeader = QString::fromUtf8(req.value("x-nucleo-screen")).trimmed();
         if (!screenHeader.isEmpty()) {
             const QString sApp = screenHeader.section(QLatin1Char('/'), 0, 0), sName = screenHeader.section(QLatin1Char('/'), 1);
-            if (!s.screens.value(sApp).contains(sName)) {
-                if (error) *error = QStringLiteral("service client %1 may not use screen %2").arg(s.name, screenHeader);
-                return false;
-            }
+            // Authenticated, but the screen or the user is not allowed: 403 in dispatch, not 401.
+            if (!s.screens.value(sApp).contains(sName))
+                caller->screenRefused = QStringLiteral("service client %1 may not use screen %2 (its \"screens\"; a request from an included screen names the page's top screen)").arg(s.name, screenHeader);
             const struct passwd *pw = getpwnam(caller->onBehalfOf.toLocal8Bit().constData());
             const struct group *gr = getgrnam(s.screenGroup.toLocal8Bit().constData());
             bool member = false;
@@ -379,10 +378,8 @@ bool Api::identify(const QHttpServerRequest &req, Caller *caller, QString *error
                 }
                 for (int i = 0; i < n; ++i) member = member || groups[size_t(i)] == gr->gr_gid;
             }
-            if (!member) {
-                if (error) *error = QStringLiteral("%1 is not a facility user (group %2) for screens").arg(caller->onBehalfOf, s.screenGroup);
-                return false;
-            }
+            if (!member && caller->screenRefused.isEmpty())
+                caller->screenRefused = QStringLiteral("%1 is not a facility user (group %2) for screens").arg(caller->onBehalfOf, s.screenGroup);
             caller->screenApp = sApp;
             caller->screen = sName;
         } else if (!s.users.contains(caller->onBehalfOf)) {
@@ -603,6 +600,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     // (docs/ui-screens.md §5.6); the screen's app only.
     if (caller.service && !caller.screen.isEmpty()) {
         log->insert("screen", caller.screenApp + QLatin1Char('/') + caller.screen);
+        if (!caller.screenRefused.isEmpty()) { fail(403, "forbidden", caller.screenRefused); return; }
         const auto regIt = m_engine->apps().constFind(caller.screenApp);
         const Registration::LoadedScreen *ls = nullptr;
         if (regIt != m_engine->apps().constEnd()) {
@@ -614,7 +612,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         bool allowed = false;
         if (r.value(0) == QLatin1String("apps") && r.value(1) == caller.screenApp) {
             if (GET) {
-                allowed = (sec == QLatin1String("screens") && (r.size() == 3 || caller.service->screens.value(caller.screenApp).contains(r.value(3))))
+                allowed = (sec == QLatin1String("screens") && (r.size() == 3 || ls->allow.screens.contains(r.value(3))))
                           || (sec == QLatin1String("events") && r.size() == 3)
                           || (sec == QLatin1String("tasks") && (r.size() == 3 || ls->allow.tasks.contains(r.value(3))))
                           || (sec == QLatin1String("files") && r.size() >= 5 && ls->allow.roots.contains(r.value(3)))

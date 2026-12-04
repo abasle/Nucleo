@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.24.0 (04/12/2026)
+
+Changed, screens through a service client (`ui-screens.md` §5.7; found in the CrystalEye end-to-end test with mff-core):
+- **Top screen only:** `X-Nucleo-Screen` names the page's top screen, also for requests from widgets of the screens it includes or repeats. Under it, `GET …/screens/{screen}` serves the top screen and every screen it includes or repeats, and the client entry's `"screens"` lists only top screens.
+- **403, not 401:** a screen the client entry does not list, or a user outside `screen_users`, is answered `403` (was `401`, which read as a bad token).
+
+Added: a quick request that takes more than 1 s is logged with its time in Nucleo's inputs and in the tools process ("slow quick …").
+
 ## 0.23.0 (04/12/2026)
 
 Added to the screens' bindings (format 1, for CrystalEye; edit_var agreed with mff-core):

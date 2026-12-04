@@ -66,6 +66,7 @@ struct AllowList {
     QSet<QString> tasks;
     QSet<QString> commands;
     QSet<QString> roots;
+    QSet<QString> screens; // the screen itself and every screen it includes or repeats (their descriptions are served under it)
 };
 AllowList allowList(const QString &screen, const QHash<QString, QJsonObject> &descriptions, const QHash<QString, QJsonObject> &bindings);
 

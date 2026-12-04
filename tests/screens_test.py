@@ -185,7 +185,7 @@ OTHER = "o" * 40
 clients = f"{work}/clients.json"
 json.dump({"clients": [{"name": "mff", "token": TOKEN, "users": [USER], "networks": ["127.0.0.1/32"],
                         "quick": {"screentest": ["items", "whoami"]}, "roles": True,
-                        "screens": {"screentest": ["main", "side"]}, "screen_users": {"group": grp.getgrgid(pwd.getpwnam(USER).pw_gid).gr_name}}]},
+                        "screens": {"screentest": ["main"]}, "screen_users": {"group": grp.getgrgid(pwd.getpwnam(USER).pw_gid).gr_name}}]},
           open(clients, "w"))
 cl = json.load(open(clients))
 cl["clients"].append({"name": "other", "token": OTHER, "users": [USER], "networks": ["127.0.0.1/32"], "quick": {"screentest": ["whoami"]}})
@@ -253,10 +253,15 @@ try:
     check("client with X-Nucleo-Screen reads its screen", st == 200 and o["description"]["screen"] == "main", (st, o))
     st, o, _ = call("GET", "/apps/screentest/screens/extra", who="token", screen=S)
     check("…but not a screen its entry does not name: 403", st == 403, (st, o))
+    st, o, _ = call("GET", "/apps/screentest/screens/side", who="token", screen=S)
+    check("a screen the page includes is served under the page's screen (0.24.0)", st == 200 and o["description"]["screen"] == "side", (st, o))
+    st, o, _ = call("GET", "/apps/screentest/screens/main", who="token", screen="screentest/side")
+    check("X-Nucleo-Screen naming an included screen, not the page: 403", st == 403 and "may not use screen" in o["error"]["message"], (st, o))
     st, o, _ = call("GET", "/apps/screentest/screens/main", who="token", screen="screentest/extra")
-    check("X-Nucleo-Screen naming a screen the client lacks: 401", st == 401 and "may not use screen" in o["error"]["message"], (st, o))
+    check("X-Nucleo-Screen naming a screen the client lacks: 403", st == 403 and "may not use screen" in o["error"]["message"], (st, o))
     st, o, _ = call("GET", "/apps/screentest/screens/main", who="token", screen=S, behalf="root")
-    check("a system account through a screen: 401", st == 401 and "not a facility user" in o["error"]["message"], (st, o))
+    # Refused either by the screen rule (403) or, on a Nucleo that serves only its own user, before it (401).
+    check("a system account through a screen: refused", st in (401, 403), (st, o))
     st, o, _ = call("POST", "/apps/screentest/quick/ping", {"item": 2}, who="token", screen=S)
     check("a quick request the screen offers: 200 with ok, result and events", st == 200 and o.get("ok") is True
           and o["result"]["echo"] == {"item": 2} and o.get("events") == ["screentest.pinged"], (st, o))
