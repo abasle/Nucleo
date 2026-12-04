@@ -42,13 +42,34 @@ cmake --build /home/linuxhomes/namlb/Documents/QT/Nucleo/build-release
 # chown -R root:root /opt/nucleo && chmod -R u=rwX,go=rX /opt/nucleo
 ```
 
-Read-only NFS export to the SLURM nodes (`/etc/exports` on nusbf, then `exportfs -ra`; on GPU2 and GPU5 an fstab line mounting it at `/opt/nucleo`, `ro`):
+Read-only NFS exports to the SLURM nodes. Every node of every partition Nucleo submits to (today GPU2 192.168.1.12, GPU5 192.168.1.15 and GPU6 192.168.1.16, all in `cpu` and `gpu`) must see, at the same paths:
+
+- `/opt/nucleo` (Nucleo's `nucleo-run` and its bundled Qt);
+- `/opt/nucleo-apps` (the apps' tools programs, installed there by `update-production.sh` step 5);
+- the storage root `/home/local/nusbf` (already exported to all three).
+
+A node that lacks one fails the job at its start (`nucleo-run: cannot start /opt/nucleo-apps/...: execve: No such file or directory`, CREMP job 12407 on GPU2, 03/12/2026).
+
+On nusbf, `/etc/exports` (addresses, as the other exports use), then reload:
 
 ```
-/opt/nucleo  NUSBF-GPU2(ro,root_squash,no_subtree_check) NUSBF-GPU5(ro,root_squash,no_subtree_check)
+/opt/nucleo       192.168.1.12(ro,sync,root_squash,no_subtree_check) 192.168.1.15(ro,sync,root_squash,no_subtree_check) 192.168.1.16(ro,sync,root_squash,no_subtree_check)
+/opt/nucleo-apps  192.168.1.12(ro,sync,root_squash,no_subtree_check) 192.168.1.15(ro,sync,root_squash,no_subtree_check) 192.168.1.16(ro,sync,root_squash,no_subtree_check)
+
+# exportfs -ra && exportfs -v | grep nucleo
 ```
 
-(Use the node names or addresses your other exports use; the export of `/home/local/nusbf` is the model.)
+On each node, `/etc/fstab` (the style of its other lines from nusbf), then mount:
+
+```
+192.168.1.1:/opt/nucleo       /opt/nucleo       nfs ro,_netdev,nofail 0 0
+192.168.1.1:/opt/nucleo-apps  /opt/nucleo-apps  nfs ro,_netdev,nofail 0 0
+
+# mkdir -p /opt/nucleo /opt/nucleo-apps && systemctl daemon-reload && mount /opt/nucleo && mount /opt/nucleo-apps
+# findmnt /opt/nucleo; findmnt /opt/nucleo-apps
+```
+
+A new node gets the same three lines (export on nusbf, fstab and mount on the node). `update-production.sh` step 6 checks, as namlb through `srun`, on every node SLURM lists as up: both mounts are there and read-only, and `nucleo-run` and every registered app's tools program can be run there.
 
 ## 3. Storage root
 
@@ -231,7 +252,7 @@ After a release build for `/opt/nucleo/<version>` and ctest (as namlb), run `sud
 - writes the MFF service client: a token made once into `/etc/nucleo/mff.token` (root, 0600) and `/etc/nucleo/clients.json` (nucleo, 0600), with `"training"` read and review;
 - points the sudoers rule (checked with `visudo -cf`) and the systemd unit at the new version;
 - registers the apps given in `CREMP_APP` / `GUIDAMX_APP` / `CRYSTALEYE_APP` (`"<app>|<release build>|<installed registration>"`), only when every program, file and library they name is root-owned with root-owned folders above it;
-- restarts and checks: health and version, check-and-repair, the journal, a call with the MFF token, and one with namlb's MUNGE credential.
+- restarts and checks: health and version, check-and-repair, the journal, a call with the MFF token, one with namlb's MUNGE credential, and on every SLURM node that is up (as namlb, through `srun`) that `/opt/nucleo` and `/opt/nucleo-apps` are mounted read-only and `nucleo-run` and each registered tools program can be run there (§2).
 
 `--apps-only` keeps the installed version, read from the systemd unit, whatever the repo is at. It needs no build and installs no Nucleo, and leaves the sudoers rule and the unit as they are. It does the configuration, the MFF client, the apps in `CREMP_APP` / `GUIDAMX_APP`, the restart and the checks, so registering an app never depends on the repo's version.
 

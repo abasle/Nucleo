@@ -11,6 +11,7 @@
 #   sudo bash tools/update-production.sh --apps-only  keep the installed version: configuration, MFF client and the
 #                                                     apps in CREMP_APP / GUIDAMX_APP / CRYSTALEYE_APP only (no build needed)
 #   sudo bash tools/update-production.sh --rollback   back to the version before the last switch
+#   sudo bash tools/update-production.sh --check-nodes  only the SLURM node check of step 6 (docs/install.md §2)
 #
 # What it does (each step prints what it did; nothing secret is ever printed):
 #   1. installs /opt/nucleo/<version> (root-owned; the old version stays for rollback)
@@ -20,7 +21,8 @@
 #      (with "training" read and review when the store is on)
 #   4. the sudoers rule and the systemd unit point at the new version
 #   5. the apps' registrations listed in APPS below (each checked: every program and file it names root-owned)
-#   6. restart and checks: health and version, check-and-repair, the journal, the MFF token, MUNGE as namlb
+#   6. restart and checks: health and version, check-and-repair, the journal, the MFF token, MUNGE as namlb, and on
+#      every SLURM node: /opt/nucleo and /opt/nucleo-apps mounted read-only, nucleo-run and the tools programs runnable
 # Backups of everything it changes go to /etc/nucleo/upgrade-<ddMMyyyy-HHMMSS>/; --rollback restores the latest.
 set -euo pipefail
 
@@ -41,6 +43,36 @@ APPS=(
 say() { printf '\n== %s\n' "$*"; }
 die() { echo "STOP: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
+
+check_nodes() {
+    # The SLURM nodes (docs/install.md §2): /opt/nucleo and /opt/nucleo-apps mounted read-only, and nucleo-run and
+    # every registered tools program there with all its libraries. Checked as namlb through srun on every node that is up.
+    local progs nodes np n out
+    progs="$PREFIX/bin/nucleo-run $(for f in /etc/nucleo/apps/*.json; do python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("tools_program",""))' "$f"; done | tr '\n' ' ')"
+    nodes=$(sinfo -h -N -o '%N %P %t' 2>/dev/null | awk '$3 !~ /down|drain|fail|maint|unk|boot|resv|futr|pow/ && !s[$1]++ {sub(/\*$/, "", $2); print $1 ":" $2}')
+    [ -n "$nodes" ] || echo "   WARNING SLURM nodes: sinfo lists none up"
+    for np in $nodes; do
+        n=${np%%:*}
+        out=$(timeout 120 sudo -u namlb srun -p "${np#*:}" -w "$n" -n1 -t 2 -J nucleo-node-check bash -c '
+            for m in /opt/nucleo /opt/nucleo-apps; do
+                o=$(findmnt -n -o OPTIONS "$m") || { echo "$m not mounted"; continue; }
+                case ",$o," in *,ro,*) ;; *) echo "$m mounted read-write";; esac
+            done
+            for p in "$@"; do
+                [ -x "$p" ] || { echo "missing $p"; continue; }
+                ldd "$p" 2>&1 | grep -q "not found" && echo "$p: $(ldd "$p" | grep "not found" | tr -s " \t" " " | tr "\n" ";")"
+            done; true' _ $progs 2>&1) || out="srun failed: $out"
+        if [ -z "$out" ]; then echo "   SLURM node $n: /opt/nucleo, /opt/nucleo-apps and $(echo $progs | wc -w) programs OK"
+        else echo "$out" | sed "s#^#   WARNING SLURM node $n: #"; fi
+    done
+}
+
+if [ "${1:-}" = "--check-nodes" ]; then
+    PREFIX=/opt/nucleo/$(sed -n 's#^ExecStart=/opt/nucleo/\([0-9.]*\)/bin/nucleo .*#\1#p' /etc/systemd/system/nucleo.service)
+    say "SLURM nodes (installed $PREFIX)"
+    check_nodes
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------------------------- rollback
 if [ "${1:-}" = "--rollback" ]; then
@@ -74,7 +106,7 @@ fi
 # ---------------------------------------------------------------------------------------------- checks
 APPS_ONLY=0
 [ "${1:-}" = "--apps-only" ] && APPS_ONLY=1
-[ -z "${1:-}" ] || [ $APPS_ONLY = 1 ] || die "unknown option $1 (--apps-only, --rollback)"
+[ -z "${1:-}" ] || [ $APPS_ONLY = 1 ] || die "unknown option $1 (--apps-only, --rollback, --check-nodes)"
 CURRENT=$(sed -n 's#^ExecStart=/opt/nucleo/\([0-9.]*\)/bin/nucleo .*#\1#p' /etc/systemd/system/nucleo.service)
 if [ $APPS_ONLY = 1 ]; then
     # The installed version, whatever the repo is at now: no build, no install, no sudoers or unit change.
@@ -259,6 +291,7 @@ else
 fi
 rm -f "$hdr"
 echo "   as namlb (MUNGE): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
+check_nodes
 
 say "Done: $CURRENT -> $VERSION. Backups in $STATE; to go back: sudo bash $REPO/tools/update-production.sh --rollback"
 cat <<EOF
