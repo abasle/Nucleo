@@ -1,4 +1,5 @@
 #include "Api.h"
+#include "AgentSocket.h"
 #include "ImagePreview.h"
 
 #include "nucleo/core/TrainingCases.h"
@@ -22,6 +23,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QHttpServerConfiguration>
+#include <QHttpServerWebSocketUpgradeResponse>
+#include <QWebSocket>
 #include <algorithm>
 #include <QMimeDatabase>
 #include <QProcess>
@@ -88,6 +91,83 @@ Api::Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent)
     m_server.setMissingHandler(this, [this](const QHttpServerRequest &req, QHttpServerResponder &responder) {
         dispatch(req, responder);
     });
+    // The agent's WebSocket (docs/instruments.md §9): GET /api/v1/instruments/<name>/agent/ws, signed like every
+    // agent request, from the instrument's agent_networks. A refusal is a plain HTTP answer before any upgrade.
+    m_server.addWebSocketUpgradeVerifier(this, [this](const QHttpServerRequest &req) {
+        const QStringList p = splitPath(req.url().path());
+        if (p.size() != 6 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1") || p[2] != QLatin1String("instruments")
+            || p[4] != QLatin1String("agent") || p[5] != QLatin1String("ws"))
+            return QHttpServerWebSocketUpgradeResponse::passToNext();
+        QJsonObject log{{"time", isoNow()}, {"address", req.remoteAddress().toString()}, {"method", "GET"}, {"path", req.url().path()}, {"websocket", true}};
+        auto deny = [&log](int status, const QString &code, const QString &msg, const QJsonObject &details = {}) {
+            log.insert("status", status);
+            log.insert("auth_error", msg);
+            ServiceLog::request(log);
+            return QHttpServerWebSocketUpgradeResponse::deny(status, QJsonDocument(Result::fail(status, code, msg, details).toJson()).toJson(QJsonDocument::Compact));
+        };
+        Instrument *inst = m_instruments ? m_instruments->get(p[3]) : nullptr;
+        if (!inst || inst->config().simulated()) return deny(404, QStringLiteral("not_found"), QStringLiteral("no instrument agent %1").arg(p[3]));
+        bool inNetwork = false;
+        for (const auto &n : inst->config().agentNetworks) inNetwork = inNetwork || req.remoteAddress().isInSubnet(n);
+        if (!inNetwork) return deny(403, QStringLiteral("forbidden"), QStringLiteral("address not allowed for this instrument's agent"));
+        QString e;
+        if (!verifyAgent(req, inst, &e))
+            return deny(401, QStringLiteral("forbidden"), e, {{"server_time", isoNow()}, {"server_unix", QDateTime::currentSecsSinceEpoch()}, {"max_skew_s", kMaxSkewS}});
+        m_wsPending.insert(req.remoteAddress().toString() + QLatin1Char(':') + QString::number(req.remotePort()), inst->config().name);
+        log.insert("status", 101);
+        log.insert("agent", inst->config().name);
+        ServiceLog::request(log);
+        return QHttpServerWebSocketUpgradeResponse::accept();
+    });
+    connect(&m_server, &QHttpServer::newWebSocketConnection, this, &Api::acceptSockets);
+}
+
+void Api::acceptSockets()
+{
+    while (m_server.hasPendingWebSocketConnections()) {
+        std::unique_ptr<QWebSocket> ws = m_server.nextPendingWebSocketConnection();
+        if (!ws) continue;
+        const QString address = ws->peerAddress().toString();
+        const QString name = m_wsPending.take(address + QLatin1Char(':') + QString::number(ws->peerPort()));
+        Instrument *inst = m_instruments ? m_instruments->get(name) : nullptr;
+        if (!inst) { ws->close(QWebSocketProtocol::CloseCode(4007), QStringLiteral("instrument not registered")); continue; }
+        new AgentSocket(std::move(ws), inst, address, [this](Instrument *i, const QString &type, const QJsonObject &body, const QString &addr,
+                                                             std::function<void(int, const QJsonObject &)> done) {
+            agentCall(i, type, body, addr, std::move(done));
+        }, this);
+    }
+}
+
+void Api::agentCall(Instrument *inst, const QString &type, const QJsonObject &body, const QString &addr, std::function<void(int, const QJsonObject &)> done)
+{
+    auto answer = [done](const InstrumentResult &res) {
+        if (res.ok()) done(res.http, res.body); else done(res.http, Result::fail(res.http, res.code, res.message, res.body).toJson());
+    };
+    auto bad = [done](const QString &msg) { done(400, Result::fail(400, QStringLiteral("bad_request"), msg).toJson()); };
+    if (type == QLatin1String("hello")) { inst->hello(body, addr); done(200, inst->status()); return; }
+    if (type == QLatin1String("ack")) {
+        QStringList ids;
+        for (const auto &v : body.value("ids").toArray()) ids << v.toString();
+        answer(inst->ack(ids, addr));
+        return;
+    }
+    if (type == QLatin1String("reply")) { answer(inst->reply(body, addr)); return; }
+    if (type == QLatin1String("events") || type == QLatin1String("log")) {
+        if (!body.value("events").isArray()) { bad(QStringLiteral("events must be an array")); return; }
+        if (QJsonDocument(body).toJson(QJsonDocument::Compact).size() > kMaxAgentBatchBytes) {
+            done(413, Result::fail(413, QStringLiteral("too_large"), QStringLiteral("batch larger than %1 KiB").arg(kMaxAgentBatchBytes / 1024)).toJson());
+            return;
+        }
+        answer(type == QLatin1String("events") ? inst->events(body.value("events").toArray(), addr) : inst->log(body.value("events").toArray(), addr));
+        return;
+    }
+    if (type == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
+    if (type == QLatin1String("goodbye")) { answer(inst->goodbye(body, addr)); return; }
+    if (type == QLatin1String("lease")) { answer(inst->agentLease(body, addr)); return; }
+    if (type == QLatin1String("ai_open")) { inst->aiOpen(body, addr, answer); return; }
+    if (type == QLatin1String("ai_turn")) { answer(inst->aiTurn(body, addr)); return; }
+    if (type == QLatin1String("ai_close")) { answer(inst->aiClose(body, addr)); return; }
+    done(404, Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no such agent request %1").arg(type)).toJson());
 }
 
 QJsonObject Api::withFacts(QJsonObject args, const Caller &caller)
@@ -477,6 +557,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     // Agents' log and event batches may be larger (each line is limited separately, docs/instrument-agent.md §5).
     const bool agentBatch = p.size() == 6 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
                             && (p[5] == QLatin1String("log") || p[5] == QLatin1String("events"));
+    const bool agentFrame = p.size() == 7 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
+                            && p[5] == QLatin1String("video") && p[6] == QLatin1String("frame");
     const bool quickRequest = p.size() == 6 && p[2] == QLatin1String("apps") && p[4] == QLatin1String("quick");
     const bool appRequest = p.size() >= 4 && p[2] == QLatin1String("apps");
     // A whole image (POST /training/images) may be as large as the store allows.
@@ -484,6 +566,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool trainingJson = p.size() >= 4 && p[2] == QLatin1String("training") && !trainingImage;
     const qsizetype maxBody = trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
                             : trainingJson ? kMaxTrainingBodyBytes
+                            : agentFrame ? kMaxFrameMessageBytes
                             : agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
     if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
@@ -497,7 +580,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     };
 
     // ---- instrument agents: own networks and HMAC signature, docs/instrument-agent.md
-    if ((r.size() == 4 || (r.size() == 5 && r[3] == QLatin1String("training"))) && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
+    if ((r.size() == 4 || (r.size() == 5 && (r[3] == QLatin1String("training") || r[3] == QLatin1String("video") || r[3] == QLatin1String("ai"))))
+        && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
         Instrument *inst = m_instruments ? m_instruments->get(r[1]) : nullptr;
         if (!inst || inst->config().simulated()) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
         bool inNetwork = false;
@@ -512,44 +596,39 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         log->insert("agent", inst->config().name);
+        const QString addr = req.remoteAddress().toString();
+        if (r.size() == 4 && r[3] == QLatin1String("ws")) { fail(400, "bad_request", QStringLiteral("not a WebSocket upgrade (docs/instruments.md §9)")); return; }
+        // The HTTP fallback for frames (§10.4): the same payload as the socket's binary message, no auth line.
+        if (r.size() == 5 && r[3] == QLatin1String("video") && r[4] == QLatin1String("frame") && method == QHttpServerRequest::Method::Post) {
+            const InstrumentResult res = inst->addFrame(req.body(), addr);
+            if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
+            return;
+        }
         QJsonObject body;
         if (method != QHttpServerRequest::Method::Post || !parseBody(&body)) { fail(400, "bad_request", QStringLiteral("POST with a JSON object body")); return; }
-        const QString addr = req.remoteAddress().toString();
         auto answer = [reply, replyResult](const InstrumentResult &res) mutable {
             if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
         };
+        if (r.size() == 5 && r[3] == QLatin1String("ai")) {
+            static const QStringList ops{"open", "turn", "close"};
+            if (!ops.contains(r[4])) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+            agentCall(inst, QStringLiteral("ai_") + r[4], body, addr, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
+            return;
+        }
+        if (r.size() == 5 && r[3] != QLatin1String("training")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
         if (r.size() == 5) {
             log->insert("training", r[4]);
             agentTraining(inst, r[4], body, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
             return;
         }
-        if (r[3] == QLatin1String("hello")) { inst->hello(body, addr); reply(200, inst->status()); return; }
         if (r[3] == QLatin1String("poll")) {
             inst->poll(body.value("agent").toString(), body.value("wait").toInt(25), addr,
                        [reply](const QJsonObject &o) mutable { reply(200, o); });
             return;
         }
-        if (r[3] == QLatin1String("ack")) {
-            QStringList ids;
-            for (const auto &v : body.value("ids").toArray()) ids << v.toString();
-            answer(inst->ack(ids, addr));
-            return;
-        }
-        if (r[3] == QLatin1String("reply")) { answer(inst->reply(body, addr)); return; }
-        if (r[3] == QLatin1String("events")) {
-            if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
-            answer(inst->events(body.value("events").toArray(), addr));
-            return;
-        }
-        if (r[3] == QLatin1String("state")) { answer(inst->postState(body, addr)); return; }
-        if (r[3] == QLatin1String("goodbye")) { answer(inst->goodbye(body, addr)); return; }
-        if (r[3] == QLatin1String("lease")) { answer(inst->agentLease(body, addr)); return; }
-        if (r[3] == QLatin1String("log")) {
-            if (!body.value("events").isArray()) { fail(400, "bad_request", QStringLiteral("events must be an array")); return; }
-            answer(inst->log(body.value("events").toArray(), addr));
-            return;
-        }
-        fail(404, "not_found", QStringLiteral("no such path"));
+        static const QStringList routes{"hello", "ack", "reply", "events", "state", "goodbye", "lease", "log"};
+        if (!routes.contains(r[3])) { fail(404, "not_found", QStringLiteral("no such path")); return; }
+        agentCall(inst, r[3], body, addr, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
         return;
     }
     if (!allowedAddress(req.remoteAddress())) { fail(403, "forbidden", QStringLiteral("address not allowed")); return; }
@@ -742,6 +821,48 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             return;
         }
         if (r.size() == 3 && sub == QLatin1String("simulator") && POST) { answer(inst->simulator(body, caller.user)); return; }
+        // Live video (docs/instruments.md §10.2): the newest frame, made for this viewer.
+        if (r.size() == 3 && sub == QLatin1String("video") && GET) { reply(200, inst->videoStatus()); return; }
+        if (r.size() == 4 && sub == QLatin1String("video") && r[3] == QLatin1String("frame") && GET) {
+            bool ok1 = true, ok2 = true, ok3 = true, ok4 = true, ok5 = true;
+            auto num = [&query](const char *k, qint64 dflt, bool *ok) {
+                return query.hasQueryItem(QLatin1String(k)) ? query.queryItemValue(QLatin1String(k), QUrl::FullyDecoded).toLongLong(ok) : dflt;
+            };
+            const qint64 after = num("after", -1, &ok1);
+            const qint64 wait = num("wait", 0, &ok2), maxSide = num("max_side", 0, &ok3), quality = num("quality", 85, &ok4), fps = num("fps", 10, &ok5);
+            const QString encoding = query.hasQueryItem("encoding") ? query.queryItemValue("encoding", QUrl::FullyDecoded) : QStringLiteral("jpeg");
+            if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5 || after < -1 || wait < 0 || wait > 30 || maxSide < 0 || maxSide > 16384 || quality < 1 || quality > 100
+                || fps < 1 || fps > 60 || (encoding != QLatin1String("jpeg") && encoding != QLatin1String("png"))) {
+                fail(400, "bad_request", QStringLiteral("after >= -1, wait 0-30, max_side 0-16384, quality 1-100, fps 1-60, encoding jpeg or png"));
+                return;
+            }
+            inst->video()->viewerFrame(caller.user + QLatin1Char('@') + addr, after, int(wait * 1000), int(fps),
+                                       [responder, log, timer, encoding, maxSide, quality, replyResult](FramePtr f) mutable {
+                log->insert("ms", double(timer.elapsed()));
+                if (!f) {
+                    log->insert("status", 204);
+                    ServiceLog::request(*log);
+                    responder->write(QByteArray(), QHttpHeaders(), Status::NoContent);
+                    return;
+                }
+                QByteArray img;
+                QString e;
+                if (!renderFrame(*f, encoding, int(maxSide), int(quality), &img, &e)) { replyResult(Result::fail(500, QStringLiteral("internal"), e)); return; }
+                log->insert("status", 200);
+                ServiceLog::request(*log);
+                QHttpHeaders h;
+                h.append("Content-Type", encoding == QLatin1String("png") ? "image/png" : "image/jpeg");
+                h.append("Cache-Control", "no-store");
+                h.append("X-Frame-Seq", QByteArray::number(f->seq));
+                h.append("X-Frame-Time", f->header.value("time").toString(f->received).toLatin1());
+                h.append("X-Frame-Width", QByteArray::number(f->width));
+                h.append("X-Frame-Height", QByteArray::number(f->height));
+                h.append("X-Frame-Bits", QByteArray::number(f->encoding == QLatin1String("raw") ? f->bits : 8));
+                h.append("X-Frame-Header", QJsonDocument(f->header).toJson(QJsonDocument::Compact).toBase64());
+                responder->write(img, h, Status::Ok);
+            });
+            return;
+        }
         fail(404, "not_found", QStringLiteral("no such path"));
         return;
     }

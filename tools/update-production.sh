@@ -183,6 +183,17 @@ else
     echo "   WARNING service source science_projects: SCIENCE_PROJECTS_URL is empty; CrystalEye's Plate links will fail"
 fi
 
+if [ -n "$AI_ENDPOINT" ]; then
+    f=/etc/nucleo/ai.token
+    if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
+        echo "   AI live sessions: $AI_ENDPOINT/live, $f present (nucleo:nucleo 0600)"
+    else
+        echo "   WARNING AI live sessions: $f missing or not nucleo:nucleo 0600; AI sessions will fail"
+    fi
+else
+    echo "   AI live sessions: off (AI_ENDPOINT is empty)"
+fi
+
 # ---------------------------------------------------------------------------------------------- 3
 say "3. MFF service client"
 if [ ! -s /etc/nucleo/mff.token ]; then

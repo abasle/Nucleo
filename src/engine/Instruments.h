@@ -12,8 +12,11 @@
 #include <memory>
 #include <optional>
 
+#include "Video.h"
+
 namespace nucleo {
 
+class AiLive;
 class SimulatedTem;
 class InstrumentLog;
 class InstrumentDb;
@@ -35,6 +38,9 @@ struct InstrumentConfig {
     int defaultTimeoutS = 60;
     int ackTimeoutS = 10;
     int leaseTtlS = 120; // remote control lease length when the request sends no ttl_s (docs/instruments.md §4.1)
+    QString aiUser;      // "ai_user": the account AI live sessions are asked for (§11); empty: no AI sessions
+    int videoMaxFps = 10; // "video": {"max_fps", "ai_fps"} (§10)
+    int videoAiFps = 5;
     bool simulated() const { return !simulator.isEmpty(); }
 };
 
@@ -134,6 +140,28 @@ public:
     InstrumentResult simulator(const QJsonObject &body, const QString &by);
     InstrumentResult setSimulatorOnline(bool online, const QString &by);
 
+    // Live video (docs/instruments.md §10): a frame from the agent, from its WebSocket or POST /agent/video/frame.
+    // The answer: {credit: {add, frame}, profile}.
+    InstrumentResult addFrame(const QByteArray &payload, const QString &address);
+    VideoChannel *video() const { return m_video.get(); }
+    QJsonObject videoStatus() const;
+
+    // The agent's WebSocket (§9): while attached, commands, lease changes, video profiles and AI results are pushed
+    // through it; a second socket replaces the first (closed with 4005).
+    struct SocketLink {
+        QObject *owner = nullptr;
+        std::function<void(const QJsonObject &)> push;
+        std::function<void(int code, const QString &reason)> close;
+    };
+    void attachSocket(const SocketLink &link, const QString &address);
+    void detachSocket(QObject *owner);
+
+    // AI live sessions in mff-ai (§11).
+    void setAiLive(AiLive *ai) { m_ai = ai; }
+    void aiOpen(const QJsonObject &body, const QString &address, std::function<void(const InstrumentResult &)> done);
+    InstrumentResult aiTurn(const QJsonObject &body, const QString &address);
+    InstrumentResult aiClose(const QJsonObject &body, const QString &address);
+
     void tick();
     // Answers every waiting long-poll now (before the HTTP server goes away).
     void releaseWaiters();
@@ -158,7 +186,9 @@ private:
     // The ttl_s of a lease request or renewal (30-3600), or the registration's lease_ttl_s; -1 when invalid.
     int leaseTtl(const QJsonObject &body) const { const int t = body.contains("ttl_s") ? body.value("ttl_s").toInt(-1) : m_config.leaseTtlS; return t >= 30 && t <= 3600 ? t : -1; }
     void announceLease(); // stream entry, and the held poll answered so that the agent learns it at once
-    QJsonObject pollAnswer(const QJsonArray &commands) const { return {{"commands", commands}, {"lease", leaseJson()}}; }
+    // The poll answer; AI results waiting for an HTTP agent go with it (and are then removed).
+    QJsonObject pollAnswer(const QJsonArray &commands);
+    void answerWaitingPoll(); // a held poll answered now (lease change, AI result)
     bool online() const;
     void updateOnline();
     void deliverToWaiting();
@@ -199,6 +229,30 @@ private:
     QString m_localBy, m_localSince;
 
     std::unique_ptr<InstrumentLog> m_log;
+    std::unique_ptr<VideoChannel> m_video;
+    SocketLink m_socket;
+    QString m_socketAddress;
+
+    // AI live sessions (§11)
+    struct AiSession {
+        QString id, mffId, skill, mode, operatorName, opened, dir;
+        QJsonObject image, limits;
+        int deadlineS = 5;
+        QString thinking;
+        int lastTurn = 0;
+        bool busy = false;
+        QJsonObject lastResult; // the last ai_result message (sent again for a repeated turn)
+    };
+    QHash<QString, AiSession> m_aiSessions;
+    QList<QJsonObject> m_aiPending; // AI messages for an HTTP agent's next poll
+    qint64 m_offlineSinceMs = 0;
+    AiLive *m_ai = nullptr;
+    void deliverAi(const QJsonObject &msg);
+    void sendTurn(const QString &session, int turn, const QJsonObject &body, const QList<FramePtr> &frames, qint64 startMs);
+    void turnFailed(const QString &session, int turn, const QString &code, const QString &message, const QJsonArray &frames, qint64 startMs);
+    void endAiSession(const QString &session, const QString &reason, bool tellAgent);
+    void writeSession(const AiSession &s, const QJsonObject &extra = {});
+
     std::unique_ptr<SimulatedTem> m_sim;
     friend class SimulatedTem;
 };
@@ -212,6 +266,8 @@ public:
     // instruments. Data: <root>/.nucleo/instruments/<name>. MariaDB: <prefix>instruments (§7.1).
     // `config` must outlive the hub.
     bool load(const Config &config, QString *error);
+    // mff-ai's live sessions (§11); off when [ai] has no endpoint or token file.
+    AiLive *aiLive() const { return m_aiLive.get(); }
     // Check-and-repair of the instruments' records (live, from the service).
     QJsonObject check(bool repair);
     // The same from `nucleo check`, without a running service.
@@ -230,6 +286,7 @@ private:
     QString m_bootId;
     QTimer m_tick;
     std::unique_ptr<InstrumentDb> m_db;
+    std::unique_ptr<AiLive> m_aiLive;
     QString m_dbError;
     qint64 m_nextMariaTry = 0;
 };

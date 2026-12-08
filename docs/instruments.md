@@ -29,12 +29,14 @@ Each instrument is **registered by two files** in the folder `[instruments] dir`
 - `agent_networks`: the addresses the agent may connect from (required for a real agent).
 - `controllers`: the Unix user names allowed to command the instrument (from the MUNGE credential). Nucleo admins (`[access] admins`) may too.
 - `lease_ttl_s`: the length of a remote control lease when the request sends no `ttl_s` (§4.1), 30–3600 s, 120 by default.
+- `ai_user` (0.25.0): the account AI live sessions are asked for (§11); without it the instrument has no AI sessions.
+- `video` (0.25.0): `{"max_fps": 10, "ai_fps": 5}`, the live video's rates (§10).
 - `"simulator": "tem"` makes the instrument Nucleo's built-in TEM simulator (§8; no key, no agent).
 - Unknown fields are refused, so a misspelt field stops Nucleo with an error naming it.
 
 Everything Nucleo stores for an instrument is in **`<storage root>/.nucleo/instruments/<name>/`**: the stream, messages, commands, state and log. The storage root (`[storage] root`) is the only location setting; on nusbf it is `/home/local/nusbf/MFF-core/nucleo`.
 
-Registered today: `temcontrol` (TemControl, the Krios), `temcontrol-sim` (simulator). Scouteum's agent uses the same API (`docs/instrument-agent.md`); it is registered once its PC's address is known.
+Registered today: `temcontrol` (TemControl, the Tundra), `temcontrol-sim` (simulator). Scouteum's agent uses the same API (`docs/instrument-agent.md`); it is registered once its PC's address is known.
 
 ## 2. Controller authentication
 
@@ -160,7 +162,7 @@ One ordered stream per instrument, sequence numbers strictly increasing by 1, ke
 }
 ```
 
-- `type`: `command` (a status change of a command, with `data.status`), `reply` (the agent's answer: `data.ok`, `data.result` or `data.error`, maybe `data.late`), `event` (anything the agent reports: `data.kind` and fields; `command_id` when it belongs to a command), `state` (full state snapshot), `agent` (connection changes: `data.online`, `data.agent`).
+- `type`: `command` (a status change of a command, with `data.status`), `reply` (the agent's answer: `data.ok`, `data.result` or `data.error`, maybe `data.late`), `event` (anything the agent reports: `data.kind` and fields; `command_id` when it belongs to a command), `state` (full state snapshot), `agent` (connection changes: `data.online`, `data.agent`), and since 0.25.0 `video` (§10.5), `ai` and `ai_result` (§11.5).
 - History (live stream only; the agent's log lines are stored separately, §5.1): the last 10 000 entries per instrument, and at most 64 MiB of them, are served (older ones stay in the daily log files on the server). With large state snapshots the 64 MiB limit comes first (e.g. about 330 snapshots of 200 KiB). If `after` is older than `oldest_seq - 1`, the answer has `"gap": true` and starts at `oldest_seq`: the client should re-read `/state` and the open commands.
 - Restart detection: compare `epoch`. A different `epoch` means the stream was reset: start again from `after=0`. `boot_id` only tells that Nucleo restarted (the stream continues).
 
@@ -241,13 +243,179 @@ Runs inside Nucleo, through the same command path as a real agent (queue, delive
 
 State: `magnification`, `defocus_um`, `spot_size`, `stage {x_um, y_um, z_um, alpha_deg}`, `column_valves_open`, `beam_blanked`, `vacuum_pa`, `busy`. A `state` entry is added on every change and every 10 s (vacuum drifts).
 
+Live video and AI (0.25.0):
+- The simulator sends synthetic Flucam frames while something asks for them (§10.3): 1024 × 1024, raw 12-bit, a soft-edged disc of radius 110 px at the beam's position on a noisy background, with `centroid`, `screen_centre` (0.5, 0.5), `calibration_id` `sim-1`, `state` and `after_move` in the header.
+- The command `beam_shift` (`dx_px`, `dy_px`, −500…500) moves the beam after 0.25 s and tags the next frame with the command's id.
+- `POST /instruments/temcontrol-sim/simulator {"ai": {"skill": "beam-centre", "mode": "loop", "max_turns": 10, "operator": "…", "think": false}}` (all optional) runs an AI loop through mff-ai: it opens a live session as an agent would (§11; the registration needs `ai_user`), sends each turn with `frame: "next"`, applies each `beam_shift` of at most 300 px to the simulated beam (refusing larger ones), and ends on `done`, a `stop_reason`, an error or `max_turns`. Answer `202 {started, beam_offset_px}`, or `409` while a loop runs. Its course is in the stream as `event` entries of kind `sim_ai_loop` (started, then ended with the reason, every turn's action and times, and the final `distance_px`).
+
 Log and sessions (§5.1, §6.1): the simulator logs a `session_start` when it starts and one `sim_command` line per command it runs (`data: {session, command, args, command_id}`); going offline sends a `session_end` with a small session file (`started`, `ended`, `state`, `window`) and coming back online starts a new run.
 
 Offline test: `POST /instruments/temcontrol-sim/simulator` `{"online": false}` (controllers only) makes the simulator stop polling; `{"online": true}` brings it back. Queued commands (`queue_if_offline: true`) are then delivered.
 
-## 9. Limits and errors
+## 9. The agent's WebSocket, protocol 1 (0.25.0)
 
-- Request body ≤ 256 KiB (`413 too_large`); agent `/log` and `/events` batches ≤ 4 MiB, each line ≤ 256 KiB (`session_end` ≤ 2 MiB). Long-poll `wait` ≤ 30 s (controllers), ≤ 25 s (agents).
+Agreed with TemControl and mff-ai on 08/12/2026 (plan `video-transport-nucleo-08-12-2026.md`; decisions by master: a WebSocket alongside HTTP, a mac on every message). The HTTP routes of §6 stay, and are the fallback.
+
+### 9.1 The upgrade
+
+`GET /api/v1/instruments/<name>/agent/ws` with the standard WebSocket headers and the agent signature of `docs/instrument-agent.md` §3, with method `GET` and an empty body:
+
+```
+Authorization: Nucleo-HMAC instrument=<name>, ts=<unix seconds>, nonce=<uuid>, sig=<base64>
+sig = Base64( HMAC-SHA256( key, "GET\n" + PATH + "\n" + ts + "\n" + nonce + "\n"
+                                + "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ) )
+```
+
+- `PATH`: the path as sent, without host or query. The last line is `hex(SHA-256(""))`.
+- The rules are those of every agent request: ±120 s, a nonce used once, the address in `agent_networks`.
+- A refusal is a plain HTTP answer before any upgrade, with the usual error body: `401` (Nucleo's clock in `details`), `403` (network), `404` (no such instrument, or a simulated one). A `POST` to the path is answered `400`.
+- One socket per instrument: a new one replaces the last, which is closed with `4005`.
+
+### 9.2 Every message
+
+```
+message = ASCII( n + " " + mac ) + "\n" + payload
+mac     = Base64( HMAC-SHA256( key, dir + "\n" + conn_id + "\n" + n + "\n" + hex(SHA-256(payload)) ) )
+```
+
+- `n`: decimal, counted per direction from 1, up by 1 each message. A new socket starts at 1 again.
+- `dir`: `a` for agent → Nucleo, `n` for Nucleo → agent.
+- `conn_id`: from `welcome`. `welcome` is Nucleo's message 1 and its mac uses an empty `conn_id`; the agent sends nothing before it.
+- `payload`: every byte after the first `\n`. Text messages: one JSON object with a `type`. Binary messages: frames (§10.1), agent → Nucleo only; `SHA-256(payload)` covers the whole frame payload (length, header and image).
+- `mac`: standard base64 with padding (44 characters).
+
+### 9.3 Nucleo → agent
+
+| `type` | Fields |
+|---|---|
+| `welcome` | `protocol: 1, conn_id, server_time, server_unix, nucleo: {version, boot_id}, credits: 2, profile, lease: {remote, local}, max_message_bytes: 16777216, ping_s: 15` |
+| `answer` | `to` (the agent's `n`), `status` (the HTTP status), `body` (the HTTP route's answer, or `{"error": {code, message, details}}`) |
+| `command` | `command: {id, command, args, deadline, attempt, by, on_behalf_of, lease_id}`, the object `/poll` returns, pushed as soon as the command is accepted (and again after an unacknowledged delivery, §4) |
+| `lease` | `lease: {remote, local}`, on every change |
+| `credit` | `add: 1, frame: <seq>`: the frame is stored; one more may be sent |
+| `profile` | `max_fps, max_side, encoding, quality, reason` (§10.3) |
+| `ai_result`, `ai_ended` | §11 |
+
+### 9.4 Agent → Nucleo
+
+Each request is `{"type": "<t>", "body": {…}}` and gets one `answer`.
+
+- `hello`, `ack`, `reply`, `events`, `state`, `log`, `lease`, `goodbye`: the body and the answer of the HTTP route `/agent/<t>` (`docs/instrument-agent.md` §4). There is no `poll`: commands, lease changes, profiles and AI results are pushed. After `goodbye` is answered, Nucleo closes the socket (`1000`).
+- `ai_open`, `ai_turn`, `ai_close`: §11.
+- Frames: binary messages, each with a credit (§10.1).
+- The agent is online while its socket is open. Requests still unanswered when a socket closes are resent, with their ids, on the next socket or over HTTP (the rules of `docs/instrument-agent.md` §6–7).
+
+### 9.5 Keep-alive and close codes
+
+Nucleo pings every 15 s; a socket with no message and no pong for 45 s is closed (`4006`).
+
+| Code | Meaning | The agent then |
+|---|---|---|
+| 1000 | normal, after `goodbye` | — |
+| 1001 | Nucleo stopping | reconnects with back-off |
+| 1009 | message over `max_message_bytes` | fixes it; reconnects |
+| 4001 | bad mac | logs it; reconnects with back-off |
+| 4002 | `n` out of order or repeated | reconnects |
+| 4003 | malformed: no auth line, bad JSON, unknown `type`, a body that is not an object, a malformed frame | logs it; reconnects |
+| 4004 | a frame sent without a credit (Nucleo's count went below zero) | reconnects |
+| 4005 | replaced by a newer connection of the instrument | does not reconnect from this one |
+| 4006 | idle | reconnects |
+| 4007 | instrument not registered | long back-off |
+
+Back-off 1, 2, 4 … 60 s; after 3 drops in 60 s, the HTTP fallback (§10.4) and a new try every 60 s.
+
+## 10. Live video (0.25.0)
+
+Frames are kept **in memory only**: the newest ones (the last 2 s, at most 64 MiB; the newest frame always). They are not records. A frame reaches the disk only as the image an AI turn sent (§11.5). There is no stream recording (master's decision of 08/12/2026).
+
+Registration: `"video": {"max_fps": 10, "ai_fps": 5}` (both optional, 1–60).
+
+### 10.1 Frames
+
+A frame is `[L: uint32 little-endian][header: L bytes of UTF-8 JSON][image bytes]`, `L` counting the header only, at most 16 MiB with the auth line.
+
+Header fields:
+- required: `seq` (the agent's, rising; a seq that does not rise means the agent started again, and the frames kept are dropped), `encoding` (`raw`, `png`, `jpeg`, `webp`), `width`, `height` (1–16384, as read out, never assumed);
+- `raw` frames: `bits` (1–16; above 8, little-endian 16-bit words), `stride` (bytes per row; default width × bytes per pixel), `offset` (bytes before the first pixel; default 0);
+- `time`, `exposure_ms`, `binning`, `area {x, y, w, h}`, `centroid {x, y, radius, peak}` (in that frame's pixels), `screen_centre {x, y}` (fractions), `calibration_id`, `state {…}` (the microscope at the frame), `after_move` (on the first frame whose exposure starts after a confirmed move: that move's id), `dropped` (frames the agent dropped for want of a credit since its last frame sent);
+- anything else is kept and passed on.
+
+A frame is sent only with a credit. The agent starts with 2 (`welcome`); a frame uses one, and each `credit` message gives one back once the frame is stored. Without a credit, the agent drops the frame at the source and later sends its newest frame, never a queued one; it counts the drops in `dropped`.
+
+### 10.2 Controllers: the live view
+
+- `GET /instruments/{name}/video/frame?after=<seq>&wait=<0–30 s>&max_side=<px>&encoding=jpeg|png&quality=<1–100>&fps=<1–60>`
+  - The newest frame with `seq` > `after` (default −1: any), made as asked: 8-bit (16-bit greyscale stretched from its 2nd to its 98th percentile), its longer side at most `max_side` (0 or absent: full size), JPEG (quality 85 by default) or PNG.
+  - Headers: `X-Frame-Seq`, `X-Frame-Time`, `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Bits`, and `X-Frame-Header`, the frame's header as base64 of its JSON.
+  - `204` when no frame arrives within `wait`.
+  - A viewer (MUNGE user and address) that asked in the last 5 s is demand at its `fps` (default 10).
+- `GET /instruments/{name}/video`: the profile, rung, frames per second in, bytes per second, drops, viewers, the ring, the latest frame, the open AI sessions, and whether the agent's socket is open.
+- A slow viewer gets fewer frames; it never slows the agent.
+
+### 10.3 What the agent is asked to send: the profile
+
+`profile: {max_fps, max_side, encoding, quality, reason}`, sent in `welcome`, whenever it changes (socket), and in every HTTP frame answer:
+- **Demand.** Nobody asking: `max_fps: 0` (send nothing; an agent may then release its camera if its own view is off). An open AI session: `ai_fps`. A viewer: its `fps`. The highest wins, capped by `max_fps`. `reason`: `idle`, `ai`, `viewer`.
+- **The ladder.** When, over 3 s, frames arrive at under 80 % of `max_fps` while the agent reports `dropped` frames, the link cannot carry them: one rung down (`reason: ladder_down`). After 30 s without drops, one rung up (`ladder_up`). Rungs: raw at full size → JPEG q90 at full size → JPEG q90 at half size → half the frame rate, again down to 1 fps. Demand starting again from idle starts at the top rung.
+- `max_side` 0 means full size; `encoding` `raw` means as the camera gives it.
+
+### 10.4 The HTTP fallback
+
+`POST /instruments/{name}/agent/video/frame`: the frame payload of §10.1 (no auth line) as the body, signed like any agent request, at most 16 MiB. Answer `200 {credit: {add, frame}, profile}`; `400` for a malformed frame. AI results then come with the poll (§11.6).
+
+### 10.5 What is logged
+
+Frames are not written to the messages log one by one. A `video` stream entry (`fps_in`, `bytes_per_s`, `dropped`, `profile`, `rung`, `viewers`, `ai_sessions`, totals) is added on every profile change and every 10 s while frames arrive. A rejected frame is logged (`frame_rejected`).
+
+## 11. AI live sessions (0.25.0)
+
+Nucleo opens a live session in mff-ai for the agent and sends each turn with the frame it names, made to the skill's image size. mff-ai holds the session, applies the skill and checks the reply (mff-ai's plan `video-ai-plan-08-12-2026.md`, routes of ai 0.1.141). **Nucleo never acts on an answer**: the agent checks and applies every action under its own limits, and the local operator comes first.
+
+Settings: `[ai] endpoint` (mff-ai's internal base; Nucleo calls `<endpoint>/live`, `<endpoint>/live/<session>/turns` and `DELETE <endpoint>/live/<session>`), `[ai] token_file` (the MFF service token, Bearer; read at every call) and `[ai] allowed_hosts`. Live sessions are on when the endpoint and the token file are set, whether or not the AI link's "ai" app is registered. An instrument needs `"ai_user"` in its registration: the account sessions are asked for (`requestedBy`; `namlb` by the decision of 01/12/2026).
+
+### 11.1 Opening a session
+
+`ai_open {skill, mode: "watch" | "suggest" | "loop", operator, model?}` → `201 {session, limits, image: {max_side, format, quality}, deadline_s, thinking}`.
+- Nucleo calls `POST <endpoint>/live {skill, instrument, requestedBy: <ai_user>, operator, model?}`; `operator` is free text that mff-ai logs with every turn.
+- Errors: `409 ai_off` (no `ai_user`), `503 ai_unavailable` (live sessions off), `400` (skill 1–128 characters `A-Z a-z 0-9 _ . -`, mode, operator ≤ 128 printable ASCII), mff-ai's 4xx as it is, or `502 ai_error` (`details`: `http`, `mff_ai`).
+- `session` is Nucleo's id (`a-…`); mff-ai's own id stays in Nucleo.
+
+### 11.2 A turn
+
+`ai_turn {session, turn, frame: <seq> | "next" | [<seq>, <seq>], measurements?, state?, last_action?, text?, think?}` → `202 {turn, pending: true}`, then an `ai_result`.
+- `turn` counts from 1. The same number again: its result is sent again without asking mff-ai (`200 {turn, duplicate: true}`), or `202 … duplicate` while it is still answered. Another number than the next: `409 turn_out_of_order` (`details.expected`). A turn while the last is answered: `409 turn_busy`. A failed turn (an `ai_result` with `error`) may be sent again with the same number.
+- `frame`: frames in the ring (`404 frame_gone` otherwise), `"next"` (§11.3), or two frames, newest last.
+- `measurements`, `state`: when absent, from the newest frame's header: `centroid {x, y}`, `radius`, `peak`, `saturated` (raw frames: `peak` at the top of `bits`), `screen_centre`, `calibration_id`, `exposure_ms`, `binning`, `area`, and C2's `spread_centroid`, `spread_radius`, `intensity_state` when the header has them; `state` from the header's `state`.
+- What mff-ai gets: `POST <endpoint>/live/<session>/turns {turn, frames: [{seq, time, width, height, data: "data:image/jpeg;base64,…", image_width, image_height}], measurements, state, last_action, text?, think?}`. Each image is made once per frame to the session's `image` (8-bit, stretched; the longer side at most `max_side`, 1024 by default; JPEG at `quality`, 90 by default, or PNG). `width` and `height` are the frame as measured: the pixels of the measurements and of the reply's `dx`, `dy`.
+- The deadline is mff-ai's (`deadline_s`); Nucleo's own wait is `deadline_s` + 15 s (180 s with `think`).
+
+`ai_result`: `{session, turn, frames: [seq…], result: {frame_id, skill, turn, observation, advice, action {type, dx, dy, units, gain}, confidence, done, stop_reason, model, latency_ms}, times_ms: {nucleo, mff_ai, total}}`. On a failure it carries `error: {code, message, http?}` and `result: {action: {type: "none"}, done: false, stop_reason: "error" | "timeout"}`: the agent holds still. mff-ai's `404` or `410` on a turn also ends the session (`ai_ended`, reason `ai_ended`).
+
+### 11.3 `"next"`
+
+The first frame whose header has `after_move` equal to `last_action.move_id`; with no `last_action.move_id`, the first frame to arrive after the turn. Nucleo waits up to `deadline_s`; with no such frame the turn's result is `error: no_frame`, `stop_reason: timeout`. `last_action` is the agent's: `{turn, move_id, type, dx, dy, units: "px", applied, refused}`; a refusal goes back to the AI this way.
+
+### 11.4 Ending a session
+
+`ai_close {session, reason: "done" | "stopped" | "operator"}` → `200 {}`. A session also ends, with an `ai_ended {session, reason}` to the agent, when the local operator takes control of a `loop` session (`operator`), when the agent has been offline for 60 s (`agent_offline`), or when mff-ai no longer knows it (`ai_ended`). Nucleo then calls `DELETE <endpoint>/live/<session>`. One turn at a time per session; mff-ai ends sessions idle for 10 minutes.
+
+### 11.5 What is kept
+
+- `<storage root>/.nucleo/instruments/<name>/ai/<session>/`:
+  - `session.json`: skill, mode, operator, `requested_by`, mff-ai's session id, `image`, `limits`, `deadline_s`, the turn count, and `ended` and `reason` once ended;
+  - `turns/<n>.jpg` (or `<n>-1.jpg`, `<n>-2.jpg`): the images mff-ai got;
+  - `turns/<n>.request.json`: the turn as sent, without image data, with the frames' headers;
+  - `turns/<n>.answer.json`: mff-ai's HTTP status, body and time, or Nucleo's error.
+- The stream: `ai` entries (`event: opened | ended`) and `ai_result` entries (the whole result, for MFF's GUI). The messages log: every AI message, without images.
+- **Not built in 0.25.0:** an AI session is not a Nucleo job (the 01/12 plan's "AI job") and has no SQLite or MariaDB rows; its folder above is the record.
+
+### 11.6 The HTTP form
+
+`POST /instruments/{name}/agent/ai/open`, `…/ai/turn` and `…/ai/close` take the same bodies and give the same answers. `ai_result` and `ai_ended` then come in the poll's answer as `"ai": [ … ]`; a held poll is answered at once when one is ready (at most 100 are kept for the next poll).
+
+## 12. Limits and errors
+
+- Request body ≤ 256 KiB (`413 too_large`); agent `/log` and `/events` batches ≤ 4 MiB, each line ≤ 256 KiB (`session_end` ≤ 2 MiB). A frame, on the socket or `POST …/agent/video/frame`, ≤ 16 MiB (§10.1). Long-poll `wait` ≤ 30 s (controllers), ≤ 25 s (agents).
 - Error shape (all Nucleo endpoints): `{"error": {"code": "...", "message": "...", "details": {...}}}`.
 - Dev service for testing: `http://127.0.0.1:8741` on nusbf (TCP; started from the `nucleo` session's build). It listens on all addresses so that an agent on 192.168.1.0/24 can reach it; controller endpoints accept only `[http] allowed_networks` (127.0.0.1 and 192.168.1.0/24 in development) and a MUNGE credential.
 - Errors for MUNGE give unmunge's own status, e.g. `MUNGE credential refused: Replayed credential (17)`.

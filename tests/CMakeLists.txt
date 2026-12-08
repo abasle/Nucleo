@@ -47,3 +47,7 @@ add_test(NAME adopt COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/adopt_test.py ${CM
 
 # Qt .ui screens (docs/ui-screens.md): nucleo-uic, the build check, the expression cases, and the serving on a local Nucleo.
 add_test(NAME screens COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/screens_test.py ${CMAKE_BINARY_DIR})
+
+# Live video and AI live sessions (docs/instruments.md §9-11): the agent's WebSocket, frames, the ladder, AI turns
+# against a fake of mff-ai's live routes, the HTTP fallback and the simulator's AI loop, on a service of this build.
+add_test(NAME video COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/video_test.py ${CMAKE_BINARY_DIR})

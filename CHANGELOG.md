@@ -2,6 +2,19 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.25.0 (08/12/2026)
+
+Added: live video from instrument agents to the local AI (the user's request of 08/12/2026, via master; plan `video-transport-nucleo-08-12-2026.md`, agreed with TemControl and mff-ai; `docs/instruments.md` §9–11). A MINOR addition: nothing is removed or changed for existing agents and controllers.
+- **The agent's WebSocket, protocol 1** (§9): `GET …/agent/ws`, signed like every agent request. Every message carries a counter and an HMAC (`"<n> <mac>\n" + payload`), both ways. The HTTP agent requests go over it with the same bodies and answers; commands, lease changes, video profiles and AI results are pushed. Close codes 4001–4007; a new socket replaces the last. The HTTP routes stay as the fallback.
+- **Live video** (§10): binary frames (`[L][header JSON][image]`, raw 12/16-bit greyscale or PNG/JPEG/WebP, ≤ 16 MiB) sent with credits, kept in memory only (the last 2 s, ≤ 64 MiB). The profile asks the agent for what is needed now (nothing, the AI's rate, a viewer's rate) and steps down a quality ladder when the agent reports drops (raw → JPEG → half size → half rate) and back up after 30 s. Controllers: `GET …/video/frame` (the newest frame, stretched to 8 bits, sized and encoded per viewer, long-poll) and `GET …/video`. HTTP fallback `POST …/agent/video/frame`. `video` stream entries.
+- **AI live sessions** (§11) in mff-ai (ai 0.1.141's routes under `[ai] endpoint`): `ai_open`, `ai_turn` by frame reference (`<seq>`, `"next"` = the first frame after the agent's move, or two frames), `ai_close`; each frame made once to the skill's image size, the frame header's measurements passed on, `ai_result` pushed (or with the poll). Turns may be repeated safely; `turn_busy`, `turn_out_of_order`, `frame_gone`. Sessions end on close, the operator taking control in `loop` mode, 60 s offline, or mff-ai. The images the AI saw, each turn and each answer are kept in `…/instruments/<name>/ai/<session>/`. Nucleo never acts on an answer.
+- **Registration fields:** `ai_user` (the account sessions are asked for) and `video: {max_fps, ai_fps}`.
+- **Simulator:** synthetic 1024 × 1024 12-bit beam frames, the command `beam_shift`, and an AI loop (`POST …/simulator {"ai": {…}}`) that centres the simulated beam through mff-ai.
+- **Tests:** `tests/video_test.py` (ctest `video`, 55 checks), on a private service with a fake of mff-ai's live routes.
+- Links Qt WebSockets (bundled with the service in production).
+
+Not built: an AI session is not a Nucleo job and has no SQLite or MariaDB rows (its folder is the record).
+
 ## 0.24.0 (04/12/2026)
 
 Changed, screens through a service client (`ui-screens.md` §5.7; found in the CrystalEye end-to-end test with mff-core):

@@ -67,6 +67,11 @@ private:
     bool identify(const QHttpServerRequest &req, Caller *caller, QString *error, bool trainingRoute);
     // Agent request signature (docs/instruments.md §6).
     bool verifyAgent(const QHttpServerRequest &req, Instrument *inst, QString *error);
+    // An agent's request, from its HTTP route or its WebSocket (§9): hello, ack, reply, events, state, log, lease,
+    // goodbye, ai_open, ai_turn, ai_close. done(status, body).
+    void agentCall(Instrument *inst, const QString &type, const QJsonObject &body, const QString &address,
+                   std::function<void(int, const QJsonObject &)> done);
+    void acceptSockets();
     void loadClients();
     // A quick request's arguments with the facts Nucleo hands to the app ("_nucleo": roles), any sent by the caller removed.
     static QJsonObject withFacts(QJsonObject args, const Caller &caller);
@@ -87,6 +92,7 @@ private:
     QTcpServer *m_tcp = nullptr;
     QList<QPair<QHostAddress, int>> m_networks;
     QHash<QString, ServiceClient> m_clients; // token -> client
+    QHash<QString, QString> m_wsPending;     // "<address>:<port>" of a verified upgrade -> instrument
 };
 
 }

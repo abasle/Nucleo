@@ -31,6 +31,11 @@ TRAINING_REVIEWERS="${TRAINING_REVIEWERS:-}"
 # /etc/nucleo/science-route.token (nucleo:nucleo 0600). The URL is mff-science's route on the production backend (port 5000, API base /mff-api).
 # SCIENCE_PROJECTS_URL= (empty): the section is not written and Plate links fail.
 SCIENCE_PROJECTS_URL="${SCIENCE_PROJECTS_URL-http://127.0.0.1:5000/mff-api/science/service/projects}"
+# mff-ai's internal routes for AI live sessions (docs/instruments.md §11; master, 08/12/2026): Nucleo calls
+# <AI_ENDPOINT>/live. Its token is issued by MFF and installed by root as /etc/nucleo/ai.token (nucleo:nucleo 0600).
+# The "ai" app of the AI link is not registered, so only live sessions use it. AI_ENDPOINT= (empty): no [ai] section,
+# AI sessions answer 503 ai_unavailable.
+AI_ENDPOINT="${AI_ENDPOINT-http://127.0.0.1:5000/mff-api/ai/internal}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
@@ -90,6 +95,15 @@ token_file=/etc/nucleo/science-route.token
 apps=crystaleye
 EOF
     fi
+    if [ -n "$AI_ENDPOINT" ]; then
+        cat >> /etc/nucleo/nucleo.conf <<EOF
+; mff-ai's internal routes: AI live sessions of the instruments (docs/instruments.md §11).
+[ai]
+endpoint=$AI_ENDPOINT
+token_file=/etc/nucleo/ai.token
+allowed_hosts=127.0.0.1
+EOF
+    fi
     if [ -n "$TRAINING_ROOT" ]; then
         install -d -o nucleo -g nucleo -m 0750 "$TRAINING_ROOT"
         cat >> /etc/nucleo/nucleo.conf <<EOF
@@ -103,7 +117,8 @@ EOF
     chown root:root /etc/nucleo/nucleo.conf; chmod 0644 /etc/nucleo/nucleo.conf
 }
 
-# Registers the instruments Nucleo ships with (docs/instruments.md §1); an existing registration is kept.
+# Registers the instruments Nucleo ships with (docs/instruments.md §1); an existing registration is kept, except the
+# simulator's, which is Nucleo's own and is rewritten (0.25.0: ai_user for its AI loop, §8).
 # Another instrument is registered by hand: /etc/nucleo/instruments/<name>.json and <name>.key.
 write_registrations() {
     install -d -o root -g nucleo -m 0750 /etc/nucleo/instruments
@@ -114,9 +129,9 @@ write_registrations() {
 {"title": "TemControl", "agent_networks": ["192.168.1.0/24"], "controllers": ["namlb"],
  "default_timeout_s": 60, "ack_timeout_s": 10}
 EOF
-    [ -f /etc/nucleo/instruments/temcontrol-sim.json ] || cat > /etc/nucleo/instruments/temcontrol-sim.json <<EOF
+    cat > /etc/nucleo/instruments/temcontrol-sim.json <<EOF
 {"title": "TemControl (simulated)", "simulator": "tem", "controllers": ["namlb"],
- "default_timeout_s": 60, "ack_timeout_s": 10}
+ "default_timeout_s": 60, "ack_timeout_s": 10, "ai_user": "namlb"}
 EOF
     chown root:nucleo /etc/nucleo/instruments/*; chmod 0640 /etc/nucleo/instruments/*
     # The single instruments.json of earlier versions is no longer read.

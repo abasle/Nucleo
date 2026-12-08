@@ -1,5 +1,6 @@
 #include "Instruments.h"
 
+#include "AiLive.h"
 #include "nucleo/core/TrainingCases.h"
 #include "SimulatedTem.h"
 #include "InstrumentLog.h"
@@ -14,8 +15,13 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QCryptographicHash>
+#include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QUuid>
 #include <algorithm>
 
@@ -173,6 +179,20 @@ bool Instrument::load(QString *error)
     // Delivered but not acknowledged before the restart: deliver again.
     for (auto &c : m_commands)
         if (c.status == QLatin1String("delivered")) setStatus(c, QStringLiteral("queued"), {{"redelivery", true}, {"reason", "nucleo restart"}});
+    // Live video (§10): frames in memory only; the agent is told what to send through its profile.
+    VideoChannel::Settings vs;
+    vs.maxFps = m_config.videoMaxFps;
+    vs.aiFps = std::min(m_config.videoAiFps, m_config.videoMaxFps);
+    m_video = std::make_unique<VideoChannel>(vs, this);
+    connect(m_video.get(), &VideoChannel::profileChanged, this, [this](const VideoProfile &p) {
+        QJsonObject msg = p.toJson();
+        msg.insert("type", "profile");
+        if (m_socket.push) {
+            logMessage(QStringLiteral("nucleo→agent"), m_agentId, m_socketAddress, QStringLiteral("profile"), {}, msg);
+            m_socket.push(msg);
+        }
+    });
+    connect(m_video.get(), &VideoChannel::stats, this, [this](const QJsonObject &st) { append(QStringLiteral("video"), st, {}, QStringLiteral("nucleo")); });
     if (m_config.simulated())
         m_sim = std::make_unique<SimulatedTem>(this);
     qInfo().noquote() << "instrument" << m_config.name << (m_config.simulated() ? "(simulated)" : "") << "epoch" << m_epoch
@@ -284,7 +304,7 @@ void Instrument::record(const InstrumentCommand &c)
 bool Instrument::online() const
 {
     if (m_sim) return m_sim->isOnline();
-    return !m_agentWaits.isEmpty() || (m_lastSeenMs > 0 && nowMs() - m_lastSeenMs < kOnlineMs);
+    return m_socket.owner || !m_agentWaits.isEmpty() || (m_lastSeenMs > 0 && nowMs() - m_lastSeenMs < kOnlineMs);
 }
 
 void Instrument::updateOnline()
@@ -462,6 +482,7 @@ void Instrument::readStream(qint64 after, int waitS, int limit, JsonDone done)
 
 void Instrument::releaseWaiters()
 {
+    if (m_video) m_video->cancelWaits();
     wakeReaders();
     const auto waits = m_agentWaits;
     m_agentWaits.clear();
@@ -532,6 +553,21 @@ void Instrument::poll(const QString &agentId, int waitS, const QString &address,
 
 void Instrument::deliverToWaiting()
 {
+    if (m_socket.push) {
+        // The agent's WebSocket (§9): each queued command is pushed as soon as it is accepted.
+        for (const QString &id : QStringList(m_order)) {
+            InstrumentCommand &c = m_commands[id];
+            if (c.status != QLatin1String("queued") || c.deadlineMs <= nowMs()) continue;
+            c.attempt++;
+            c.deliveredMs = nowMs();
+            const QJsonObject cmd{{"id", c.id}, {"command", c.command}, {"args", c.args}, {"deadline", c.deadline}, {"attempt", c.attempt},
+                                  {"by", c.by}, {"on_behalf_of", c.onBehalfOf}, {"lease_id", c.leaseId}};
+            setStatus(c, QStringLiteral("delivered"), {{"attempt", c.attempt}});
+            logMessage(QStringLiteral("nucleo→agent"), m_agentId, m_socketAddress, QStringLiteral("command"), c.id, cmd);
+            m_socket.push({{"type", "command"}, {"command", cmd}});
+        }
+        return;
+    }
     if (m_agentWaits.isEmpty()) return;
     QJsonArray out;
     for (const QString &id : QStringList(m_order)) { // copy: setStatus() below writes files and may run callbacks
@@ -701,6 +737,16 @@ InstrumentResult Instrument::postState(const QJsonObject &body, const QString &a
 InstrumentResult Instrument::simulator(const QJsonObject &body, const QString &by)
 {
     if (!m_sim) return {409, QStringLiteral("bad_request"), QStringLiteral("%1 is not simulated").arg(m_config.name), {}};
+    if (body.contains("ai")) {
+        // The simulator's AI loop (§8): a live session in mff-ai, run to its end on the simulated beam.
+        if (!body.value("ai").isObject()) return {400, QStringLiteral("bad_request"), QStringLiteral("ai must be an object"), {}};
+        logMessage(QStringLiteral("controller→nucleo"), by, QStringLiteral("api"), QStringLiteral("simulator"), {}, body);
+        int http = 0;
+        QString e;
+        const QJsonObject o = m_sim->startAiLoop(body.value("ai").toObject(), &http, &e);
+        if (!e.isEmpty()) return {http, QStringLiteral("busy"), e, {}};
+        return {http, {}, {}, o};
+    }
     if (body.contains("local")) {
         // Test switch: the simulated local operator takes or gives back control.
         if (!body.value("local").isBool()) return {400, QStringLiteral("bad_request"), QStringLiteral("local must be true or false"), {}};
@@ -750,6 +796,12 @@ void Instrument::tick()
     pruneOld();
     updateOnline();
     deliverToWaiting();
+    m_video->tick();
+    // AI sessions end when the agent has been offline for 60 s (§11.4).
+    if (online() || m_aiSessions.isEmpty()) m_offlineSinceMs = 0;
+    else if (m_offlineSinceMs == 0) m_offlineSinceMs = now;
+    else if (now - m_offlineSinceMs > 60000)
+        for (const QString &id : QStringList(m_aiSessions.keys())) endAiSession(id, QStringLiteral("agent_offline"), true);
 }
 
 // ---------------------------------------------------------------- lease
@@ -783,6 +835,24 @@ void Instrument::announceLease()
 {
     saveLease();
     append(QStringLiteral("lease"), leaseJson(), {}, QStringLiteral("nucleo"));
+    if (m_socket.push) m_socket.push({{"type", "lease"}, {"lease", leaseJson()}});
+    answerWaitingPoll();
+}
+
+QJsonObject Instrument::pollAnswer(const QJsonArray &commands)
+{
+    QJsonObject o{{"commands", commands}, {"lease", leaseJson()}};
+    if (!m_aiPending.isEmpty()) {
+        QJsonArray ai;
+        for (const QJsonObject &m : std::as_const(m_aiPending)) ai.append(m);
+        m_aiPending.clear();
+        o.insert("ai", ai);
+    }
+    return o;
+}
+
+void Instrument::answerWaitingPoll()
+{
     for (const auto &w : std::as_const(m_agentWaits)) { w->timer->stop(); w->timer->deleteLater(); w->done(pollAnswer(QJsonArray())); }
     m_agentWaits.clear();
 }
@@ -811,6 +881,10 @@ void Instrument::setLocal(bool taken, const QString &by, const QString &reason)
     logMessage(QStringLiteral("nucleo"), by, {}, taken ? QStringLiteral("local_control_taken") : QStringLiteral("local_control_released"), {}, {{"reason", reason}});
     if (taken && m_lease) endLease(QStringLiteral("revoked"), QStringLiteral("the local operator took control"));
     else announceLease();
+    // An AI session in closed loop ends when the local operator takes control (§11.4).
+    if (taken)
+        for (const QString &id : QStringList(m_aiSessions.keys()))
+            if (m_aiSessions.value(id).mode == QLatin1String("loop")) endAiSession(id, QStringLiteral("operator"), true);
 }
 
 InstrumentResult Instrument::requestLease(const QJsonObject &body, const QString &by, const QString &address)
@@ -903,6 +977,364 @@ InstrumentResult Instrument::agentLease(const QJsonObject &body, const QString &
     return {200, {}, {}, {{"lease", leaseJson()}}};
 }
 
+// ---------------------------------------------------------------- live video (§10)
+
+InstrumentResult Instrument::addFrame(const QByteArray &payload, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    FramePtr f;
+    QString e;
+    if (!m_video->add(payload, &f, &e)) {
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("frame_rejected"), {}, {{"bytes", qint64(payload.size())}, {"reason", e}});
+        return {400, QStringLiteral("bad_request"), e, {}};
+    }
+    // Frames are not written to the messages log one by one: the "video" stream entries count them (§10.5).
+    return {200, {}, {}, {{"credit", QJsonObject{{"add", 1}, {"frame", f->seq}}}, {"profile", m_video->profile().toJson()}}};
+}
+
+QJsonObject Instrument::videoStatus() const
+{
+    QJsonObject o = m_video->status();
+    QJsonArray sessions;
+    for (const AiSession &s : m_aiSessions)
+        sessions.append(QJsonObject{{"session", s.id}, {"skill", s.skill}, {"mode", s.mode}, {"operator", s.operatorName}, {"opened", s.opened},
+                                    {"turns", s.lastTurn}, {"busy", s.busy}});
+    o.insert("ai_sessions", sessions);
+    o.insert("socket", m_socket.owner != nullptr);
+    return o;
+}
+
+void Instrument::attachSocket(const SocketLink &link, const QString &address)
+{
+    if (m_socket.owner && m_socket.owner != link.owner) {
+        const SocketLink old = m_socket;
+        m_socket = {};
+        logMessage(QStringLiteral("nucleo"), m_agentId, m_socketAddress, QStringLiteral("socket_replaced"), {}, {{"by", address}});
+        old.close(4005, QStringLiteral("replaced by a newer connection"));
+    }
+    m_socket = link;
+    m_socketAddress = address;
+    m_agentAddress = address;
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("socket_open"), {}, {});
+    updateOnline();
+    // What waited for the agent goes now: queued commands, then AI results kept for a poll.
+    deliverToWaiting();
+    const auto pending = m_aiPending;
+    m_aiPending.clear();
+    for (const QJsonObject &m : pending) m_socket.push(m);
+}
+
+void Instrument::detachSocket(QObject *owner)
+{
+    if (m_socket.owner != owner) return;
+    m_socket = {};
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, m_socketAddress, QStringLiteral("socket_closed"), {}, {});
+    // Offline after the usual 30 s, unless the agent goes on over HTTP (or said goodbye).
+    m_lastSeenMs = m_lastSeenMs > 0 ? nowMs() : 0;
+    updateOnline();
+}
+
+// ---------------------------------------------------------------- AI live sessions (§11)
+
+void Instrument::deliverAi(const QJsonObject &msg)
+{
+    const QString type = msg.value("type").toString();
+    QJsonObject data = msg;
+    data.remove("type");
+    if (type == QLatin1String("ai_result")) append(QStringLiteral("ai_result"), data, {}, QStringLiteral("nucleo"));
+    else append(QStringLiteral("ai"), data, {}, QStringLiteral("nucleo"));
+    logMessage(QStringLiteral("nucleo→agent"), m_agentId, m_socketAddress, type, {}, msg);
+    if (m_sim) { m_sim->aiMessage(msg); return; }
+    if (m_socket.push) { m_socket.push(msg); return; }
+    m_aiPending << msg;
+    while (m_aiPending.size() > 100) m_aiPending.removeFirst();
+    answerWaitingPoll();
+}
+
+void Instrument::writeSession(const AiSession &s, const QJsonObject &extra)
+{
+    QJsonObject o{{"session", s.id}, {"mff_session", s.mffId}, {"instrument", m_config.name}, {"skill", s.skill}, {"mode", s.mode},
+                  {"operator", s.operatorName}, {"requested_by", m_config.aiUser}, {"opened", s.opened}, {"limits", s.limits},
+                  {"image", s.image}, {"deadline_s", s.deadlineS}, {"thinking", s.thinking}, {"turns", s.lastTurn}};
+    for (auto it = extra.begin(); it != extra.end(); ++it) o.insert(it.key(), it.value());
+    QString e;
+    if (!writeJsonAtomic(s.dir + QStringLiteral("/session.json"), o, &e))
+        qCritical().noquote() << "instrument" << m_config.name << "AI session" << s.id << ":" << e;
+}
+
+void Instrument::aiOpen(const QJsonObject &body, const QString &address, std::function<void(const InstrumentResult &)> done)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ai_open"), {}, body);
+    if (m_config.aiUser.isEmpty()) {
+        done({409, QStringLiteral("ai_off"), QStringLiteral("the registration of %1 has no ai_user: AI sessions are off").arg(m_config.name), {}});
+        return;
+    }
+    if (!m_ai || !m_ai->enabled()) {
+        done({503, QStringLiteral("ai_unavailable"), QStringLiteral("AI live sessions are off: %1").arg(m_ai ? m_ai->reason() : QStringLiteral("no AI link")), {}});
+        return;
+    }
+    static const QRegularExpression skillRx(QStringLiteral("^[A-Za-z0-9_.-]{1,128}$"));
+    static const QRegularExpression printable(QStringLiteral("^[\\x20-\\x7E]{0,128}$"));
+    const QString skill = body.value("skill").toString(), mode = body.value("mode").toString(QStringLiteral("watch"));
+    const QString op = body.value("operator").toString(), model = body.value("model").toString();
+    if (!skillRx.match(skill).hasMatch()) { done({400, QStringLiteral("bad_request"), QStringLiteral("skill: 1-128 characters A-Z a-z 0-9 _ . -"), {}}); return; }
+    if (mode != QLatin1String("watch") && mode != QLatin1String("suggest") && mode != QLatin1String("loop")) {
+        done({400, QStringLiteral("bad_request"), QStringLiteral("mode must be watch, suggest or loop"), {}});
+        return;
+    }
+    if (!printable.match(op).hasMatch() || !printable.match(model).hasMatch()) {
+        done({400, QStringLiteral("bad_request"), QStringLiteral("operator and model: at most 128 printable ASCII characters"), {}});
+        return;
+    }
+    QJsonObject req{{"skill", skill}, {"instrument", m_config.name}, {"requestedBy", m_config.aiUser}, {"operator", op}};
+    if (!model.isEmpty()) req.insert("model", model);
+    QPointer<Instrument> self(this);
+    m_ai->post(QStringLiteral("/live"), req, 30000, [self, this, skill, mode, op, address, done](int http, const QJsonObject &b, const QString &err, qint64 ms) {
+        if (!self) return;
+        const QString mffId = b.value("session").toString();
+        if ((http != 200 && http != 201) || mffId.isEmpty()) {
+            const int status = http >= 400 && http < 500 ? http : 502;
+            const QString why = !err.isEmpty() ? err : b.value("error").isObject() ? b.value("error").toObject().value("message").toString()
+                                                                                    : b.value("error").toString(QStringLiteral("no session in the answer"));
+            logMessage(QStringLiteral("ai→nucleo"), QStringLiteral("mff-ai"), {}, QStringLiteral("ai_open_failed"), {}, {{"http", http}, {"error", why}, {"ms", ms}});
+            done({status, QStringLiteral("ai_error"), QStringLiteral("mff-ai did not open the session (%1): %2").arg(http).arg(why), {{"http", http}, {"mff_ai", b}}});
+            return;
+        }
+        AiSession s;
+        s.id = QStringLiteral("a-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(13);
+        s.mffId = mffId;
+        s.skill = skill;
+        s.mode = mode;
+        s.operatorName = op;
+        s.opened = isoNow();
+        s.dir = m_dir + QStringLiteral("/ai/") + s.id;
+        s.image = b.value("image").toObject();
+        s.limits = b.value("limits").toObject();
+        s.deadlineS = std::clamp(b.value("deadline_s").toInt(5), 1, 600);
+        s.thinking = b.value("thinking").toString();
+        QDir().mkpath(s.dir + QStringLiteral("/turns"));
+        writeSession(s);
+        m_aiSessions.insert(s.id, s);
+        m_video->setAiSessions(int(m_aiSessions.size()));
+        append(QStringLiteral("ai"), {{"event", "opened"}, {"session", s.id}, {"skill", skill}, {"mode", mode}, {"operator", op}, {"ms", ms}}, {}, QStringLiteral("nucleo"));
+        logMessage(QStringLiteral("nucleo→agent"), m_agentId, address, QStringLiteral("ai_opened"), {}, {{"session", s.id}, {"mff_session", mffId}});
+        done({201, {}, {}, {{"session", s.id}, {"limits", s.limits}, {"image", s.image}, {"deadline_s", s.deadlineS}, {"thinking", s.thinking}}});
+    });
+}
+
+InstrumentResult Instrument::aiTurn(const QJsonObject &body, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    const QString id = body.value("session").toString();
+    // The messages log keeps the turn without its images (there are none in a turn: frames are named).
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ai_turn"), {}, body);
+    auto it = m_aiSessions.find(id);
+    if (it == m_aiSessions.end()) return {404, QStringLiteral("session_not_found"), QStringLiteral("no open AI session %1").arg(id), {}};
+    AiSession &s = *it;
+    if (!body.value("turn").isDouble()) return {400, QStringLiteral("bad_request"), QStringLiteral("turn (a number from 1) is required"), {}};
+    const int turn = body.value("turn").toInt();
+    if (turn == s.lastTurn && s.busy) return {202, {}, {}, {{"turn", turn}, {"pending", true}, {"duplicate", true}}};
+    if (turn == s.lastTurn && !s.lastResult.isEmpty()) {
+        // The same turn again (a retry after a lost answer): its result once more, without asking the AI.
+        deliverAi(s.lastResult);
+        return {200, {}, {}, {{"turn", turn}, {"duplicate", true}}};
+    }
+    if (s.busy) return {409, QStringLiteral("turn_busy"), QStringLiteral("turn %1 of %2 is still being answered").arg(s.lastTurn).arg(id), {{"turn", s.lastTurn}}};
+    if (turn != s.lastTurn + 1)
+        return {409, QStringLiteral("turn_out_of_order"), QStringLiteral("turn %1 is out of order: the next turn of %2 is %3").arg(turn).arg(id).arg(s.lastTurn + 1),
+                {{"expected", s.lastTurn + 1}}};
+    for (const char *k : {"measurements", "state", "last_action"})
+        if (body.contains(QLatin1String(k)) && !body.value(QLatin1String(k)).isObject() && !body.value(QLatin1String(k)).isNull())
+            return {400, QStringLiteral("bad_request"), QStringLiteral("%1 must be a JSON object").arg(QLatin1String(k)), {}};
+    const QJsonValue fv = body.value("frame");
+    QList<FramePtr> frames;
+    const bool next = fv.toString() == QLatin1String("next");
+    if (!next) {
+        QJsonArray seqs = fv.isArray() ? fv.toArray() : QJsonArray{fv};
+        if (seqs.isEmpty() || seqs.size() > 2) return {400, QStringLiteral("bad_request"), QStringLiteral("frame: a frame seq, \"next\", or [seq, seq]"), {}};
+        for (const auto &v : seqs) {
+            if (!v.isDouble()) return {400, QStringLiteral("bad_request"), QStringLiteral("frame: a frame seq, \"next\", or [seq, seq]"), {}};
+            const FramePtr f = m_video->frame(v.toInteger());
+            if (!f) return {404, QStringLiteral("frame_gone"), QStringLiteral("frame %1 is not in the ring (kept about 2 s)").arg(v.toInteger()), {}};
+            frames << f;
+        }
+    }
+    s.lastTurn = turn;
+    s.busy = true;
+    s.lastResult = {};
+    const qint64 start = nowMs();
+    if (next) {
+        // The first frame after the move (§11.3): tagged after_move with the last action's move_id, or, with no
+        // last action, the first frame to arrive.
+        const QString moveId = body.value("last_action").toObject().value("move_id").toString();
+        QPointer<Instrument> self(this);
+        m_video->waitFor([moveId, start](const VideoFrame &f) {
+            return moveId.isEmpty() ? f.receivedMs >= start : f.header.value("after_move").toString() == moveId;
+        }, s.deadlineS * 1000, [self, this, id, turn, body, start](FramePtr f) {
+            if (!self || !m_aiSessions.contains(id)) return;
+            if (!f) { turnFailed(id, turn, QStringLiteral("no_frame"), QStringLiteral("no frame arrived within the session's deadline"), {}, start); return; }
+            sendTurn(id, turn, body, {f}, start);
+        });
+    } else {
+        sendTurn(id, turn, body, frames, start);
+    }
+    return {202, {}, {}, {{"turn", turn}, {"pending", true}}};
+}
+
+void Instrument::turnFailed(const QString &session, int turn, const QString &code, const QString &message, const QJsonArray &frames, qint64 startMs)
+{
+    auto it = m_aiSessions.find(session);
+    if (it == m_aiSessions.end()) return;
+    // The agent holds still: no action, with the reason.
+    const QJsonObject msg{{"type", "ai_result"}, {"session", session}, {"turn", turn}, {"frames", frames},
+                          {"result", QJsonObject{{"action", QJsonObject{{"type", "none"}}}, {"done", false},
+                                                 {"stop_reason", code == QLatin1String("no_frame") ? QStringLiteral("timeout") : QStringLiteral("error")}}},
+                          {"error", QJsonObject{{"code", code}, {"message", message}}},
+                          {"times_ms", QJsonObject{{"total", nowMs() - startMs}}}};
+    writeJsonAtomic(it->dir + QStringLiteral("/turns/%1.answer.json").arg(turn), msg, nullptr);
+    // A failed turn may be sent again with the same number.
+    it->busy = false;
+    it->lastTurn = turn - 1;
+    it->lastResult = {};
+    writeSession(*it);
+    deliverAi(msg);
+}
+
+void Instrument::sendTurn(const QString &session, int turn, const QJsonObject &body, const QList<FramePtr> &frames, qint64 startMs)
+{
+    auto it = m_aiSessions.find(session);
+    if (it == m_aiSessions.end()) return;
+    AiSession &s = *it;
+    // The model's image, made once per frame to the skill's size (§11.2).
+    const QString format = s.image.value("format").toString(QStringLiteral("jpeg")) == QLatin1String("png") ? QStringLiteral("png") : QStringLiteral("jpeg");
+    const int maxSide = s.image.value("max_side").toInt(1024), quality = s.image.value("quality").toInt(90);
+    QElapsedTimer render;
+    render.start();
+    QJsonArray sent, seqs, headers;
+    for (int i = 0; i < frames.size(); ++i) {
+        const FramePtr &f = frames[i];
+        seqs.append(f->seq);
+        QByteArray img;
+        QString e;
+        if (!renderFrame(*f, format, maxSide, quality, &img, &e)) { turnFailed(session, turn, QStringLiteral("bad_frame"), e, seqs, startMs); return; }
+        const QImage size = QImage::fromData(img);
+        const QString file = frames.size() == 1 ? QStringLiteral("%1.%2").arg(turn).arg(format == QLatin1String("png") ? "png" : "jpg")
+                                                : QStringLiteral("%1-%2.%3").arg(turn).arg(i + 1).arg(format == QLatin1String("png") ? "png" : "jpg");
+        QFile out(s.dir + QStringLiteral("/turns/") + file);
+        if (out.open(QIODevice::WriteOnly)) out.write(img);
+        // mff-ai's turn (ai 0.1.141): width and height are the frame as measured (the pixels of the measurements and
+        // of the answer's dx, dy), whatever size the image was made at.
+        sent.append(QJsonObject{{"seq", f->seq}, {"time", f->header.value("time").toString(f->received)}, {"width", f->width}, {"height", f->height},
+                                {"data", QStringLiteral("data:image/%1;base64,").arg(format) + QString::fromLatin1(img.toBase64())},
+                                {"image_width", size.width()}, {"image_height", size.height()}});
+        headers.append(f->header);
+    }
+    const FramePtr last = frames.last();
+    // TemControl's numbers come from the frame's header unless the turn gives them (mff-ai §3.3).
+    QJsonObject measurements = body.value("measurements").toObject();
+    if (!body.value("measurements").isObject()) {
+        // The header's centroid {x, y, radius, peak} as mff-ai's measurements: centroid {x, y}, radius, peak, saturated.
+        const QJsonObject c = last->header.value("centroid").toObject();
+        if (!c.isEmpty()) {
+            measurements.insert("centroid", QJsonObject{{"x", c.value("x")}, {"y", c.value("y")}});
+            if (c.contains("radius")) measurements.insert("radius", c.value("radius"));
+            if (c.contains("peak")) {
+                measurements.insert("peak", c.value("peak"));
+                if (last->encoding == QLatin1String("raw")) measurements.insert("saturated", c.value("peak").toDouble() >= double((1 << last->bits) - 1));
+            }
+        }
+        for (const char *k : {"screen_centre", "calibration_id", "exposure_ms", "binning", "area", "spread_centroid", "spread_radius", "intensity_state"})
+            if (last->header.contains(QLatin1String(k))) measurements.insert(QLatin1String(k), last->header.value(QLatin1String(k)));
+    }
+    QJsonObject req{{"turn", turn}, {"frames", sent}, {"measurements", measurements},
+                    {"state", body.value("state").isObject() ? body.value("state").toObject() : last->header.value("state").toObject()},
+                    {"last_action", body.value("last_action").toObject()}};
+    if (body.contains("text")) req.insert("text", body.value("text").toString().left(2000));
+    if (body.contains("think")) req.insert("think", body.value("think"));
+    // The turn as sent, without the image data (the images are the files next to it).
+    QJsonObject kept = req;
+    QJsonArray keptFrames;
+    for (const auto &v : sent) {
+        QJsonObject o = v.toObject();
+        o.insert("data", QStringLiteral("(image/%1, %2 bytes base64, in the turn's image file)").arg(format).arg(o.value("data").toString().size()));
+        keptFrames.append(o);
+    }
+    kept.insert("frames", keptFrames);
+    kept.insert("frame_headers", headers);
+    writeJsonAtomic(s.dir + QStringLiteral("/turns/%1.request.json").arg(turn), kept, nullptr);
+    const qint64 nucleoMs = nowMs() - startMs;
+    const bool think = body.value("think").toBool() || (body.value("think").isString() && body.value("think").toString() != QLatin1String("off"));
+    const int timeoutMs = think ? 180000 : (s.deadlineS + 15) * 1000;
+    QPointer<Instrument> self(this);
+    m_ai->post(QStringLiteral("/live/%1/turns").arg(QString::fromLatin1(QUrl::toPercentEncoding(s.mffId))), req, timeoutMs,
+               [self, this, session, turn, seqs, startMs, nucleoMs](int http, const QJsonObject &b, const QString &err, qint64 ms) {
+        if (!self) return;
+        auto it = m_aiSessions.find(session);
+        if (it == m_aiSessions.end()) return;
+        QJsonObject msg{{"type", "ai_result"}, {"session", session}, {"turn", turn}, {"frames", seqs},
+                        {"times_ms", QJsonObject{{"nucleo", nucleoMs}, {"mff_ai", ms}, {"total", nowMs() - startMs}}}};
+        if (http == 200 || http == 201) {
+            msg.insert("result", b.value("result").isObject() ? b.value("result").toObject() : b);
+        } else {
+            const QString why = !err.isEmpty() ? err : b.value("error").isObject() ? b.value("error").toObject().value("message").toString() : b.value("error").toString();
+            msg.insert("result", QJsonObject{{"action", QJsonObject{{"type", "none"}}}, {"done", false}, {"stop_reason", "error"}});
+            msg.insert("error", QJsonObject{{"code", "ai_error"}, {"http", http}, {"message", why}});
+        }
+        writeJsonAtomic(it->dir + QStringLiteral("/turns/%1.answer.json").arg(turn), QJsonObject{{"http", http}, {"body", b}, {"ms", ms}}, nullptr);
+        it->busy = false;
+        if (msg.contains("error")) {
+            // A failed turn may be sent again with the same number (mff-ai busy, a network error).
+            it->lastTurn = turn - 1;
+            it->lastResult = {};
+        } else {
+            it->lastResult = msg;
+        }
+        writeSession(*it);
+        deliverAi(msg);
+        // mff-ai no longer knows the session: it has ended there.
+        if (http == 404 || http == 410) endAiSession(session, QStringLiteral("ai_ended"), true);
+    });
+}
+
+InstrumentResult Instrument::aiClose(const QJsonObject &body, const QString &address)
+{
+    m_lastSeenMs = nowMs();
+    m_lastSeen = isoNow();
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ai_close"), {}, body);
+    const QString id = body.value("session").toString();
+    if (!m_aiSessions.contains(id)) return {404, QStringLiteral("session_not_found"), QStringLiteral("no open AI session %1").arg(id), {}};
+    const QString reason = body.value("reason").toString(QStringLiteral("done"));
+    if (reason != QLatin1String("done") && reason != QLatin1String("stopped") && reason != QLatin1String("operator"))
+        return {400, QStringLiteral("bad_request"), QStringLiteral("reason must be done, stopped or operator"), {}};
+    endAiSession(id, reason, false);
+    return {200, {}, {}, {}};
+}
+
+void Instrument::endAiSession(const QString &session, const QString &reason, bool tellAgent)
+{
+    auto it = m_aiSessions.find(session);
+    if (it == m_aiSessions.end()) return;
+    const AiSession s = *it;
+    m_aiSessions.erase(it);
+    m_video->setAiSessions(int(m_aiSessions.size()));
+    writeSession(s, {{"ended", isoNow()}, {"reason", reason}});
+    append(QStringLiteral("ai"), {{"event", "ended"}, {"session", s.id}, {"reason", reason}, {"turns", s.lastTurn}}, {}, QStringLiteral("nucleo"));
+    if (m_ai) {
+        const QString name = m_config.name;
+        m_ai->remove(QStringLiteral("/live/%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(s.mffId))), [name, s](int http, const QJsonObject &, const QString &err, qint64) {
+            if (http != 200 && http != 204 && http != 404)
+                qWarning().noquote() << "instrument" << name << "AI session" << s.id << ": mff-ai did not end" << s.mffId << ":" << http << err;
+        });
+    }
+    if (tellAgent) deliverAi({{"type", "ai_ended"}, {"session", s.id}, {"reason", reason}});
+}
+
 // ---------------------------------------------------------------- hub
 
 InstrumentHub::InstrumentHub(QObject *parent)
@@ -940,7 +1372,10 @@ bool InstrumentHub::load(const Config &config, QString *error)
         return false;
     }
     static const QRegularExpression nameRx(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
-    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "lease_ttl_s", "training_cases"};
+    static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "lease_ttl_s", "training_cases",
+                                      "ai_user", "video"};
+    m_aiLive = std::make_unique<AiLive>(config, this);
+    if (!m_aiLive->start(error)) return false;
     for (const QString &file : reg.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
         const QString path = reg.filePath(file);
         InstrumentConfig c;
@@ -970,6 +1405,24 @@ bool InstrumentHub::load(const Config &config, QString *error)
             return false;
         }
         for (const auto &x : i.value("controllers").toArray()) c.controllers << x.toString();
+        c.aiUser = i.value("ai_user").toString();
+        static const QRegularExpression userRx(QStringLiteral("^[a-z_][a-z0-9_.-]{0,31}$"));
+        if (i.contains("ai_user") && !userRx.match(c.aiUser).hasMatch()) {
+            if (error) *error = QStringLiteral("%1: ai_user must be a Unix user name").arg(path);
+            return false;
+        }
+        const QJsonObject video = i.value("video").toObject();
+        for (auto it = video.begin(); it != video.end(); ++it)
+            if (it.key() != QLatin1String("max_fps") && it.key() != QLatin1String("ai_fps")) {
+                if (error) *error = QStringLiteral("%1: video: unknown field %2").arg(path, it.key());
+                return false;
+            }
+        c.videoMaxFps = video.value("max_fps").toInt(10);
+        c.videoAiFps = video.value("ai_fps").toInt(5);
+        if (c.videoMaxFps < 1 || c.videoMaxFps > 60 || c.videoAiFps < 1 || c.videoAiFps > 60) {
+            if (error) *error = QStringLiteral("%1: video max_fps and ai_fps must be 1-60").arg(path);
+            return false;
+        }
         for (const auto &x : i.value("training_cases").toArray()) {
             if (trainingCase(x.toString()).isEmpty()) {
                 if (error) *error = QStringLiteral("%1: training_cases: \"%2\" is not a case of the training store (docs/training-store.md §3.1)").arg(path, x.toString());
@@ -1003,6 +1456,7 @@ bool InstrumentHub::load(const Config &config, QString *error)
             }
         }
         auto *inst = new Instrument(c, dataDir, m_bootId, this);
+        inst->setAiLive(m_aiLive.get());
         if (!inst->load(error)) return false;
         m_instruments.insert(c.name, inst);
     }

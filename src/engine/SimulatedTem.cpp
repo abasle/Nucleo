@@ -6,6 +6,8 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QtEndian>
 #include <QRandomGenerator>
 #include <QUuid>
 #include <cmath>
@@ -34,7 +36,11 @@ SimulatedTem::SimulatedTem(Instrument *instrument) : QObject(nullptr), m_inst(in
         QJsonObject{{"name", "acquire_image"}, {"description", "Expose (valves must be open); exposure events"}, {"args", QJsonArray{arg("exposure_s", "real", "0.1-60")}}},
         QJsonObject{{"name", "abort"}, {"description", "Stop the stage move or exposure in progress"}, {"args", QJsonArray()}},
         QJsonObject{{"name", "fail"}, {"description", "Always fails (error test)"}, {"args", QJsonArray{arg("message", "text", "")}}},
+        QJsonObject{{"name", "beam_shift"}, {"description", "Shift the beam by dx, dy frame pixels (the simulated Flucam shows it)"},
+                    {"args", QJsonArray{arg("dx_px", "real", "-500..500"), arg("dy_px", "real", "-500..500")}}},
     };
+    m_state.insert("beam_shift_px", QJsonObject{{"x", m_beamX}, {"y", m_beamY}});
+    m_state.insert("screen_inserted", true);
     m_inst->hello({{"agent", "simulator"}, {"version", QStringLiteral(NUCLEO_VERSION)}, {"commands", commands}}, QStringLiteral("internal"));
     m_inst->postState({{"state", m_state}}, QStringLiteral("internal"));
     startSession();
@@ -48,6 +54,8 @@ SimulatedTem::SimulatedTem(Instrument *instrument) : QObject(nullptr), m_inst(in
         publishState();
     });
     m_periodic.start(10000);
+    connect(&m_frames, &QTimer::timeout, this, &SimulatedTem::sendFrame);
+    connect(m_inst->video(), &VideoChannel::profileChanged, this, &SimulatedTem::setProfile);
     connect(&m_action, &QTimer::timeout, this, [this] {
         const qint64 elapsed = nowMs() - m_actionStart;
         const double f = std::min(1.0, double(elapsed) / double(std::max<qint64>(m_actionMs, 1)));
@@ -235,11 +243,158 @@ void SimulatedTem::execute(const QJsonObject &cmd)
         const QString what = m_actionId;
         finishAction(true);
         replyOk(id, {{"aborted", what}});
+    } else if (name == QLatin1String("beam_shift")) {
+        double dx = 0, dy = 0;
+        if (!inRange("dx_px", -500, 500, &dx) || !inRange("dy_px", -500, 500, &dy)) { replyError(id, QStringLiteral("dx_px and dy_px must be -500..500")); return; }
+        later(250, [this, id, dx, dy] {
+            m_beamX += dx;
+            m_beamY += dy;
+            m_afterMove = id;
+            m_state.insert("beam_shift_px", QJsonObject{{"x", m_beamX}, {"y", m_beamY}});
+            publishState();
+            replyOk(id, {{"beam_shift_px", m_state.value("beam_shift_px")}});
+        });
     } else if (name == QLatin1String("fail")) {
         replyError(id, a.value("message").toString(QStringLiteral("simulated failure")));
     } else {
         replyError(id, QStringLiteral("unknown command %1").arg(name));
     }
+}
+
+}
+
+namespace nucleo {
+
+void SimulatedTem::setProfile(const VideoProfile &p)
+{
+    if (p.maxFps <= 0) { m_frames.stop(); return; }
+    m_frames.start(1000 / p.maxFps);
+}
+
+void SimulatedTem::sendFrame()
+{
+    if (!m_online) return;
+    // A soft-edged bright disc (radius 110 px) on a dark, noisy screen, 12 bits in little-endian 16-bit words.
+    constexpr int W = 1024, H = 1024, R = 110, bg = 180, peak = 2800;
+    const double cx = W / 2.0 + m_beamX, cy = H / 2.0 + m_beamY;
+    QByteArray img(W * H * 2, Qt::Uninitialized);
+    auto *px = reinterpret_cast<uchar *>(img.data());
+    for (int y = 0; y < H; ++y) {
+        const double dy2 = (y - cy) * (y - cy);
+        for (int x = 0; x < W; ++x) {
+            const double d = std::sqrt((x - cx) * (x - cx) + dy2);
+            m_noise = m_noise * 1664525u + 1013904223u;
+            const int noise = int((m_noise >> 24) % 41) - 20;
+            const double edge = 1.0 / (1.0 + std::exp((d - R) / 4.0));
+            const int v = std::clamp(int(bg + (peak - bg) * edge) + noise, 0, 4095);
+            qToLittleEndian<quint16>(quint16(v), px + 2 * (qint64(y) * W + x));
+        }
+    }
+    QJsonObject h{{"seq", ++m_frameSeq}, {"time", isoNow()}, {"encoding", "raw"}, {"width", W}, {"height", H}, {"bits", 12}, {"stride", W * 2},
+                  {"offset", 0}, {"exposure_ms", 100}, {"binning", 1}, {"area", QJsonObject{{"x", 0}, {"y", 0}, {"w", W}, {"h", H}}},
+                  {"centroid", QJsonObject{{"x", cx}, {"y", cy}, {"radius", R}, {"peak", peak}}},
+                  {"screen_centre", QJsonObject{{"x", 0.5}, {"y", 0.5}}}, {"calibration_id", "sim-1"}, {"dropped", 0},
+                  {"state", QJsonObject{{"magnification", m_state.value("magnification")}, {"spot_size", m_state.value("spot_size")},
+                                        {"beam_shift", QJsonObject{{"x", m_beamX * 1e-9}, {"y", m_beamY * 1e-9}}},
+                                        {"screen_inserted", true}, {"column_valves_open", m_state.value("column_valves_open")}}}};
+    if (!m_afterMove.isEmpty()) { h.insert("after_move", m_afterMove); m_afterMove.clear(); }
+    const QByteArray header = QJsonDocument(h).toJson(QJsonDocument::Compact);
+    QByteArray payload(4, Qt::Uninitialized);
+    qToLittleEndian<quint32>(quint32(header.size()), payload.data());
+    payload += header;
+    payload += img;
+    const InstrumentResult r = m_inst->addFrame(payload, QStringLiteral("internal"));
+    if (!r.ok()) qWarning().noquote() << "simulator frame refused:" << r.message;
+}
+
+QJsonObject SimulatedTem::startAiLoop(const QJsonObject &config, int *http, QString *error)
+{
+    if (!m_loopSession.isEmpty()) { *http = 409; *error = QStringLiteral("an AI loop is running (session %1)").arg(m_loopSession); return {}; }
+    m_loopMaxTurns = std::clamp(config.value("max_turns").toInt(10), 1, 100);
+    m_loopThink = config.value("think").toBool();
+    m_loopTurns = {};
+    const QJsonObject open{{"skill", config.value("skill").toString(QStringLiteral("beam-centre"))},
+                           {"mode", config.value("mode").toString(QStringLiteral("loop"))},
+                           {"operator", config.value("operator").toString(QStringLiteral("simulator"))}};
+    m_loopSession = QStringLiteral("(opening)");
+    const QJsonObject start{{"x", m_beamX}, {"y", m_beamY}};
+    m_inst->aiOpen(open, QStringLiteral("internal"), [this, start](const InstrumentResult &r) {
+        if (!r.ok()) {
+            m_loopSession.clear();
+            event(QStringLiteral("sim_ai_loop"), {{"error", r.message}, {"http", r.http}, {"code", r.code}});
+            return;
+        }
+        m_loopSession = r.body.value("session").toString();
+        event(QStringLiteral("sim_ai_loop"), {{"session", m_loopSession}, {"started", true}, {"beam_offset_px", start}, {"answer", r.body}});
+        loopTurn(1, {});
+    });
+    *http = 202;
+    return {{"started", true}, {"beam_offset_px", start}};
+}
+
+void SimulatedTem::loopTurn(int turn, const QJsonObject &lastAction)
+{
+    QJsonObject body{{"session", m_loopSession}, {"turn", turn}, {"frame", "next"}, {"think", m_loopThink}};
+    if (!lastAction.isEmpty()) body.insert("last_action", lastAction);
+    const InstrumentResult r = m_inst->aiTurn(body, QStringLiteral("internal"));
+    if (!r.ok()) endLoop(QStringLiteral("turn %1 refused: %2").arg(turn).arg(r.message), QStringLiteral("stopped"));
+}
+
+void SimulatedTem::endLoop(const QString &reason, const QString &close)
+{
+    if (m_loopSession.isEmpty()) return;
+    const QString session = m_loopSession;
+    m_loopSession.clear();
+    if (!close.isEmpty()) m_inst->aiClose({{"session", session}, {"reason", close}}, QStringLiteral("internal"));
+    event(QStringLiteral("sim_ai_loop"), {{"session", session}, {"ended", true}, {"reason", reason}, {"turns", m_loopTurns},
+                                          {"beam_offset_px", QJsonObject{{"x", m_beamX}, {"y", m_beamY}}},
+                                          {"distance_px", std::sqrt(m_beamX * m_beamX + m_beamY * m_beamY)}});
+}
+
+void SimulatedTem::aiMessage(const QJsonObject &msg)
+{
+    const QString session = msg.value("session").toString();
+    if (session != m_loopSession) return;
+    if (msg.value("type").toString() == QLatin1String("ai_ended")) { endLoop(QStringLiteral("ended by Nucleo: ") + msg.value("reason").toString(), {}); return; }
+    const int turn = msg.value("turn").toInt();
+    const QJsonObject result = msg.value("result").toObject();
+    const QJsonObject action = result.value("action").toObject();
+    m_loopTurns.append(QJsonObject{{"turn", turn}, {"frames", msg.value("frames")}, {"action", action}, {"done", result.value("done")},
+                                   {"stop_reason", result.value("stop_reason")}, {"confidence", result.value("confidence")},
+                                   {"times_ms", msg.value("times_ms")}, {"error", msg.value("error")},
+                                   {"beam_offset_px", QJsonObject{{"x", m_beamX}, {"y", m_beamY}}}});
+    if (msg.contains("error")) { endLoop(QStringLiteral("turn %1 failed: %2").arg(turn).arg(msg.value("error").toObject().value("message").toString()), QStringLiteral("stopped")); return; }
+    if (result.value("done").toBool()) { endLoop(QStringLiteral("done"), QStringLiteral("done")); return; }
+    if (!result.value("stop_reason").isNull() && !result.value("stop_reason").toString().isEmpty()) {
+        endLoop(QStringLiteral("stop_reason ") + result.value("stop_reason").toString(), QStringLiteral("stopped"));
+        return;
+    }
+    if (turn >= m_loopMaxTurns) { endLoop(QStringLiteral("max_turns"), QStringLiteral("stopped")); return; }
+    // The simulated TemControl applies a beam shift within its own limit (at most 300 px a step), as TemControl would.
+    if (action.value("type").toString() == QLatin1String("beam_shift")) {
+        const double dx = action.value("dx").toDouble(), dy = action.value("dy").toDouble();
+        const QString moveId = QStringLiteral("sim-move-%1-%2").arg(session).arg(turn);
+        QJsonObject last{{"turn", turn}, {"move_id", moveId}, {"type", "beam_shift"}, {"dx", dx}, {"dy", dy}, {"units", "px"}};
+        if (std::hypot(dx, dy) > 300) {
+            last.insert("applied", false);
+            last.insert("refused", "step over 300 px");
+            last.remove("move_id");
+            loopTurn(turn + 1, last);
+            return;
+        }
+        QTimer::singleShot(250, this, [this, dx, dy, moveId, last, turn] {
+            m_beamX += dx;
+            m_beamY += dy;
+            m_afterMove = moveId;
+            m_state.insert("beam_shift_px", QJsonObject{{"x", m_beamX}, {"y", m_beamY}});
+            QJsonObject l = last;
+            l.insert("applied", true);
+            l.insert("refused", QJsonValue());
+            loopTurn(turn + 1, l);
+        });
+        return;
+    }
+    loopTurn(turn + 1, {{"turn", turn}, {"type", action.value("type").toString(QStringLiteral("none"))}, {"applied", false}, {"refused", QJsonValue()}});
 }
 
 }

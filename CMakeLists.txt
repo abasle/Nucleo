@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Nucleo VERSION 0.24.0 LANGUAGES CXX)
+project(Nucleo VERSION 0.25.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,7 +34,7 @@ option(NUCLEO_BUILD_TEMPLATE "Build the instrument template (templates/instrumen
 
 if(NUCLEO_BUILD_SERVICE)
     set(NUCLEO_QT_MIN 6.11)
-    find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Network Sql HttpServer Widgets Test)
+    find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Network Sql HttpServer WebSockets Widgets Test)
 else()
     set(NUCLEO_QT_MIN 6.8)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network Widgets Test)
