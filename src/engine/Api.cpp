@@ -167,6 +167,7 @@ void Api::agentCall(Instrument *inst, const QString &type, const QJsonObject &bo
     if (type == QLatin1String("ai_open")) { inst->aiOpen(body, addr, answer); return; }
     if (type == QLatin1String("ai_turn")) { answer(inst->aiTurn(body, addr)); return; }
     if (type == QLatin1String("ai_close")) { answer(inst->aiClose(body, addr)); return; }
+    if (type == QLatin1String("ai_locate")) { inst->aiLocate(body, addr, answer); return; }
     done(404, Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no such agent request %1").arg(type)).toJson());
 }
 
@@ -559,6 +560,9 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                             && (p[5] == QLatin1String("log") || p[5] == QLatin1String("events"));
     const bool agentFrame = p.size() == 7 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
                             && p[5] == QLatin1String("video") && p[6] == QLatin1String("frame");
+    // One picture as base64 JSON to mff-ai's /locate (docs/instruments.md §11.7).
+    const bool agentLocate = p.size() == 7 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
+                             && p[5] == QLatin1String("ai") && p[6] == QLatin1String("locate");
     const bool quickRequest = p.size() == 6 && p[2] == QLatin1String("apps") && p[4] == QLatin1String("quick");
     const bool appRequest = p.size() >= 4 && p[2] == QLatin1String("apps");
     // A whole image (POST /training/images) may be as large as the store allows.
@@ -566,7 +570,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     const bool trainingJson = p.size() >= 4 && p[2] == QLatin1String("training") && !trainingImage;
     const qsizetype maxBody = trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
                             : trainingJson ? kMaxTrainingBodyBytes
-                            : agentFrame ? kMaxFrameMessageBytes
+                            : agentFrame || agentLocate ? kMaxFrameMessageBytes
                             : agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
     if (req.body().size() > maxBody) { fail(413, "too_large", QStringLiteral("request body larger than %1 KiB").arg(maxBody / 1024)); return; }
     if (p.size() < 2 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1")) { fail(404, "not_found", QStringLiteral("no such path")); return; }
@@ -610,7 +614,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
             if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
         };
         if (r.size() == 5 && r[3] == QLatin1String("ai")) {
-            static const QStringList ops{"open", "turn", "close"};
+            static const QStringList ops{"open", "turn", "close", "locate"};
             if (!ops.contains(r[4])) { fail(404, "not_found", QStringLiteral("no such path")); return; }
             agentCall(inst, QStringLiteral("ai_") + r[4], body, addr, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
             return;

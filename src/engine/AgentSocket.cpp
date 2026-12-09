@@ -16,7 +16,7 @@ namespace nucleo {
 
 namespace {
 qint64 nowMs() { return QDateTime::currentMSecsSinceEpoch(); }
-const QStringList kRequests{"hello", "ack", "reply", "events", "state", "log", "lease", "goodbye", "ai_open", "ai_turn", "ai_close"};
+const QStringList kRequests{"hello", "ack", "reply", "events", "state", "log", "lease", "goodbye", "ai_open", "ai_turn", "ai_close", "ai_locate"};
 }
 
 AgentSocket::AgentSocket(std::unique_ptr<QWebSocket> ws, Instrument *instrument, const QString &address, Request request, QObject *parent)

@@ -2,6 +2,13 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.26.0 (09/12/2026)
+
+Added: one picture from an instrument agent to the local AI, for Scouteum's AI loop centring (master's request of 09/12/2026, user-approved; shape agreed with Scouteum; `docs/instruments.md` §11.7). A MINOR addition: nothing changes for existing agents.
+- **`ai_locate`**: `POST …/agent/ai/locate` or `ai_locate` on the socket, body up to 16 MiB. Nucleo forwards the body as it is to mff-ai's `POST <endpoint>/locate` (mff-ai 0.1.152) with `requestedBy` = the registration's `ai_user` and `instrument`, and answers with mff-ai's answer plus `id` and `times_ms`. mff-ai's refusals come back as `ai_error` (4xx passed on; 401, 403 and 5xx as 502); no answer in 60 s is `502 ai_unreachable`.
+- Each call is kept in `…/instruments/<name>/ai/locate/<id>/` (the request without image data, the picture, the answer), with an `ai` stream entry `located`.
+- **Tests:** `tests/video_test.py` adds 11 checks (66 in all) against a stub of `/locate`.
+
 ## 0.25.0 (08/12/2026)
 
 Added: live video from instrument agents to the local AI (the user's request of 08/12/2026, via master; plan `video-transport-nucleo-08-12-2026.md`, agreed with TemControl and mff-ai; `docs/instruments.md` §9–11). A MINOR addition: nothing is removed or changed for existing agents and controllers.

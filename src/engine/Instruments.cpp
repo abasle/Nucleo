@@ -1316,6 +1316,98 @@ InstrumentResult Instrument::aiClose(const QJsonObject &body, const QString &add
     return {200, {}, {}, {}};
 }
 
+namespace {
+// mff-ai's locate takes ~3.3 s (median, mff-ai 0.1.152); the timeout leaves room for a busy model.
+constexpr int kLocateTimeoutS = 60;
+
+// Every "data:image/<type>;base64,..." string in v is written to dir as picture-<n>.<type> and replaced by a note naming
+// the file: what is kept on disk and in the messages log holds no image data.
+QJsonValue keepWithoutImages(const QJsonValue &v, const QString &dir, int *n)
+{
+    if (v.isObject()) {
+        QJsonObject o = v.toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) it.value() = keepWithoutImages(it.value(), dir, n);
+        return o;
+    }
+    if (v.isArray()) {
+        QJsonArray a = v.toArray();
+        for (qsizetype i = 0; i < a.size(); ++i) a[i] = keepWithoutImages(a.at(i), dir, n);
+        return a;
+    }
+    const QString s = v.toString();
+    if (!v.isString() || !s.startsWith(QLatin1String("data:image/"))) return v;
+    const qsizetype comma = s.indexOf(QLatin1Char(','));
+    const qsizetype semi = s.indexOf(QLatin1Char(';'));
+    QString type = semi > 11 && semi < comma ? s.mid(11, semi - 11) : QStringLiteral("bin");
+    static const QRegularExpression plain(QStringLiteral("^[a-z0-9+.-]{1,16}$"));
+    if (!plain.match(type).hasMatch()) type = QStringLiteral("bin");
+    const QByteArray bytes = comma > 0 ? QByteArray::fromBase64(s.mid(comma + 1).toLatin1()) : QByteArray();
+    const QString name = QStringLiteral("picture-%1.%2").arg(++*n).arg(type);
+    if (!dir.isEmpty()) {
+        QFile f(dir + QLatin1Char('/') + name);
+        if (f.open(QIODevice::WriteOnly)) f.write(bytes);
+    }
+    return QStringLiteral("(image/%1, %2 bytes, in %3)").arg(type).arg(bytes.size()).arg(name);
+}
+} // namespace
+
+void Instrument::aiLocate(const QJsonObject &body, const QString &address, std::function<void(const InstrumentResult &)> done)
+{
+    const qint64 startMs = nowMs();
+    m_lastSeenMs = startMs;
+    m_lastSeen = isoNow();
+    const QString id = QStringLiteral("l-") + QUuid::createUuid().toString(QUuid::WithoutBraces).left(13);
+    const QString dir = m_dir + QStringLiteral("/ai/locate/") + id;
+    int pictures = 0;
+    QJsonObject kept;
+    if (m_config.aiUser.isEmpty() || !m_ai || !m_ai->enabled()) {
+        kept = keepWithoutImages(body, {}, &pictures).toObject();
+        logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ai_locate"), {}, kept);
+        if (m_config.aiUser.isEmpty())
+            done({409, QStringLiteral("ai_off"), QStringLiteral("the registration of %1 has no ai_user: AI requests are off").arg(m_config.name), {}});
+        else
+            done({503, QStringLiteral("ai_unavailable"), QStringLiteral("the AI link is off: %1").arg(m_ai ? m_ai->reason() : QStringLiteral("no AI link")), {}});
+        return;
+    }
+    // Who asks and for which instrument are Nucleo's to say, whatever the agent sent.
+    QJsonObject req = body;
+    req.insert(QStringLiteral("requestedBy"), m_config.aiUser);
+    req.insert(QStringLiteral("instrument"), m_config.name);
+    QDir().mkpath(dir);
+    kept = keepWithoutImages(req, dir, &pictures).toObject();
+    writeJsonAtomic(dir + QStringLiteral("/request.json"), QJsonObject{{"id", id}, {"time", isoNow()}, {"address", address}, {"request", kept}}, nullptr);
+    logMessage(QStringLiteral("agent→nucleo"), m_agentId, address, QStringLiteral("ai_locate"), {}, QJsonObject{{"id", id}, {"request", kept}});
+    const qint64 nucleoMs = nowMs() - startMs;
+    QPointer<Instrument> self(this);
+    m_ai->post(QStringLiteral("/locate"), req, kLocateTimeoutS * 1000,
+               [self, this, id, dir, address, startMs, nucleoMs, pictures, done](int http, const QJsonObject &b, const QString &err, qint64 ms) {
+        const QJsonObject times{{"nucleo", nucleoMs}, {"mff_ai", ms}, {"total", nowMs() - startMs}};
+        writeJsonAtomic(dir + QStringLiteral("/answer.json"), QJsonObject{{"http", http}, {"body", b}, {"error", err}, {"times_ms", times}}, nullptr);
+        if (!self) return;
+        append(QStringLiteral("ai"), {{"event", "located"}, {"id", id}, {"http", http}, {"pictures", pictures}, {"times_ms", times}}, {}, QStringLiteral("nucleo"));
+        if (http == 200 || http == 201) {
+            QJsonObject out = b;
+            out.insert(QStringLiteral("id"), id);
+            out.insert(QStringLiteral("times_ms"), times);
+            logMessage(QStringLiteral("nucleo→agent"), m_agentId, address, QStringLiteral("ai_located"), {}, out);
+            done({200, {}, {}, out});
+            return;
+        }
+        if (http == 0) {
+            logMessage(QStringLiteral("ai→nucleo"), QStringLiteral("mff-ai"), {}, QStringLiteral("ai_locate_failed"), {}, {{"id", id}, {"error", err}, {"ms", ms}});
+            done({502, QStringLiteral("ai_unreachable"), QStringLiteral("mff-ai did not answer: %1").arg(err), {{"id", id}, {"times_ms", times}}});
+            return;
+        }
+        const QString why = b.value("error").isObject() ? b.value("error").toObject().value("message").toString()
+                                                        : b.value("error").toString(b.value("detail").toString(QStringLiteral("no reason given")));
+        logMessage(QStringLiteral("ai→nucleo"), QStringLiteral("mff-ai"), {}, QStringLiteral("ai_locate_failed"), {}, {{"id", id}, {"http", http}, {"error", why}, {"ms", ms}});
+        // mff-ai's 401 and 403 are about Nucleo's own token, not the agent's signature: 502 for the agent.
+        const int status = http >= 400 && http < 500 && http != 401 && http != 403 ? http : 502;
+        done({status, QStringLiteral("ai_error"), QStringLiteral("mff-ai refused the locate request (%1): %2").arg(http).arg(why),
+              {{"id", id}, {"http", http}, {"mff_ai", b}, {"times_ms", times}}});
+    });
+}
+
 void Instrument::endAiSession(const QString &session, const QString &reason, bool tellAgent)
 {
     auto it = m_aiSessions.find(session);

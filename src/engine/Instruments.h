@@ -161,6 +161,8 @@ public:
     void aiOpen(const QJsonObject &body, const QString &address, std::function<void(const InstrumentResult &)> done);
     InstrumentResult aiTurn(const QJsonObject &body, const QString &address);
     InstrumentResult aiClose(const QJsonObject &body, const QString &address);
+    // One picture to mff-ai's /locate (§11.7): the agent's body as it is, with requestedBy and instrument set by Nucleo.
+    void aiLocate(const QJsonObject &body, const QString &address, std::function<void(const InstrumentResult &)> done);
 
     void tick();
     // Answers every waiting long-poll now (before the HTTP server goes away).

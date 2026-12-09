@@ -4,7 +4,7 @@
     tests/video_test.py BUILD_DIR
 
 Starts its own Nucleo (temporary storage, no MariaDB) with a real-agent instrument "scope" and the simulator
-"temcontrol-sim", and a fake of mff-ai's live routes (ai 0.1.141's contract) in this process. Checks: the signed
+"temcontrol-sim", and a fake of mff-ai's live routes (ai 0.1.141's contract) and a stub of /locate in this process. Checks: the signed
 WebSocket upgrade and its refusals, the auth line and mac both ways, close codes 4001 4002 4003 4005, requests on the
 socket, pushed commands and leases, frames and credits, the demand profile and the quality ladder, the controller's
 video frames, AI sessions (open, turns by frame and by "next", repeats, order, busy, frame_gone, close, the files),
@@ -36,7 +36,7 @@ def free_port():
 
 # ---------------------------------------------------------------- fake mff-ai (live routes)
 FAKE_TOKEN = "t" * 48
-fake = {"log": [], "sessions": {}, "slow": 0.0, "fail": 0, "n": 0}
+fake = {"log": [], "sessions": {}, "slow": 0.0, "fail": 0, "n": 0, "locate": []}
 flock = threading.Lock()
 
 
@@ -72,6 +72,20 @@ class FakeAi(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         parts = self.path.strip("/").split("/")  # api ai internal live [s turns]
+        if parts == ["api", "ai", "internal", "locate"]:
+            # A stub of mff-ai's /locate: the answer's shape is the stub's, Nucleo passes any shape through.
+            pic = body.get("picture", {})
+            head, data = pic.get("data", ",").split(",", 1)
+            entry = {"body": body, "head": head, "bytes": base64.b64decode(data)}
+            with flock:
+                fake["locate"].append(entry)
+                status = fake["locate_status"].pop(0) if fake.get("locate_status") else 200
+            if status != 200:
+                self.answer(status, {"error": {"code": "stub", "message": f"stub refusal {status}"}})
+                return
+            self.answer(200, {"found": True, "picture": {"id": pic.get("id")}, "loop": {"kind": "nylon", "box": [100, 120, 300, 280]},
+                              "crystal": {"x": 210, "y": 205}, "size_um": 85.0, "problems": ["low_confidence"]})
+            return
         if parts[:4] != ["api", "ai", "internal", "live"]:
             self.answer(404, {"error": {"code": "not_found", "message": self.path}})
             return
@@ -518,6 +532,16 @@ async def main():
         ans = await a.request("ai_turn", {"session": sid, "turn": 7, "frame": seq})
         check("a turn of a closed session: 404 session_not_found", ans["status"] == 404, ans)
 
+        # ---- ai_locate on the socket (§11.7)
+        cl = Agent(session)
+        await cl.connect()
+        buf = io.BytesIO()
+        Image.new("RGB", (1624, 1234), (40, 90, 160)).save(buf, "JPEG", quality=90)
+        ans = await cl.request("ai_locate", {"picture": {"id": "ws-1", "data": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}},
+                               timeout=15)
+        check("ai_locate on the socket: answer 200 with mff-ai's answer, id and times_ms",
+              ans and ans["status"] == 200 and ans["body"].get("picture") == {"id": "ws-1"} and "times_ms" in ans["body"], ans)
+
         # ---- the socket's own errors (each on a new connection, which replaces the last)
         c2 = Agent(session)
         await c2.connect()
@@ -558,6 +582,46 @@ async def main():
     check("the HTTP agent gets the ai_result with its poll", got and got["session"] == hsid and got["result"]["done"] is True, got)
     st, o = agent_http("ai/close", {"session": hsid, "reason": "stopped"})
     check("POST /agent/ai/close: 200", st == 200, o)
+
+    # ---- one picture to mff-ai's /locate (§11.7), over HTTP: a body above 256 KiB
+    rng = np.random.default_rng(1)
+    buf = io.BytesIO()
+    Image.fromarray(rng.integers(0, 255, (1234, 1624, 3), dtype=np.uint8)).save(buf, "JPEG", quality=90)
+    jpeg = buf.getvalue()
+    loc = {"picture": {"id": "centring-7", "data": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode(), "width": 1624, "height": 1234},
+           "angles": {"omega_deg": 90.0}, "scale": {"um_per_px": 1.2}, "measurements": {"fit": {"x": 1.5, "nested": [1, 2]}},
+           "requestedBy": "intruder", "instrument": "elsewhere"}
+    t0 = time.time()
+    st, o = agent_http("ai/locate", loc)
+    check(f"POST /agent/ai/locate with a {len(jpeg) * 4 // 3 // 1024} KiB body: 200 in {int((time.time() - t0) * 1000)} ms", st == 200, (st, o))
+    check("the reply is mff-ai's answer unchanged plus id and times_ms",
+          o.get("found") is True and o.get("picture") == {"id": "centring-7"} and o.get("problems") == ["low_confidence"]
+          and o.get("crystal") == {"x": 210, "y": 205} and str(o.get("id", "")).startswith("l-")
+          and set(o.get("times_ms", {})) == {"nucleo", "mff_ai", "total"}, o)
+    sent = fake["locate"][-1] if fake["locate"] else {}
+    sb = sent.get("body", {})
+    check("mff-ai got the agent's body with requestedBy = ai_user and instrument set by Nucleo",
+          sb.get("requestedBy") == USER and sb.get("instrument") == "scope" and sb.get("angles") == loc["angles"]
+          and sb.get("scale") == loc["scale"] and sb.get("measurements") == loc["measurements"], {k: v for k, v in sb.items() if k != "picture"})
+    check("mff-ai got the same picture bytes", sent.get("bytes") == jpeg and sent.get("head") == "data:image/jpeg;base64")
+    ldir = f"{work}/storage/.nucleo/instruments/scope/ai/locate/{o.get('id')}"
+    req_text = open(f"{ldir}/request.json").read() if os.path.exists(f"{ldir}/request.json") else ""
+    check("the call is kept: request.json without image data, picture-1.jpeg, answer.json",
+          req_text and "data:image" not in req_text and "picture-1.jpeg" in req_text
+          and open(f"{ldir}/picture-1.jpeg", "rb").read() == jpeg and json.load(open(f"{ldir}/answer.json"))["http"] == 200, ldir)
+    msgs = "".join(open(os.path.join(dp, fn), errors="replace").read() for dp, _, fns in os.walk(f"{work}/storage/.nucleo/instruments/scope")
+                   for fn in fns if fn.endswith((".jsonl", ".log")))
+    check("no image data in the instrument's logs", "data:image" not in msgs and base64.b64encode(jpeg[:300]).decode()[:200] not in msgs)
+    fake["locate_status"] = [422, 401, 503]
+    st, o = agent_http("ai/locate", loc)
+    check("mff-ai's 422 reaches the agent as 422 ai_error with mff-ai's body", st == 422 and o["error"]["code"] == "ai_error"
+          and o["error"]["details"]["mff_ai"]["error"]["message"] == "stub refusal 422" and "id" in o["error"]["details"], o)
+    st, o = agent_http("ai/locate", loc)
+    check("mff-ai's 401 (Nucleo's token) reaches the agent as 502", st == 502 and o["error"]["details"]["http"] == 401, o)
+    st, o = agent_http("ai/locate", loc)
+    check("mff-ai's 503 reaches the agent as 502", st == 502 and o["error"]["details"]["http"] == 503, o)
+    st, o = agent_http("ai/locate", {**loc, "picture": {**loc["picture"], "data": "x" * (17 * 1024 * 1024)}})
+    check("a locate body over 16 MiB: 413", st == 413, (st, o))
 
     # ---- the simulator's frames and AI loop
     st, img, hd = http("GET", "/instruments/temcontrol-sim/video/frame?wait=3", raw=True)

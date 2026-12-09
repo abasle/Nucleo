@@ -301,7 +301,7 @@ mac     = Base64( HMAC-SHA256( key, dir + "\n" + conn_id + "\n" + n + "\n" + hex
 Each request is `{"type": "<t>", "body": {…}}` and gets one `answer`.
 
 - `hello`, `ack`, `reply`, `events`, `state`, `log`, `lease`, `goodbye`: the body and the answer of the HTTP route `/agent/<t>` (`docs/instrument-agent.md` §4). There is no `poll`: commands, lease changes, profiles and AI results are pushed. After `goodbye` is answered, Nucleo closes the socket (`1000`).
-- `ai_open`, `ai_turn`, `ai_close`: §11.
+- `ai_open`, `ai_turn`, `ai_close`: §11; `ai_locate`: §11.7.
 - Frames: binary messages, each with a credit (§10.1).
 - The agent is online while its socket is open. Requests still unanswered when a socket closes are resent, with their ids, on the next socket or over HTTP (the rules of `docs/instrument-agent.md` §6–7).
 
@@ -412,6 +412,21 @@ The first frame whose header has `after_move` equal to `last_action.move_id`; wi
 ### 11.6 The HTTP form
 
 `POST /instruments/{name}/agent/ai/open`, `…/ai/turn` and `…/ai/close` take the same bodies and give the same answers. `ai_result` and `ai_ended` then come in the poll's answer as `"ai": [ … ]`; a held poll is answered at once when one is ready (at most 100 are kept for the next poll).
+
+### 11.7 One picture: `ai_locate` (0.26.0)
+
+One request, one answer, no session: Scouteum sends one sample-camera picture and mff-ai locates the loop and the crystal in it (mff-ai 0.1.152's `POST <endpoint>/locate`; agreed with Scouteum on 09/12/2026).
+
+- `POST /instruments/{name}/agent/ai/locate`, or `{"type": "ai_locate", "body": {…}}` on the socket. Signed like every agent request; the body may be up to **16 MiB** (a picture as `data:image/jpeg;base64,…`).
+- **The body is mff-ai's `/locate` request as mff-ai defines it** (the picture, its angles and scale, the agent's own `measurements`). Nucleo does not read or change it, except that it sets `requestedBy` to the registration's `ai_user` and `instrument` to the instrument's name, whatever the agent sent.
+- **200:** mff-ai's answer unchanged (its `picture.id`, `found`, the loop and crystal, `problems`, …), plus `"id"` (Nucleo's record of the call, `l-…`) and `"times_ms": {"nucleo", "mff_ai", "total"}`.
+- **Errors:**
+  - `409 ai_off`: the registration has no `ai_user`;
+  - `503 ai_unavailable`: Nucleo's AI link is off (no `[ai] endpoint` or token);
+  - `502 ai_unreachable`: no answer from mff-ai within 60 s;
+  - `ai_error`: mff-ai refused. Its 4xx status is passed on, except 401 and 403 (Nucleo's own token), which become 502 like mff-ai's 5xx. `details` holds `http`, mff-ai's body (`mff_ai`), `id` and `times_ms`.
+- **Kept** in `<storage root>/.nucleo/instruments/<name>/ai/locate/<id>/`: `request.json` (the request as sent, each picture replaced by a note naming its file), `picture-<n>.<type>` (the picture's bytes) and `answer.json` (mff-ai's status, body and times). The stream gets an `ai` entry `{event: "located", id, http, pictures, times_ms}`; the messages log keeps the call without image data.
+- Nucleo never acts on the answer.
 
 ## 12. Limits and errors
 
