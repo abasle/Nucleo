@@ -92,31 +92,38 @@ Api::Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent)
         dispatch(req, responder);
     });
     // The agent's WebSocket (docs/instruments.md §9): GET /api/v1/instruments/<name>/agent/ws, signed like every
-    // agent request, from the instrument's agent_networks. A refusal is a plain HTTP answer before any upgrade.
+    // agent request, from the instrument's agent_networks. Every upgrade to the path is accepted; a refused one is closed
+    // at once with 4007 (no such agent), 4008 (address) or 4009 (signature, with Nucleo's clock), because WebSocket
+    // clients do not show an HTTP refusal's body (TemControl's first test, 09/12/2026, saw only "1000").
     m_server.addWebSocketUpgradeVerifier(this, [this](const QHttpServerRequest &req) {
         const QStringList p = splitPath(req.url().path());
         if (p.size() != 6 || p[0] != QLatin1String("api") || p[1] != QLatin1String("v1") || p[2] != QLatin1String("instruments")
             || p[4] != QLatin1String("agent") || p[5] != QLatin1String("ws"))
             return QHttpServerWebSocketUpgradeResponse::passToNext();
-        QJsonObject log{{"time", isoNow()}, {"address", req.remoteAddress().toString()}, {"method", "GET"}, {"path", req.url().path()}, {"websocket", true}};
-        auto deny = [&log](int status, const QString &code, const QString &msg, const QJsonObject &details = {}) {
-            log.insert("status", status);
-            log.insert("auth_error", msg);
-            ServiceLog::request(log);
-            return QHttpServerWebSocketUpgradeResponse::deny(status, QJsonDocument(Result::fail(status, code, msg, details).toJson()).toJson(QJsonDocument::Compact));
-        };
+        QJsonObject log{{"time", isoNow()}, {"address", req.remoteAddress().toString()}, {"method", "GET"}, {"path", req.url().path()},
+                        {"websocket", true}, {"status", 101}};
+        WsPending w;
         Instrument *inst = m_instruments ? m_instruments->get(p[3]) : nullptr;
-        if (!inst || inst->config().simulated()) return deny(404, QStringLiteral("not_found"), QStringLiteral("no instrument agent %1").arg(p[3]));
         bool inNetwork = false;
-        for (const auto &n : inst->config().agentNetworks) inNetwork = inNetwork || req.remoteAddress().isInSubnet(n);
-        if (!inNetwork) return deny(403, QStringLiteral("forbidden"), QStringLiteral("address not allowed for this instrument's agent"));
+        if (inst) for (const auto &n : inst->config().agentNetworks) inNetwork = inNetwork || req.remoteAddress().isInSubnet(n);
         QString e;
-        if (!verifyAgent(req, inst, &e))
-            return deny(401, QStringLiteral("forbidden"), e, {{"server_time", isoNow()}, {"server_unix", QDateTime::currentSecsSinceEpoch()}, {"max_skew_s", kMaxSkewS}});
-        m_wsPending.insert(req.remoteAddress().toString() + QLatin1Char(':') + QString::number(req.remotePort()), inst->config().name);
-        log.insert("status", 101);
-        log.insert("agent", inst->config().name);
+        if (!inst || inst->config().simulated()) {
+            w = {p[3], 4007, QStringLiteral("no instrument agent %1").arg(p[3].left(64))};
+        } else if (!inNetwork) {
+            w = {p[3], 4008, QStringLiteral("address %1 not allowed for this instrument's agent").arg(req.remoteAddress().toString())};
+        } else if (!verifyAgent(req, inst, &e)) {
+            w = {p[3], 4009, QStringLiteral("%1; server_unix=%2").arg(e.left(80)).arg(QDateTime::currentSecsSinceEpoch())};
+        } else {
+            w = {inst->config().name, 0, {}};
+            log.insert("agent", inst->config().name);
+        }
+        if (w.refuse) {
+            log.insert("closed", w.refuse);
+            log.insert("auth_error", w.reason);
+            qWarning().noquote() << "instrument" << p[3] << "socket from" << req.remoteAddress().toString() << "refused:" << w.refuse << w.reason;
+        }
         ServiceLog::request(log);
+        m_wsPending.insert(req.remoteAddress().toString() + QLatin1Char(':') + QString::number(req.remotePort()), w);
         return QHttpServerWebSocketUpgradeResponse::accept();
     });
     connect(&m_server, &QHttpServer::newWebSocketConnection, this, &Api::acceptSockets);
@@ -128,9 +135,17 @@ void Api::acceptSockets()
         std::unique_ptr<QWebSocket> ws = m_server.nextPendingWebSocketConnection();
         if (!ws) continue;
         const QString address = ws->peerAddress().toString();
-        const QString name = m_wsPending.take(address + QLatin1Char(':') + QString::number(ws->peerPort()));
-        Instrument *inst = m_instruments ? m_instruments->get(name) : nullptr;
-        if (!inst) { ws->close(QWebSocketProtocol::CloseCode(4007), QStringLiteral("instrument not registered")); continue; }
+        const QString key = address + QLatin1Char(':') + QString::number(ws->peerPort());
+        WsPending w = m_wsPending.take(key);
+        Instrument *inst = w.refuse ? nullptr : m_instruments ? m_instruments->get(w.instrument) : nullptr;
+        if (!inst) {
+            if (!w.refuse) {
+                w = {w.instrument, 4007, QStringLiteral("instrument not registered")};
+                qWarning().noquote() << "instrument" << w.instrument << "socket from" << key << "refused:" << w.refuse << w.reason;
+            }
+            ws->close(QWebSocketProtocol::CloseCode(w.refuse), w.reason.left(120));
+            continue;
+        }
         new AgentSocket(std::move(ws), inst, address, [this](Instrument *i, const QString &type, const QJsonObject &body, const QString &addr,
                                                              std::function<void(int, const QJsonObject &)> done) {
             agentCall(i, type, body, addr, std::move(done));

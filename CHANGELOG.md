@@ -2,6 +2,13 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.27.0 (09/12/2026)
+
+Changed: a refused agent WebSocket is closed with a code and a reason, and logged (master's request after TemControl's first live test of 09/12/2026, where all six connections showed only "closed 1000" and the journal had no line; the request log had `401` "ts … more than 120 s from the server clock" for each). `docs/instruments.md` §9.1, §9.5.
+- Every upgrade to `…/agent/ws` is accepted; a refused one is closed at once, before `welcome`: `4007` no such (or a simulated) instrument, `4008` address not in `agent_networks`, `4009` signature refused, the reason ending with `server_unix=<Nucleo's clock>`. Until 0.26.0 these were HTTP 401/403/404 before the upgrade.
+- Each refusal is one line in the service log (the journal): `instrument <name> socket from <address> refused: <code> <reason>`, and one in the request log.
+- **Tests:** `tests/video_test.py`, 70 checks (bad signature, a clock 296 s slow, simulated and unknown instruments, an address outside `agent_networks`, the log lines).
+
 ## 0.26.0 (09/12/2026)
 
 Added: one picture from an instrument agent to the local AI, for Scouteum's AI loop centring (master's request of 09/12/2026, user-approved; shape agreed with Scouteum; `docs/instruments.md` §11.7). A MINOR addition: nothing changes for existing agents.

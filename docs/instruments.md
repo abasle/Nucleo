@@ -268,7 +268,8 @@ sig = Base64( HMAC-SHA256( key, "GET\n" + PATH + "\n" + ts + "\n" + nonce + "\n"
 
 - `PATH`: the path as sent, without host or query. The last line is `hex(SHA-256(""))`.
 - The rules are those of every agent request: ±120 s, a nonce used once, the address in `agent_networks`.
-- A refusal is a plain HTTP answer before any upgrade, with the usual error body: `401` (Nucleo's clock in `details`), `403` (network), `404` (no such instrument, or a simulated one). A `POST` to the path is answered `400`.
+- **A refusal (0.27.0):** the upgrade is accepted, then the socket is closed at once, before `welcome`, with a code and a reason the client can read: `4007` (no such instrument, or a simulated one), `4008` (the address is not in `agent_networks`), `4009` (the signature: bad, `ts` more than 120 s from Nucleo's clock, or a nonce already used; the reason ends with `server_unix=<Nucleo's Unix time>`). Each refusal is one line in Nucleo's service log (the journal) and in the request log. Until 0.26.0 a refusal was an HTTP 401/403/404, which WebSocket clients report only as a close with `1000` and no reason (TemControl's first test, 09/12/2026). A `POST` to the path is answered `400`.
+- **The clock:** with `4009` and a `ts` reason, take the offset `server_unix` − the PC's own Unix time, sign with the PC's clock corrected by it, and fix the PC's clock (Windows Time).
 - One socket per instrument: a new one replaces the last, which is closed with `4005`.
 
 ### 9.2 Every message
@@ -320,7 +321,9 @@ Nucleo pings every 15 s; a socket with no message and no pong for 45 s is closed
 | 4004 | a frame sent without a credit (Nucleo's count went below zero) | reconnects |
 | 4005 | replaced by a newer connection of the instrument | does not reconnect from this one |
 | 4006 | idle | reconnects |
-| 4007 | instrument not registered | long back-off |
+| 4007 | instrument not registered (or simulated) | long back-off |
+| 4008 | the agent's address is not in `agent_networks` | long back-off; needs the facility |
+| 4009 | the upgrade's signature refused; the reason says why and ends with `server_unix=` | for a `ts` reason, corrects its clock offset and reconnects; otherwise long back-off |
 
 Back-off 1, 2, 4 … 60 s; after 3 drops in 60 s, the HTTP fallback (§10.4) and a new try every 60 s.
 

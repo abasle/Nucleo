@@ -92,7 +92,14 @@ private:
     QTcpServer *m_tcp = nullptr;
     QList<QPair<QHostAddress, int>> m_networks;
     QHash<QString, ServiceClient> m_clients; // token -> client
-    QHash<QString, QString> m_wsPending;     // "<address>:<port>" of a verified upgrade -> instrument
+    // "<address>:<port>" of an upgrade to an agent socket -> its instrument, or why it is refused (code 4007-4009, reason).
+    // Every upgrade to the path is accepted and a refused one is closed at once, so that a client sees the code and reason.
+    struct WsPending {
+        QString instrument;
+        int refuse = 0;
+        QString reason;
+    };
+    QHash<QString, WsPending> m_wsPending;
 };
 
 }

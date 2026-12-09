@@ -152,6 +152,11 @@ with open(f"{instruments}/scope.json", "w") as f:
 with open(f"{instruments}/scope.key", "w") as f:
     f.write(base64.b64encode(KEY).decode())
 os.chmod(f"{instruments}/scope.key", 0o600)
+with open(f"{instruments}/far.json", "w") as f:
+    json.dump({"title": "Agent elsewhere", "agent_networks": ["10.255.0.0/16"], "controllers": [USER]}, f)
+with open(f"{instruments}/far.key", "w") as f:
+    f.write(base64.b64encode(KEY).decode())
+os.chmod(f"{instruments}/far.key", 0o600)
 with open(f"{instruments}/temcontrol-sim.json", "w") as f:
     json.dump({"title": "Sim", "simulator": "tem", "controllers": [USER], "ai_user": USER}, f)
 token_file = f"{work}/ai.token"
@@ -222,8 +227,8 @@ def http(method, path, body=None, raw=False, timeout=60, headers=None):
             return e.code, payload, e.headers
 
 
-def sign(method, path, body=b""):
-    ts, nonce = str(int(time.time())), str(uuid.uuid4())
+def sign(method, path, body=b"", skew=0):
+    ts, nonce = str(int(time.time()) + skew), str(uuid.uuid4())
     canonical = f"{method}\n{path}\n{ts}\n{nonce}\n{hashlib.sha256(body).hexdigest()}".encode()
     sig = base64.b64encode(hmac.new(KEY, canonical, hashlib.sha256).digest()).decode()
     return f"Nucleo-HMAC instrument=scope, ts={ts}, nonce={nonce}, sig={sig}"
@@ -336,17 +341,28 @@ def stream(name, after=0):
 
 async def main():
     async with aiohttp.ClientSession() as session:
-        # ---- the upgrade
-        try:
-            await session.ws_connect(WS, headers={"Authorization": sign("GET", "/api/v1/instruments/scope/agent/wx")})
-            check("upgrade with a signature for another path: refused", False)
-        except aiohttp.WSServerHandshakeError as e:
-            check("upgrade with a bad signature: 401 before any upgrade", e.status == 401, e)
-        try:
-            await session.ws_connect(f"ws://127.0.0.1:{port}/api/v1/instruments/temcontrol-sim/agent/ws", headers={"Authorization": sign("GET", "/x")})
-            check("upgrade to a simulated instrument: refused", False)
-        except aiohttp.WSServerHandshakeError as e:
-            check("upgrade to a simulated instrument: 404", e.status == 404, e)
+        # ---- the upgrade: a refused one is accepted, then closed at once with a code and a reason, and logged
+        async def refused(url, auth):
+            ws = await session.ws_connect(url, headers={"Authorization": auth})
+            msg = await ws.receive(timeout=5)
+            return (msg.data, msg.extra or "") if msg.type == aiohttp.WSMsgType.CLOSE else (None, str(msg))
+        code, reason = await refused(WS, sign("GET", "/api/v1/instruments/scope/agent/wx"))
+        check("upgrade with a bad signature: closed 4009 with the reason and Nucleo's clock",
+              code == 4009 and "signature" in reason and "server_unix=" in reason, (code, reason))
+        code, reason = await refused(WS, sign("GET", "/api/v1/instruments/scope/agent/ws", skew=-296))
+        su = int(reason.split("server_unix=")[1]) if "server_unix=" in reason else 0
+        check("upgrade signed with a clock 296 s slow: closed 4009 'more than 120 s', server_unix within 5 s of now",
+              code == 4009 and "120 s" in reason and abs(su - time.time()) < 5, (code, reason))
+        code, reason = await refused(f"ws://127.0.0.1:{port}/api/v1/instruments/temcontrol-sim/agent/ws", sign("GET", "/x"))
+        check("upgrade to a simulated instrument: closed 4007", code == 4007 and "temcontrol-sim" in reason, (code, reason))
+        code, reason = await refused(f"ws://127.0.0.1:{port}/api/v1/instruments/nosuch/agent/ws", sign("GET", "/x"))
+        check("upgrade to an unknown instrument: closed 4007", code == 4007, (code, reason))
+        code, reason = await refused(f"ws://127.0.0.1:{port}/api/v1/instruments/far/agent/ws", sign("GET", "/api/v1/instruments/far/agent/ws"))
+        check("upgrade from an address outside agent_networks: closed 4008", code == 4008 and "127.0.0.1" in reason, (code, reason))
+        time.sleep(0.3)
+        svc_log = open(f"{work}/service.log").read()
+        check("each refusal is one line in the service log with its code and reason",
+              svc_log.count("refused: 4009") == 2 and svc_log.count("refused: 4007") == 2 and svc_log.count("refused: 4008") == 1, svc_log[-2000:])
         st, o = agent_http("ws", {})
         check("POST /agent/ws (not an upgrade): 400", st == 400, o)
 
