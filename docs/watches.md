@@ -25,7 +25,7 @@ retry_hours=48
 
 ## 2. The quick request's contract
 
-Arguments: `{"cursor": <string or null>}`. Answer: `{"cursor": "<string>", "items": [<object>…]}`, at most 1000 items.
+Arguments: `{"cursor": <string or null>}`. The answer is a screen answer (`docs/tools-guide.md` §7, built with `ScreenAnswer`): `{"ok": true, "message", "errors", "result": {"cursor": "<string>", "items": [<object>…]}, "events"}`, at most 1000 items. `"ok": false` is a failed poll whose error is `refused: <message>` (for example crystaleye's `not_allowed` for a user who is not staff).
 
 - `cursor` null (the first run): the program answers its current cursor ("now"). Items in that first answer are recorded as seen and never posted (`started` event, `skipped` list). The watch therefore starts from now.
 - After that, Nucleo passes the last answer's cursor back. The program may answer items again (an overlap); Nucleo posts only keys it has not seen. Seen keys are kept 90 days.

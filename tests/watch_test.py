@@ -4,7 +4,7 @@
     tests/watch_test.py BUILD_DIR
 
 Starts its own Nucleo (temporary storage) with one app "watchtest" whose tools program is a script answering the
-quick request imagings.completed from a file the test rewrites, one [watch.imaging] polling it every 10 s, and a fake
+quick request imagings.completed (a screen answer, {ok, result}) from a file the test rewrites, one [watch.imaging] polling it every 10 s, and a fake
 of mff-crystaleye's route in this process. Checks: the first run starts from now (nothing posted), each new item is
 posted once with the Bearer token and the item as the body, repeats are not posted again, a 503 is retried and then
 sent, a 400 is failed and not retried, duplicate:true is logged, the state survives a restart (cursor, queue), a
@@ -85,7 +85,11 @@ a = json.load(open({answer_file!r}))
 if a.get("fail"):
     print(json.dumps({{"error": a["fail"]}}))
     sys.exit(1)
-print(json.dumps(a))
+if a.get("refuse"):
+    print(json.dumps({{"ok": False, "message": a["refuse"], "errors": {{}}, "result": None, "events": []}}))
+    sys.exit(0)
+# A screen answer (docs/tools-guide.md §7), like crystaleye-tools' imagings.completed.
+print(json.dumps({{"ok": True, "message": "", "errors": {{}}, "result": a, "events": []}}))
 """)
 os.chmod(tools, 0o755)
 with open(os.path.join(apps, "watchtest.json"), "w") as f:
@@ -165,10 +169,10 @@ def call(path, munge=True):
         return e.code, json.loads(e.read() or b"{}")
 
 
-def answer(cursor, items=None, fail=None):
+def answer(cursor, items=None, fail=None, refuse=None):
     tmp = answer_file + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"fail": fail} if fail else {"cursor": cursor, "items": items or []}, f)
+        json.dump({"fail": fail} if fail else {"refuse": refuse} if refuse else {"cursor": cursor, "items": items or []}, f)
     os.replace(tmp, answer_file)
 
 
@@ -266,6 +270,8 @@ try:
     check("poll_failed logged with the tools' error", wait_for(lambda: any(e["event"] == "poll_failed" and "unreachable" in e.get("error", "") for e in events()), 20), events())
     st, w = call("/watches")
     check("GET /watches shows the poll error", st == 200 and "unreachable" in (w["watches"][0]["poll_error"] or ""), w)
+    answer(None, refuse="not_allowed: staff only")
+    check("ok:false is poll_failed with the program's message", wait_for(lambda: any(e["event"] == "poll_failed" and e.get("error") == "refused: not_allowed: staff only" for e in events()), 20), events())
     answer("C3", [item("F")])
     check("after recovery F is sent and poll_ok logged", wait_for(lambda: any(e["event"] == "sent" and e.get("key") == "F" for e in events()), 20)
           and any(e["event"] == "poll_ok" for e in events()), events())

@@ -176,14 +176,19 @@ void Watches::poll(State &w)
     });
 }
 
-void Watches::onPolled(State &w, bool ok, const QString &errorIn, const QJsonObject &answer)
+void Watches::onPolled(State &w, bool ok, const QString &errorIn, const QJsonObject &envelope)
 {
     w.polling = false;
     QString error = errorIn;
-    if (ok && !answer.value("cursor").isString()) error = QStringLiteral("the answer has no \"cursor\" string");
-    else if (ok && !answer.value("items").isArray()) error = QStringLiteral("the answer has no \"items\" array");
+    // The quick request answers a screen answer (docs/tools-guide.md §7): {"ok", "message", "result": {"cursor", "items"}}.
+    const QJsonObject answer = envelope.value("result").toObject();
+    if (ok && !envelope.value("ok").isBool()) error = QStringLiteral("the answer is not {\"ok\", \"result\"}");
+    else if (ok && !envelope.value("ok").toBool())
+        error = QStringLiteral("refused: %1").arg(envelope.value("message").toString(QStringLiteral("(no message)")));
+    else if (ok && !answer.value("cursor").isString()) error = QStringLiteral("the answer's result has no \"cursor\" string");
+    else if (ok && !answer.value("items").isArray()) error = QStringLiteral("the answer's result has no \"items\" array");
     else if (ok && answer.value("items").toArray().size() > kMaxItemsPerPoll)
-        error = QStringLiteral("the answer has more than %1 items").arg(kMaxItemsPerPoll);
+        error = QStringLiteral("the answer's result has more than %1 items").arg(kMaxItemsPerPoll);
     if (!error.isEmpty()) {
         // Logged at every poll in signals.jsonl; in the service log when it changes.
         QJsonObject e{{"event", "poll_failed"}, {"error", error.left(500)}};

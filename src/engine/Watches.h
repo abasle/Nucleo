@@ -15,7 +15,7 @@ namespace nucleo {
 class Engine;
 
 // Watches (docs/watches.md): [watch.<name>] in nucleo.conf. Every every_s seconds the service runs the app's quick
-// request as the watch's user with {"cursor"}; each new item (by its key) is queued, then posted once to the MFF
+// request as the watch's user with {"cursor"} (answer {"ok", "result": {"cursor", "items"}}); each new item (by its key) is queued, then posted once to the MFF
 // route with the Bearer token. A post that is refused (other than 400/422) or not answered is retried with a backoff
 // (30 s doubling to 30 min) for retry_hours, then abandoned. State: <root>/.nucleo/watches/<name>/state.json, written
 // before every post; every event goes to signals.jsonl in the same folder and to the service log.
@@ -51,7 +51,7 @@ public:
 private:
     void poll(State &w);
     void pump(State &w);
-    void onPolled(State &w, bool ok, const QString &error, const QJsonObject &answer);
+    void onPolled(State &w, bool ok, const QString &error, const QJsonObject &envelope);
     bool load(State &w, QString *error);
     bool save(State &w);
     void log(State &w, const QJsonObject &event);

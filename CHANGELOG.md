@@ -2,6 +2,10 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.28.1 (09/12/2026)
+
+Fixed (found in production at 20:35, the first poll of crystaleye 1.0.71): a watch reads the quick request's answer as a screen answer, `{"ok", "message", "result": {"cursor", "items"}}`, which is what crystaleye-tools' `imagings.completed` answers. 0.28.0 looked for `cursor` at the top and logged `poll_failed` "the answer has no "cursor" string" at every poll. `"ok": false` is a failed poll: `refused: <message>`. `docs/watches.md` §2; `tests/watch_test.py`, 27 checks.
+
 ## 0.28.0 (09/12/2026)
 
 Added (the user's order via master, 09/12/2026): watches (`docs/watches.md`). The service polls an app's quick request on a timer and posts each new item once to an MFF route.
