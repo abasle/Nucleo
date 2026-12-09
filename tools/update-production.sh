@@ -107,6 +107,16 @@ fi
 APPS_ONLY=0
 [ "${1:-}" = "--apps-only" ] && APPS_ONLY=1
 [ -z "${1:-}" ] || [ $APPS_ONLY = 1 ] || die "unknown option $1 (--apps-only, --rollback, --check-nodes)"
+# Each app entry is "<app>|<release build folder>|<installed registration>": checked before anything is changed.
+for entry in "${APPS[@]}"; do
+    [ -n "$entry" ] || continue
+    IFS='|' read -r app build reg extra <<< "$entry"
+    case "$app" in ''|*/*) die "app entry '$entry': the first field must be the app's name (\"<app>|<release build folder>|<installed registration>\")" ;; esac
+    [ -n "$build" ] && [ -n "$reg" ] && [ -z "$extra" ] \
+        || die "app entry '$entry': needs \"<app>|<release build folder>|<installed registration>\""
+    [ -f "$build/CMakeCache.txt" ] || die "app entry '$entry': $build/CMakeCache.txt not found (not a configured build folder)"
+    case "$reg" in /opt/*.json) ;; *) die "app entry '$entry': the registration must be the installed file under /opt (…/share/<app>/<app>.json)" ;; esac
+done
 CURRENT=$(sed -n 's#^ExecStart=/opt/nucleo/\([0-9.]*\)/bin/nucleo .*#\1#p' /etc/systemd/system/nucleo.service)
 if [ $APPS_ONLY = 1 ]; then
     # The installed version, whatever the repo is at now: no build, no install, no sudoers or unit change.
