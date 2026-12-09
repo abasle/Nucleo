@@ -143,6 +143,9 @@ cp -a /etc/systemd/system/nucleo.service "$STATE/nucleo.service"
 [ -f /etc/sudoers.d/nucleo ] && cp -a /etc/sudoers.d/nucleo "$STATE/sudoers.nucleo"
 : > "$STATE/added-apps"
 
+# Group root has no members and no account but root has it as its primary group: group-writable by root is root-only.
+ROOT_GROUP_ONLY_ROOT=0
+[ -z "$(getent group root | cut -d: -f4)" ] && [ "$(getent passwd | awk -F: '$4 == 0 {print $1}')" = root ] && ROOT_GROUP_ONLY_ROOT=1
 # A path, and every folder above it, owned by root and writable by nobody else (docs/install.md §1).
 root_only() {
     local p
@@ -151,7 +154,12 @@ root_only() {
     while :; do
         [ "$(stat -c %u "$p")" = 0 ] || { echo "   not root-owned: $p"; return 1; }
         local mode=$((8#$(stat -c %a "$p")))
-        (( mode & 8#022 )) && { echo "   writable by others than root: $p"; return 1; }
+        # Group write is root-only when the group is root and only root is in it (a package may install 0775,
+        # e.g. msodbcsql18 18.7.2.1 on 08/12/2026); write for others never is.
+        (( mode & 8#002 )) && { echo "   writable by others than root: $p ($(stat -c '%U:%G %a' "$p"))"; return 1; }
+        if (( mode & 8#020 )) && ! { [ "$(stat -c %g "$p")" = 0 ] && [ "$ROOT_GROUP_ONLY_ROOT" = 1 ]; }; then
+            echo "   writable by others than root: $p ($(stat -c '%U:%G %a' "$p"))"; return 1
+        fi
         [ "$p" = / ] && break
         p=$(dirname "$p")
     done
@@ -275,12 +283,13 @@ fi
 
 # ---------------------------------------------------------------------------------------------- 5
 say "5. App registrations"
+SKIPPED=""
 for entry in "${APPS[@]}"; do
     [ -n "$entry" ] || continue
     IFS='|' read -r app build reg <<< "$entry"
     echo " -- $app"
     prefix=$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' "$build/CMakeCache.txt")
-    case "$prefix" in /opt/*) ;; *) echo "   SKIP $app: its install prefix '$prefix' is not under /opt"; continue ;; esac
+    case "$prefix" in /opt/*) ;; *) echo "   SKIP $app: its install prefix '$prefix' is not under /opt"; SKIPPED="$SKIPPED $app"; continue ;; esac
     cmake --install "$build" | tail -1
     chown -R root:root "$prefix"; chmod -R u=rwX,go=rX "$prefix"
     # Every path the registration names, and every library its tools program loads, must be root-only.
@@ -289,7 +298,7 @@ for entry in "${APPS[@]}"; do
 r=json.load(open(sys.argv[1]))
 for k in ("tools_program","tasks_dir","config"):
     if r.get(k): print(r[k])
-for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "   SKIP $app: $reg cannot be read"; continue; }
+for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "   SKIP $app: $reg cannot be read"; SKIPPED="$SKIPPED $app"; continue; }
     for p in $reg $paths; do root_only "$p" || ok=0; done
     # Every program and library under the prefix (plugins too, loaded later): its RUNPATH only into /opt or
     # $ORIGIN (a path elsewhere, even a missing one, could be made by any user), and every library it loads root-only.
@@ -299,13 +308,13 @@ for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "
             case "$e" in '$ORIGIN'*|/opt/*) ;; *) echo "   RUNPATH outside /opt and \$ORIGIN in $f: $e"; ok=0 ;; esac
         done
         for lib in $(ldd "$f" 2>/dev/null | awk '/=> \// {print $3}'); do
-            root_only "$lib" >/dev/null || { echo "   $f loads a library others can change: $lib"; ok=0; }
+            why=$(root_only "$lib") || { echo "   $f loads a library others can change: $lib:$why"; ok=0; }
         done
         # unixODBC loads the drivers named in /etc/odbcinst.ini itself (ldd cannot see them).
         if ldd "$f" 2>/dev/null | grep -q 'libodbc\.so'; then
-            root_only /etc/odbcinst.ini >/dev/null || { echo "   /etc/odbcinst.ini can be changed by others than root"; ok=0; }
+            why=$(root_only /etc/odbcinst.ini) || { echo "   /etc/odbcinst.ini can be changed by others than root:$why"; ok=0; }
             for drv in $(sed -n 's/^[[:space:]]*Driver[[:space:]]*=[[:space:]]*//p' /etc/odbcinst.ini 2>/dev/null); do
-                root_only "$drv" >/dev/null || { echo "   ODBC driver $drv (from /etc/odbcinst.ini) can be changed by others than root"; ok=0; }
+                why=$(root_only "$drv") || { echo "   ODBC driver $drv (from /etc/odbcinst.ini) can be changed by others than root:$why"; ok=0; }
             done
         fi
     done < <(find "$prefix" -type f -print0)
@@ -315,6 +324,7 @@ for s in r.get("environment",{}).get("source",[]): print(s)' "$reg") || { echo "
         echo "   registered $app"
     else
         echo "   SKIP $app: not root-only (above); fix its install and run again"
+        SKIPPED="$SKIPPED $app"
     fi
 done
 ls -la /etc/nucleo/apps | sed 's/^/   /'
@@ -344,6 +354,8 @@ rm -f "$hdr"
 echo "   as namlb (MUNGE): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
 check_nodes
 
+[ -z "$SKIPPED" ] || echo "
+WARNING: NOT registered (the old registration, if any, stays):$SKIPPED. See step 5 above."
 say "Done: $CURRENT -> $VERSION. Backups in $STATE; to go back: sudo bash $REPO/tools/update-production.sh --rollback"
 cat <<EOF
 
