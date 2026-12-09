@@ -51,3 +51,6 @@ add_test(NAME screens COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/screens_test.py 
 # Live video and AI live sessions (docs/instruments.md §9-11): the agent's WebSocket, frames, the ladder, AI turns
 # against a fake of mff-ai's live routes, the HTTP fallback and the simulator's AI loop, on a service of this build.
 add_test(NAME video COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/video_test.py ${CMAKE_BINARY_DIR})
+
+# Watches (docs/watches.md): an app's quick request polled, each new item posted once to a fake of mff-crystaleye's route.
+add_test(NAME watch COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/watch_test.py ${CMAKE_BINARY_DIR})

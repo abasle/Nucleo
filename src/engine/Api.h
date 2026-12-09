@@ -15,6 +15,7 @@
 #include <functional>
 
 namespace nucleo {
+class Watches;
 
 // A service client of /etc/nucleo/clients.json (docs/api.md §2): MFF's backend, for example.
 struct ServiceClient {
@@ -59,6 +60,8 @@ public:
     Api(Engine *engine, InstrumentHub *instruments, AiHub *ai, QObject *parent = nullptr);
     // Listens on the configured address and port (0: any free port). Returns the port, or 0.
     quint16 listen(QString *error);
+    // The watches (docs/watches.md), for GET /watches (admins).
+    void setWatches(Watches *watches) { m_watches = watches; }
 
 private:
     void dispatch(const QHttpServerRequest &req, QHttpServerResponder &responder);
@@ -100,6 +103,7 @@ private:
         QString reason;
     };
     QHash<QString, WsPending> m_wsPending;
+    Watches *m_watches = nullptr;
 };
 
 }

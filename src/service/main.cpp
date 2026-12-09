@@ -9,6 +9,7 @@
 #include "Api.h"
 #include "Engine.h"
 #include "Instruments.h"
+#include "Watches.h"
 #include "ServiceLog.h"
 
 #include "nucleo/core/JsonFile.h"
@@ -197,7 +198,13 @@ int main(int argc, char **argv)
         qCritical().noquote() << "AI link:" << error;
         return 1;
     }
+    Watches watches(&engine);
+    if (!watches.start(&error)) {
+        qCritical().noquote() << "watches:" << error;
+        return 1;
+    }
     Api api(&engine, &instruments, &ai);
+    api.setWatches(&watches);
     const quint16 port = api.listen(&error);
     if (port == 0) {
         qCritical().noquote() << error;

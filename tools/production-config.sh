@@ -37,6 +37,12 @@ SCIENCE_PROJECTS_URL="${SCIENCE_PROJECTS_URL-http://127.0.0.1:5000/mff-api/scien
 # The "ai" app of the AI link is not registered, so only live sessions use it. AI_ENDPOINT= (empty): no [ai] section,
 # AI sessions answer 503 ai_unavailable.
 AI_ENDPOINT="${AI_ENDPOINT-http://127.0.0.1:5000/mff-api/ai/internal}"
+# CrystalEye's completed imagings, signalled to mff-crystaleye, which e-mails the plate's owner (docs/watches.md; the user's
+# order via master, 09/12/2026). Nucleo runs crystaleye-tools' quick request imagings.completed as WATCH_USER every 5 min
+# and posts each new imaging once. The token is issued by MFF (service nucleo, module crystaleye) and installed by root
+# as /etc/nucleo/crystaleye-signal.token (nucleo:nucleo 0600). CRYSTALEYE_SIGNAL_URL= (empty): no watch.
+CRYSTALEYE_SIGNAL_URL="${CRYSTALEYE_SIGNAL_URL-http://127.0.0.1:5000/mff-api/crystaleye/internal/imaging-completed}"
+WATCH_USER="${WATCH_USER:-namlb}"
 
 write_conf() {
     [ -f /etc/nucleo/nucleo.conf ] && cp -a /etc/nucleo/nucleo.conf "/etc/nucleo/nucleo.conf.bak-$STAMP"
@@ -103,6 +109,20 @@ EOF
 endpoint=$AI_ENDPOINT
 token_file=/etc/nucleo/ai.token
 allowed_hosts=127.0.0.1
+EOF
+    fi
+    if [ -n "$CRYSTALEYE_SIGNAL_URL" ]; then
+        cat >> /etc/nucleo/nucleo.conf <<EOF
+; CrystalEye's completed imagings to mff-crystaleye (docs/watches.md).
+[watch.crystaleye_imaging]
+app=crystaleye
+quick=imagings.completed
+user=$WATCH_USER
+key=inspection_id
+every_s=300
+url=$CRYSTALEYE_SIGNAL_URL
+token_file=/etc/nucleo/crystaleye-signal.token
+retry_hours=48
 EOF
     fi
     if [ -n "$TRAINING_ROOT" ]; then

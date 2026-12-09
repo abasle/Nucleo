@@ -194,6 +194,17 @@ else
     echo "   AI live sessions: off (AI_ENDPOINT is empty)"
 fi
 
+if [ -n "$CRYSTALEYE_SIGNAL_URL" ]; then
+    f=/etc/nucleo/crystaleye-signal.token
+    if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
+        echo "   watch crystaleye_imaging: $CRYSTALEYE_SIGNAL_URL as $WATCH_USER, $f present (nucleo:nucleo 0600)"
+    else
+        echo "   WARNING watch crystaleye_imaging: $f missing or not nucleo:nucleo 0600; imaging signals are queued and retried until it is installed"
+    fi
+else
+    echo "   watch crystaleye_imaging: off (CRYSTALEYE_SIGNAL_URL is empty)"
+fi
+
 # ---------------------------------------------------------------------------------------------- 3
 say "3. MFF service client"
 if [ ! -s /etc/nucleo/mff.token ]; then

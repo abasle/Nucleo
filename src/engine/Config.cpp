@@ -4,6 +4,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSettings>
 
 namespace nucleo {
@@ -123,6 +124,28 @@ bool Config::loadTableTargets(const QString &path, Config *c, QString *error)
         }
         c->serviceSources.insert(src.name, src);
     }
+    for (const QString &g : s.childGroups()) {
+        if (!g.startsWith(QLatin1String("watch."))) continue;
+        WatchConfig w;
+        w.name = g.mid(int(qstrlen("watch.")));
+        w.app = s.value(g + QStringLiteral("/app")).toString();
+        w.quick = s.value(g + QStringLiteral("/quick")).toString();
+        w.user = s.value(g + QStringLiteral("/user")).toString();
+        w.key = s.value(g + QStringLiteral("/key")).toString();
+        w.everyS = s.value(g + QStringLiteral("/every_s"), w.everyS).toInt();
+        w.url = s.value(g + QStringLiteral("/url")).toString();
+        w.tokenFile = s.value(g + QStringLiteral("/token_file")).toString();
+        w.retryHours = s.value(g + QStringLiteral("/retry_hours"), w.retryHours).toInt();
+        static const QRegularExpression nameRe(QStringLiteral("^[a-z0-9_]+$"));
+        if (!nameRe.match(w.name).hasMatch() || w.app.isEmpty() || w.quick.isEmpty() || w.user.isEmpty() || w.key.isEmpty()
+            || !(w.url.startsWith(QLatin1String("http://")) || w.url.startsWith(QLatin1String("https://"))) || w.tokenFile.isEmpty()
+            || w.everyS < 10 || w.retryHours < 1) {
+            if (error) *error = QStringLiteral("%1: [%2] needs a name of a-z 0-9 _, app, quick, user, key, url (http or https), "
+                                               "token_file, every_s >= 10 and retry_hours >= 1").arg(path, g);
+            return false;
+        }
+        c->watches.insert(w.name, w);
+    }
     return true;
 }
 
@@ -132,6 +155,7 @@ void Config::deriveFromRoot()
     logsDir = layout.dataDir() + QStringLiteral("/logs");
     instrumentsDataDir = layout.dataDir() + QStringLiteral("/instruments");
     aiDataDir = layout.dataDir() + QStringLiteral("/ai");
+    watchesDir = layout.dataDir() + QStringLiteral("/watches");
 }
 
 QString Config::mariaPassword() const

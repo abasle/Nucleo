@@ -1,4 +1,5 @@
 #include "Api.h"
+#include "Watches.h"
 #include "AgentSocket.h"
 #include "ImagePreview.h"
 
@@ -751,6 +752,13 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
                                        .arg(caller.service->name, QStringList(caller.service->apps.keys()).join(QStringLiteral(", "))));
             return;
         }
+    }
+
+    // ---- watches (docs/watches.md): their state, for admins
+    if (r == QStringList{"watches"} && GET) {
+        if (!admin) { fail(403, "forbidden", QStringLiteral("admins only")); return; }
+        reply(200, m_watches ? m_watches->status() : QJsonObject{{"watches", QJsonArray()}});
+        return;
     }
 
     // ---- instruments, controller side (docs/instruments.md §3-5)
