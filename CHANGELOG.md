@@ -6,7 +6,7 @@ Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR 
 
 Added (the user's order via master, 09/12/2026): watches (`docs/watches.md`). The service polls an app's quick request on a timer and posts each new item once to an MFF route.
 - `[watch.<name>]` in `nucleo.conf`: `app`, `quick`, `user`, `key`, `every_s`, `url`, `token_file`, `retry_hours`.
-- The first: `crystaleye_imaging`. Every 5 min it calls crystaleye-tools `imagings.completed` (crystaleye 1.0.69) as namlb. Each new completed imaging goes to mff-crystaleye's `/mff-api/crystaleye/internal/imaging-completed` with a Bearer service token (`/etc/nucleo/crystaleye-signal.token`), and mff-crystaleye e-mails the owner.
+- The first: `crystaleye_imaging`. Every 5 min it calls crystaleye-tools `imagings.completed` (crystaleye 1.0.71) as namlb. Each new completed imaging goes to mff-crystaleye's `/mff-api/crystaleye/internal/imaging-completed` with a Bearer service token (`/etc/nucleo/crystaleye-signal.token`), and mff-crystaleye e-mails the owner.
 - Starts from now on the first run. A key is posted once. A refused or unanswered post is retried (30 s doubling to 30 min, for 48 h). 400/413/422 are not retried. The queue survives a restart.
 - Every event goes to `<root>/.nucleo/watches/<name>/signals.jsonl` and to the service log. `GET /api/v1/watches` (admins) shows the state.
 - `tools/production-config.sh` writes the section (`CRYSTALEYE_SIGNAL_URL`, `WATCH_USER`). `update-production.sh` checks the token file.

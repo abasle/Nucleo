@@ -31,7 +31,7 @@ Arguments: `{"cursor": <string or null>}`. Answer: `{"cursor": "<string>", "item
 - After that, Nucleo passes the last answer's cursor back. The program may answer items again (an overlap); Nucleo posts only keys it has not seen. Seen keys are kept 90 days.
 - A failed request (tools error, time-out, a bad answer) changes nothing; the next poll asks again with the same cursor.
 
-CrystalEye's `imagings.completed` (crystaleye 1.0.69):
+CrystalEye's `imagings.completed` (crystaleye 1.0.71):
 - The cursor is a UTC time.
 - It reads from the cursor minus 1 h.
 - An item is `{inspection_id, barcode, plate_name, completed_at (UTC, Z), image_count, owner_name, owner_email}`.
