@@ -16,10 +16,11 @@ MFF_APPS='{"guidamx": ["rawscan"], "cremp": ["rawdata_scan", "import_epu", "copy
 # CrystalEye's quick requests called by MFF's crystaleye module pages (mff-crystaleye, 04/12/2026); writes (setup.save,
 # usermap.set) stay governed by crystaleye-tools' own checks and the user's MFF roles.
 MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check", "user.current", "setup.saved", "setup.save", "usermap.list", "usermap.set", "plates.list", "plate.inspections", "plate.wells", "plate.scores", "plate.conditions", "plate.location", "links.plates"], "cremp": ["atlases.list", "collections.list"]}'
-# MFF's screens (docs/ui-screens.md §5.6-5.7; master, 04/12/2026): the top screens MFF's client may show, for any user
+# MFF's screens (docs/ui-screens.md §5.6-5.7; master, 04/12/2026): the screens MFF's client may show as top screens, for any user
 # of MFF_SCREEN_GROUP (no system account); every request through a screen is limited to that screen's served bindings.
+# (crystaleye: all 12 since 09/12/2026, for mff-crystaleye 0.1.46, which draws each of the window's screens on its own)
 # MFF_ROLES=true: Nucleo accepts the users' MFF roles from this client (X-Nucleo-Roles, docs/api.md §1.2).
-MFF_SCREENS='{"crystaleye": ["mainwindow", "setupwindow"]}'
+MFF_SCREENS='{"crystaleye": ["mainwindow", "setupwindow", "leftpanel", "platemapview", "wholeplateview", "dropview", "historyview", "dropinfoview", "platelistview", "locationview", "platelinksview", "scoringview"]}'
 MFF_SCREEN_GROUP="${MFF_SCREEN_GROUP:-DomainUsers}"
 MFF_ROLES="${MFF_ROLES:-true}"
 # The AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Set
