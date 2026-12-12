@@ -85,6 +85,8 @@ private:
     QSet<QString> m_inFlight;
     qint64 m_pausedUntilMs = 0;              // 401 or no token: the relay waits
     QString m_lastError;
+    qint64 m_lastStartMs = 0;                // the last attempt's start: at most one per 200 ms
+    bool m_gapTimer = false;                 // a tick is due at the end of that gap
     qint64 m_sent = 0, m_refused = 0;        // since the start
 };
 

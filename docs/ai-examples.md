@@ -1,4 +1,4 @@
-# Training examples to mff-ai's training-data bank (Nucleo 0.29.0; task names and allowlist 0.29.1; drop-hit, pacing and queue limit 0.30.0)
+# Training examples to mff-ai's training-data bank (Nucleo 0.29.0; task names and allowlist 0.29.1; drop-hit, pacing and queue limit 0.30.0; UV and one at a time 0.30.1)
 
 **The user's order of 12/12/2026, via master.** mff-ai is building a training-data bank. Its sources are:
 - CrystalEye (MX crystallisation);
@@ -84,7 +84,7 @@ Nucleo's own refusals are errors (`{"error": {code, message, details: {field}}}`
   - `queue/<id>/`: `example.json` (without files), `raw.<ext>`, `marked.<ext>` and `state.json`;
   - `sent/<id>.json` and `refused/<id>.json`: the final state, kept 30 days.
 - **State:** `{id, state: queued|sent|refused, source, area, task, queued, tries, next_try?, last_error?, sent?|refused?, http?, bank?, reason?, code?, client_id?}`. `id` is Nucleo's; the bank's id is `bank.id`.
-- **Sending:** each example is written to the queue before anything is sent. New examples from agents and the API get their first attempt at once. The backlog is sent oldest first, up to 4 at a time, each answer starting the next (0.30.0; until 0.29.1 one every 2 s).
+- **Sending:** each example is written to the queue before anything is sent. Nucleo sends **one example at a time, at most 5 a second** (0.30.1, mff-ai and master: each example makes mff-ai re-encode its image on the MFF server, which serves every MFF user). The backlog goes oldest first, each answer starting the next after at least 200 ms (259 000 examples: under a day at most). An agent or API caller that sends one example waits for its first attempt's outcome (at most 60 s) when no other example is due before it; behind a backlog it gets "queued" at once. Until 0.29.1 the backlog went one every 2 s; 0.30.0 sent 4 at a time.
 - **The queue's limit** (0.30.0): at most `[ai] example_queue_max` examples (default 5000) wait to be sent. A further example is refused `503 queue_full` (`{queued, max}`), and the sender sends it again later. A quick request whose answer has `training_writes` or `ai_examples` also gets `"ai_queue": {"queued", "max"}`. The store forward (§8.3) stops when the queue is full and runs again 60 s later.
 - **Disk:** each queued example holds a copy of its raw (and marked) file until it is sent. 5000 drop images of about 140 KB are about 0.7 GB.
 - **A backfill** (many thousands of examples, for example CrystalEye's 259 000 drop images): send them from a quick request in batches (a few hundred per call, as `_training_writes` or `_ai_examples`), and send the next batch when `ai_queue.queued` is well below `max`. Resend those that failed with `queue_full`. Not from a job: a job's lines are all queued when it ends, so a large job fills the queue and the rest fail.
@@ -132,7 +132,7 @@ Master's decision of 12/12/2026: the old training store (`docs/training-store.md
 
   | Case | `source.app` | `area` | `task` |
   |---|---|---|---|
-  | `crystal_drop` | `crystaleye` | `mx` | by the record's answer (0.30.0, mff-ai): a hit / no-hit `class` (`hit`, `crystals`, `yes` / `no_hit`, `no hit`, `no crystals`, `no`, `miss`; CrystalEye's MARCO) → `crystallisation/drop-hit`, class `Crystals` / `No crystals`; a detailed class (another `class`, else `score_label`: clear, precipitate, needles, crystals, ...) → `crystallisation/drop-class`, or `crystallisation/uv-drop-class` for a UV image (`imaging` or `light` holding "uv", in the image's `meta` or the subject); a score only → `crystallisation/drop-hit` as `values` |
+  | `crystal_drop` | `crystaleye` | `mx` | by the record's answer (0.30.0, mff-ai): **every UV image** (`imaging` or `light` holding "uv", in the image's `meta` or the subject) → `crystallisation/uv-drop-class`: a hit / no-hit as `Positive Hit` / `Negative Hit` (CrystalEye's names), a detailed class as it is, a score only as `values` (0.30.1). A visible image: a hit / no-hit `class` (`hit`, `crystals`, `yes`, `positive hit` / `no_hit`, `no hit`, `no crystals`, `no`, `miss`, `negative hit`; CrystalEye's MARCO) → `crystallisation/drop-hit`, class `Crystals` / `No crystals`; a detailed class (another `class`, else `score_label`: clear, precipitate, needles, crystals, ...) → `crystallisation/drop-class`; a score only → `crystallisation/drop-hit` as `values` |
   | `loop_centring` | `scouteum` | `mx` | `xray/loop-centring` |
   | `xray_centring` | `scouteum` | `mx` | `xray/xray-centring` |
   | `diffraction_class` | `scouteum` | `mx` | `xray/diffraction-class` |

@@ -48,8 +48,9 @@ def jpeg(w, h, colour=(10, 120, 200)):
 # ---- the stand-in intake (examples inline only: the test's images are small)
 PREFIX = "/api/ai/internal/training"
 INTAKE_TOKEN = "i" * 48
-received = []   # {"example", "raw"}
+received = []   # {"example", "raw", "t"}
 lock = threading.Lock()
+active = [0, 0]  # requests being answered now, the most at once
 
 
 class Intake(BaseHTTPRequestHandler):
@@ -65,6 +66,17 @@ class Intake(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
+        with lock:
+            active[0] += 1
+            active[1] = max(active[1], active[0])
+        try:
+            time.sleep(0.05)  # an intake that takes a moment, so overlapping sends would show
+            return self.post()
+        finally:
+            with lock:
+                active[0] -= 1
+
+    def post(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
         if self.headers.get("Authorization") != "Bearer " + INTAKE_TOKEN:
             return self.answer(401, {"error": "not Nucleo's token", "code": "unauthorized"})
@@ -72,7 +84,7 @@ class Intake(BaseHTTPRequestHandler):
             return self.answer(404, {"error": "no such path", "code": "not_found"})
         with lock:
             raw = base64.b64decode(body["raw"]["data"])
-            received.append({"example": {k: v for k, v in body.items() if k != "raw"}, "raw": raw})
+            received.append({"example": {k: v for k, v in body.items() if k != "raw"}, "raw": raw, "t": time.time()})
             return self.answer(201, {"id": str(uuid.uuid4()), "area": body.get("area"), "task": body.get("task"),
                                      "session": "S-0123456789abcdef", "stripped": [], "files": ["raw.png"]})
 
@@ -300,6 +312,8 @@ try:
         return o.get("store_forward", {}).get("last_run") and len(received) >= 6 and o
     st_all = wait_for(forwarded)
     check("the backlog is sent without waiting 2 s per example (6 in under 6 s)", len(received) == 6 and time.time() - up_at < 6, time.time() - up_at)
+    gaps = [b["t"] - a["t"] for a, b in zip(received, received[1:])]
+    check("one example at a time to the bank, at most 5 a second", active[1] == 1 and gaps and min(gaps) >= 0.18, (active, gaps))
     run = (st_all or {}).get("store_forward", {}).get("last_run", {})
     check("forward at start: 5 records, 4 forwarded with examples, 2 with none (no image, no label)",
           run.get("records") == 5 and run.get("forwarded") == 5 and run.get("examples") == 6 and run.get("skipped") == 2
@@ -420,6 +434,12 @@ try:
           and all(r["example"]["label"]["values"] == {"score": 8} for r in h), (o, h))
     check("quick: the answer says how full the queue is (ai_queue)", o.get("ai_queue", {}).get("max") == 5000
           and isinstance(o.get("ai_queue", {}).get("queued"), int), o)
+    uvh = dict(hit, subject={"barcode": "CE013", "drop": 1, "imaging": "UV"}, **{"class": "Positive Hit"})
+    st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [uvh, dict(uvh, subject={"barcode": "CE014", "drop": 1, "imaging": "UV"}, **{"class": "no_hit"})]})
+    h2 = wait_for(lambda: len(got(lambda e: e.get("session") in ("CE013", "CE014"))) >= 2 and got(lambda e: e.get("session") in ("CE013", "CE014")))
+    labels = sorted((r["example"]["task"], r["example"]["label"]["class"]) for r in (h2 or []))
+    check("quick: a UV hit / no-hit goes to uv-drop-class as Positive Hit / Negative Hit (never drop-hit)",
+          st == 200 and labels == [("crystallisation/uv-drop-class", "Negative Hit"), ("crystallisation/uv-drop-class", "Positive Hit")], (o, h2))
     q0 = got(lambda e: e.get("session") == "CE009")
     check("quick: a score only goes to drop-hit as values", q0 and q0[0]["example"]["task"] == "crystallisation/drop-hit", q0)
     uv = dict(qw, subject={"barcode": "CE010", "drop": 1, "imaging": "UV"}, score=None, score_label="Clear",

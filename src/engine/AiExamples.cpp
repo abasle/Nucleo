@@ -30,7 +30,10 @@ constexpr qint64 kPauseMs = 10LL * 60 * 1000;             // 401 or no token: th
 constexpr qint64 kInlineBytes = 8LL * 1024 * 1024;        // larger files go through /uploads (mff-ai's body: 40 MB)
 constexpr qint64 kMaxChunkBytes = 16LL * 1024 * 1024;     // mff-ai's chunkBytes through Nucleo
 constexpr qsizetype kMaxExampleJson = 1024 * 1024;        // the example without its files
-constexpr int kMaxInFlight = 4;                           // first attempts at once
+// One example at a time, at most 5 a second: each one makes mff-ai re-encode its image on the MFF server, which
+// serves every MFF user (mff-ai and master, 12/12/2026).
+constexpr int kMaxInFlight = 1;
+constexpr qint64 kMinGapMs = 200;
 constexpr int kWaitMs = 60 * 1000;                        // longest wait for a first attempt's outcome
 constexpr int kTransferTimeoutMs = 5 * 60 * 1000;
 
@@ -275,7 +278,13 @@ void AiExamples::submitFiles(QJsonObject body, const QByteArray &raw, const QByt
     qInfo().noquote() << "AI example" << id << "queued:" << body.value("area").toString() + QLatin1Char('/') + body.value("task").toString()
                       << "from" << sender.source << "(" + sender.owner + ")";
     const QString owner = sender.owner;
-    if (!wait || m_inFlight.size() >= kMaxInFlight || nowMs() < m_pausedUntilMs) {
+    // A sender that waits gets the first attempt's outcome when no other example is due before it (the one being
+    // sent, if any, ends first); behind a backlog it gets "queued" at once.
+    const qint64 t = nowMs();
+    const bool behind = std::any_of(m_pending.cbegin(), m_pending.cend(), [&](const Pending &p) {
+        return p.id != id && !m_inFlight.contains(p.id) && p.nextTryMs <= t; // due now, ahead of this one
+    });
+    if (!wait || t < m_pausedUntilMs || behind) {
         QJsonObject st;
         get(id, owner, false, &st);
         done(Result{201, {}, {}, {}}, st);
@@ -292,7 +301,7 @@ void AiExamples::submitFiles(QJsonObject body, const QByteArray &raw, const QByt
     };
     m_waiters[id].append(once);
     QTimer::singleShot(kWaitMs, this, [once] { once({}, {}); });
-    attempt(id);
+    tick(); // at once, or when the one being sent has its answer and 200 ms have passed
 }
 
 Result AiExamples::get(const QString &id, const QString &owner, bool admin, QJsonObject *answer) const
@@ -328,10 +337,17 @@ QJsonObject AiExamples::status() const
 
 void AiExamples::tick()
 {
-    // The backlog, oldest first, up to kMaxInFlight at once; each answer starts the next (finished()).
-    if (!enabled() || m_pending.isEmpty()) return;
+    // The backlog, oldest first, one at a time and at most one start per kMinGapMs; each answer starts the next.
+    if (!enabled() || m_pending.isEmpty() || m_inFlight.size() >= kMaxInFlight) return;
     const qint64 now = nowMs();
     if (now < m_pausedUntilMs) return;
+    if (now - m_lastStartMs < kMinGapMs) {
+        if (!m_gapTimer) {
+            m_gapTimer = true;
+            QTimer::singleShot(kMinGapMs - (now - m_lastStartMs), this, [this] { m_gapTimer = false; tick(); });
+        }
+        return;
+    }
     QStringList due, expired;
     for (const Pending &p : std::as_const(m_pending)) {
         if (m_inFlight.size() + due.size() >= kMaxInFlight) break;
@@ -416,6 +432,7 @@ void AiExamples::attempt(const QString &id)
         return;
     }
     m_inFlight.insert(id);
+    m_lastStartMs = nowMs();
     // Each file inline, or uploaded first when it is large; then the example.
     const QJsonObject files = st.value("files").toObject();
     auto parts = std::make_shared<QStringList>(files.keys());

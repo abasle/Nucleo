@@ -2,6 +2,13 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.30.1 (12/12/2026)
+
+Fixed (mff-ai and master, 12/12/2026; `docs/ai-examples.md` §5, §8.1):
+- **Every UV drop image goes to `mx/crystallisation/uv-drop-class`**: a hit / no-hit as `Positive Hit` / `Negative Hit` (CrystalEye's names), a detailed class as it is, a score only as values. 0.30.0 sent a UV hit / no-hit to `drop-hit`, mixing the two imaging modes.
+- **One example at a time to the bank, at most 5 a second** (each one makes mff-ai re-encode its image on the MFF server). 0.30.0 sent 4 at a time with no gap.
+- **Tests:** `tests/training_test.py`, 52 checks (the stand-in intake records how many requests overlap and the gaps between them).
+
 ## 0.30.0 (12/12/2026)
 
 Added and changed (mff-ai and crystaleye, 12/12/2026; `docs/ai-examples.md` §5, §8.1):

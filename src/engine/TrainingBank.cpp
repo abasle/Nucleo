@@ -15,7 +15,7 @@ BankTarget bankTarget(const QString &c)
     // docs/ai-examples.md §8: the sources and prefixes mff-ai's bank accepts (crystaleye mx/crystallisation, scouteum
     // mx/xray, temcontrol cryoem/alignment, cryoem cryoem/processing).
     static const QHash<QString, BankTarget> map{
-        {"crystal_drop", {"crystaleye", "mx", "crystallisation/drop-class"}}, // or drop-hit, uv-drop-class: dropTask(),
+        {"crystal_drop", {"crystaleye", "mx", "crystallisation/drop-class"}}, // or drop-hit, uv-drop-class: recordExamples(),
         {"loop_centring", {"scouteum", "mx", "xray/loop-centring"}},
         {"xray_centring", {"scouteum", "mx", "xray/xray-centring"}},
         {"diffraction_class", {"scouteum", "mx", "xray/diffraction-class"}},
@@ -104,21 +104,21 @@ QJsonObject box(double x, double y, double w, double h, double W, double H)
     return {{"x", px(x)}, {"y", px(y)}, {"w", px(w)}, {"h", px(h)}};
 }
 
-// A crystal_drop record's question (mff-ai, 12/12/2026): its "class" is a hit / no-hit answer (CrystalEye's MARCO)
-// -> drop-hit as "Crystals" / "No crystals"; else its detailed class ("score_label": clear, precipitate, needles,
-// crystals, ...) -> drop-class; else (a score only) -> drop-hit with the score as values. *cls: the class to send.
-QString dropTask(const QJsonObject &rec, QString *cls)
+// A crystal_drop record's answer (mff-ai, 12/12/2026): its "class" is a hit / no-hit answer (CrystalEye's MARCO, or
+// "Positive Hit" / "Negative Hit" for UV) -> 1 / -1; else its detailed class ("class", else "score_label": clear,
+// precipitate, needles, crystals, ...) in *detailed -> 0; else (a score only) -> 0 with *detailed empty.
+int dropAnswer(const QJsonObject &rec, QString *detailed)
 {
     const QString c = rec.value("class").toString().trimmed().toLower().replace(QLatin1Char('_'), QLatin1Char(' '));
-    static const QStringList hit{"crystals", "crystal", "hit", "yes"}, noHit{"no crystals", "no crystal", "no hit", "no", "miss"};
-    if (hit.contains(c)) { *cls = QStringLiteral("Crystals"); return QStringLiteral("crystallisation/drop-hit"); }
-    if (noHit.contains(c)) { *cls = QStringLiteral("No crystals"); return QStringLiteral("crystallisation/drop-hit"); }
+    static const QStringList hit{"crystals", "crystal", "hit", "yes", "positive hit", "positive"},
+        noHit{"no crystals", "no crystal", "no hit", "no", "miss", "negative hit", "negative"};
+    if (hit.contains(c)) return 1;
+    if (noHit.contains(c)) return -1;
     // The bank's class: letters, digits, space, _ . + -, up to 40 characters.
     static const QRegularExpression bad(QStringLiteral("[^A-Za-z0-9 _.+-]"));
-    QString detailed = rec.value("class").toString().isEmpty() ? rec.value("score_label").toString() : rec.value("class").toString();
-    detailed = detailed.replace(bad, QStringLiteral(" ")).simplified().left(40).trimmed();
-    *cls = detailed;
-    return detailed.isEmpty() ? QStringLiteral("crystallisation/drop-hit") : QStringLiteral("crystallisation/drop-class");
+    QString d = rec.value("class").toString().isEmpty() ? rec.value("score_label").toString() : rec.value("class").toString();
+    *detailed = d.replace(bad, QStringLiteral(" ")).simplified().left(40).trimmed();
+    return 0;
 }
 
 // A UV image of a drop (CrystalEye's UV imaging): its own task (mff-ai, 12/12/2026).
@@ -143,8 +143,8 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
     const QJsonArray images = rec.value("images").toArray();
     const QJsonArray marks = rec.value("marks").toArray();
     const bool drop = rec.value("case").toString() == QLatin1String("crystal_drop");
-    QString cls = rec.value("class").toString();
-    const QString dropTaskName = drop ? dropTask(rec, &cls) : QString();
+    QString detailed;
+    const int answer = drop ? dropAnswer(rec, &detailed) : 0;
     QJsonObject values;
     if (rec.value("score").isDouble()) values.insert("score", rec.value("score").toDouble());
     const QJsonObject validation = rec.value("validation").toObject();
@@ -185,6 +185,17 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
             if (!m.value("label").toString().isEmpty()) e.insert("class", m.value("label").toString());
             (kind == QLatin1String("point") ? points : boxes).append(e);
         }
+        // crystal_drop (mff-ai, 12/12/2026): every UV image -> uv-drop-class (hit / no-hit as "Positive Hit" /
+        // "Negative Hit", CrystalEye's names; a detailed class as it is); a visible image's hit / no-hit -> drop-hit as
+        // "Crystals" / "No crystals", its detailed class -> drop-class, a score only -> drop-hit.
+        QString cls = rec.value("class").toString(), task = t.task;
+        if (drop) {
+            const bool uv = isUv(rec, img);
+            cls = answer == 1 ? (uv ? QStringLiteral("Positive Hit") : QStringLiteral("Crystals"))
+                  : answer == -1 ? (uv ? QStringLiteral("Negative Hit") : QStringLiteral("No crystals")) : detailed;
+            task = uv ? QStringLiteral("crystallisation/uv-drop-class")
+                   : (answer != 0 || detailed.isEmpty()) ? QStringLiteral("crystallisation/drop-hit") : QStringLiteral("crystallisation/drop-class");
+        }
         QList<QPair<QString, QJsonObject>> labels;
         auto withValues = [&](QJsonObject l) {
             if (!values.isEmpty()) l.insert("values", values);
@@ -198,10 +209,6 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
             notes->append(QStringLiteral("image %1: no label (no marks, class or score)").arg(i));
             continue;
         }
-        // A UV image's detailed class has its own task; a UV hit / no-hit goes with the others (drop-hit).
-        const QString task = !drop ? t.task
-                             : dropTaskName == QLatin1String("crystallisation/drop-class") && isUv(rec, img) ? QStringLiteral("crystallisation/uv-drop-class")
-                                                                                                         : dropTaskName;
         QJsonObject ex{{"schemaVersion", 1}, {"area", t.area}, {"task", task}, {"session", session(rec)},
                        {"labelledBy", person ? "person" : "auto"}};
         QString date = day(img.value("time"));
