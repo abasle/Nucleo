@@ -10,6 +10,13 @@ namespace nucleo {
 namespace {
 Result off() { return Result::fail(404, QStringLiteral("training_off"), QStringLiteral("the training store is off ([training] root is not set)")); }
 Result forbidden(const QString &m) { return Result::fail(403, QStringLiteral("forbidden"), m); }
+// The old store is kept as it is and takes no more writes (docs/ai-examples.md §8): examples go to mff-ai's bank.
+Result moved()
+{
+    return Result::fail(410, QStringLiteral("training_moved"),
+                        QStringLiteral("the training store is read only: send training examples to mff-ai's bank through /api/v1/ai/examples "
+                                       "(agents: examples/file and examples/submit; docs/ai-examples.md)"));
+}
 }
 
 bool Api::isReviewer(const Caller &caller) const
@@ -38,13 +45,7 @@ void Api::training(const QStringList &r, const QHttpServerRequest &req, const QU
     const QString via = caller.service ? QStringLiteral("client:") + caller.service->name : QStringLiteral("munge:") + caller.user;
 
     // POST /training/images: the raw bytes, not JSON.
-    if (r.size() == 2 && r[1] == QLatin1String("images") && POST) {
-        if (!writer && !reviewer) { answer(forbidden(QStringLiteral("only writers and reviewers upload images"))); return; }
-        QJsonObject info;
-        const Result res = store->putImage(req.body(), person, &info);
-        answer(res, info);
-        return;
-    }
+    if (r.size() == 2 && r[1] == QLatin1String("images") && POST) { answer(moved()); return; }
     QJsonObject body;
     if (!req.body().isEmpty()) {
         const QJsonDocument d = QJsonDocument::fromJson(req.body());
@@ -55,13 +56,7 @@ void Api::training(const QStringList &r, const QHttpServerRequest &req, const QU
         reply(200, {{"cases", trainingCases()}});
         return;
     }
-    if (r.size() == 3 && r[1] == QLatin1String("images") && r[2] == QLatin1String("chunks") && POST) {
-        if (!writer && !reviewer) { answer(forbidden(QStringLiteral("only writers and reviewers upload images"))); return; }
-        QJsonObject out;
-        const Result res = store->putChunk(body, person, &out);
-        answer(res, out);
-        return;
-    }
+    if (r.size() == 3 && r[1] == QLatin1String("images") && r[2] == QLatin1String("chunks") && POST) { answer(moved()); return; }
     if (r.size() == 3 && r[1] == QLatin1String("images") && GET) {
         if (!readAll && !store->imageMarkedBy(r[2], caller.user)) { answer(Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no image %1").arg(r[2]))); return; }
         bool ok = true;
@@ -74,7 +69,7 @@ void Api::training(const QStringList &r, const QHttpServerRequest &req, const QU
         replyBytes(bytes, type);
         return;
     }
-    if (r.size() == 2 && r[1] == QLatin1String("check") && POST) {
+    if (r.size() == 2 && r[1] == QLatin1String("check") && POST) { // rebuilds the index; removes nothing
         if (caller.service || !m_engine->isAdmin(caller.user)) { answer(forbidden(QStringLiteral("only an admin runs the check"))); return; }
         reply(200, store->check());
         return;
@@ -86,19 +81,7 @@ void Api::training(const QStringList &r, const QHttpServerRequest &req, const QU
         answer(res, out);
         return;
     }
-    if (r.size() == 2 && POST) {
-        const QString c = body.value("case").toString();
-        if (!caller.service || !caller.service->trainingWrite.contains(c)) {
-            answer(forbidden(caller.service ? QStringLiteral("service client %1 may not write case %2").arg(caller.service->name, c)
-                                            : QStringLiteral("records are written by apps (quick requests and jobs), instruments and service clients")));
-            return;
-        }
-        QJsonObject out;
-        const Result res = store->write(body, {person, via, {}, {}, caller.service->name}, &out);
-        if (!res.ok()) { answer(res); return; }
-        reply(out.value("result").toString() == QLatin1String("created") ? 201 : 200, out);
-        return;
-    }
+    if (r.size() == 2 && POST) { answer(moved()); return; }
     const QString id = r.value(2);
     QJsonObject rec;
     if (Result res = store->get(id, &rec); !res.ok()) { answer(res); return; }
@@ -129,29 +112,8 @@ void Api::training(const QStringList &r, const QHttpServerRequest &req, const QU
         answer(res, out);
         return;
     }
-    if (r.size() == 3 && PATCH) {
-        if (!reviewer) { answer(forbidden(QStringLiteral("only reviewers edit records"))); return; }
-        QJsonObject out;
-        const Result res = store->reviewEdit(id, body, person, via, &out);
-        answer(res, out);
-        return;
-    }
-    if (r.size() == 4 && POST && r[3] == QLatin1String("validation")) {
-        if (!reviewer) { answer(forbidden(QStringLiteral("only reviewers validate records"))); return; }
-        QJsonObject out;
-        const Result res = store->validate(id, body, person, via, &out);
-        answer(res, out);
-        return;
-    }
-    if (r.size() == 4 && POST && (r[3] == QLatin1String("append") || r[3] == QLatin1String("complete"))) {
-        if (!caller.service || !caller.service->trainingWrite.contains(rec.value("case").toString())) {
-            answer(forbidden(QStringLiteral("only the record's writer appends to it or completes it")));
-            return;
-        }
-        const TrainingActor a{person, via, {}, {}, caller.service->name};
-        QJsonObject out;
-        const Result res = r[3] == QLatin1String("append") ? store->append(id, body, a, &out) : store->complete(id, a, &out);
-        answer(res, out);
+    if ((r.size() == 3 && PATCH) || (r.size() == 4 && POST && (r[3] == QLatin1String("validation") || r[3] == QLatin1String("append") || r[3] == QLatin1String("complete")))) {
+        answer(moved());
         return;
     }
     answer(Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no such path")));
@@ -165,12 +127,6 @@ void Api::agentTraining(Instrument *inst, const QString &op, const QJsonObject &
     TrainingStore *store = m_engine->training();
     if (!store) { answer(off()); return; }
     const InstrumentConfig &ic = inst->config();
-    const QJsonValue mb = body.value("marked_by");
-    if (!mb.isUndefined() && !mb.isNull() && (!mb.isString() || mb.toString().isEmpty() || mb.toString().size() > 128)) {
-        answer(Result::fail(400, QStringLiteral("bad_request"), QStringLiteral("marked_by: 1 to 128 characters, or null")));
-        return;
-    }
-    const TrainingActor a{mb.toString(), QStringLiteral("agent:") + ic.name, {}, ic.name, {}};
     if (op == QLatin1String("cases")) {
         QJsonArray cases;
         for (const auto &c : trainingCases())
@@ -178,22 +134,8 @@ void Api::agentTraining(Instrument *inst, const QString &op, const QJsonObject &
         reply(200, {{"cases", cases}});
         return;
     }
-    if (op == QLatin1String("chunks")) {
-        if (ic.trainingCases.isEmpty()) { answer(forbidden(QStringLiteral("instrument %1 has no training_cases").arg(ic.name))); return; }
-        QJsonObject out;
-        const Result res = store->putChunk(body, QStringLiteral("agent:") + ic.name, &out);
-        answer(res, out);
-        return;
-    }
-    if (op == QLatin1String("records")) {
-        const QString c = body.value("case").toString();
-        if (!ic.trainingCases.contains(c)) { answer(forbidden(QStringLiteral("instrument %1 may not write case %2 (training_cases)").arg(ic.name, c))); return; }
-        QJsonObject w = body;
-        w.remove(QStringLiteral("marked_by"));
-        QJsonObject out;
-        const Result res = store->write(w, a, &out);
-        if (!res.ok()) { answer(res); return; }
-        reply(out.value("result").toString() == QLatin1String("created") ? 201 : 200, out);
+    if (op == QLatin1String("chunks") || op == QLatin1String("records") || op == QLatin1String("append") || op == QLatin1String("complete")) {
+        answer(moved());
         return;
     }
     // The other operations name one of this instrument's records, by id or by case and key.
@@ -207,10 +149,7 @@ void Api::agentTraining(Instrument *inst, const QString &op, const QJsonObject &
         answer(Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no record %1 of instrument %2").arg(id, ic.name)));
         return;
     }
-    QJsonObject out;
     if (op == QLatin1String("get")) { reply(200, rec); return; }
-    if (op == QLatin1String("append")) { answer(store->append(id, body, a, &out), out); return; }
-    if (op == QLatin1String("complete")) { answer(store->complete(id, a, &out), out); return; }
     answer(Result::fail(404, QStringLiteral("not_found"), QStringLiteral("no training operation %1").arg(op)));
 }
 

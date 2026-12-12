@@ -35,6 +35,9 @@ struct Registration {
     QHash<QString, QJsonArray> quickTableInputs;
     // training_cases: the AI training-data cases its quick requests and jobs may write (docs/training-store.md §7).
     QStringList trainingCases;
+    // ai_source: the source app its quick requests and jobs send training examples as, to mff-ai's training-data bank
+    // (docs/ai-examples.md §3); empty: it sends none.
+    QString aiSource;
     // screens_dir (docs/ui-screens.md §5.1): the program's screens, built by nucleo-uic. Each one loaded is checked as
     // at build time; one that fails is left out with its reason (screenErrors), the others are served.
     struct LoadedScreen {

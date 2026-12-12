@@ -31,6 +31,8 @@ struct ServiceClient {
     bool trainingReview = false;
     QStringList trainingWrite;
     bool training() const { return trainingRead || trainingReview || !trainingWrite.isEmpty(); }
+    // "ai_sources" (docs/ai-examples.md §4.2): the source apps it may send training examples for.
+    QStringList aiSources;
     // "screens" and "screen_users" (docs/ui-screens.md §5.6, §5.7): app -> the screens it may use, with
     // X-Nucleo-Screen; the on-behalf-of user must then be in this Unix group (MFF decides who has the page).
     QHash<QString, QStringList> screens;
@@ -84,6 +86,12 @@ private:
     // /api/v1/instruments/<name>/agent/training/<op> (§6), after the signature.
     void agentTraining(Instrument *inst, const QString &op, const QJsonObject &body, const std::function<void(int, const QJsonObject &)> &reply);
     bool isReviewer(const Caller &caller) const;
+    // /api/v1/ai/examples/... (docs/ai-examples.md §4.2), after identify.
+    void examples(const QStringList &r, const QHttpServerRequest &req, const Caller &caller,
+                  const std::function<void(int, const QJsonObject &)> &reply);
+    // /api/v1/instruments/<name>/agent/examples/<op> (§4.1), after the signature.
+    void agentExamples(Instrument *inst, const QString &op, const QHttpServerRequest &req,
+                       const std::function<void(int, const QJsonObject &)> &reply);
     // POST/GET /apps/<app>/submit (docs/api.md §3).
     void submit(const QString &app, const QString &user, const Caller &caller, const QJsonObject &body, const QUrlQuery &query,
                 bool post, const std::function<void(int, const QJsonObject &)> &reply);

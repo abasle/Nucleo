@@ -44,8 +44,12 @@ struct QuickContext {
     // the table writes. An image is {"root", "path"} (read as the user from a file root) or {"sha256"}; "${actor}"
     // in the key is the person (X-Nucleo-Actor, else the user).
     void trainingWrite(const QJsonObject &write) const { m_trainingOps->append(write); }
+    // An example for mff-ai's training-data bank (registration "ai_examples", docs/ai-examples.md §4.3), queued by the
+    // service with the answer; the answer gets "ai_examples" (one outcome each). Images are {"root", "path"}.
+    void aiExample(const QJsonObject &example) const { m_exampleOps->append(example); }
     std::shared_ptr<QJsonArray> m_tableOps = std::make_shared<QJsonArray>(); // for ToolsProgram
     std::shared_ptr<QJsonArray> m_trainingOps = std::make_shared<QJsonArray>(); // for ToolsProgram
+    std::shared_ptr<QJsonArray> m_exampleOps = std::make_shared<QJsonArray>(); // for ToolsProgram
 };
 
 // Returns true and fills *result, or false and sets *error.

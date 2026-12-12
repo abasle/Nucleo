@@ -710,3 +710,9 @@ The procedure (for review, nothing installed yet): `docs/install.md`. Recommende
 ## 19. AI training-data store (0.16.0, 01/12/2026)
 
 The user's request of 01/12/2026 (via master): human-marked images build up for later training. Nucleo owns the format and the API, and writes every record; apps, instruments and MFF go through it. The design, format and API are in `docs/training-store.md`. It is built and tested (`tests/training_test.py`, 80 checks) and not deployed.
+
+## 20. Training examples to mff-ai's bank (0.29.0, 12/12/2026)
+
+The user's order of 12/12/2026 (via master; agreed with mff-ai the same day): mff-ai's intake is the only writer of the bank. Apps (`"ai_source"`), instrument agents (`"ai_source"`) and service clients (`"ai_sources"`) send examples through Nucleo, which sets the source, queues each one under `<root>/.nucleo/ai-examples` and sends it to `<[ai] endpoint>/training/examples` with the service token (large files through `/training/uploads`), with retries. `docs/ai-examples.md`; `tests/ai_examples_test.py` against a stand-in of mff-ai's API.
+
+Master's decision of 12/12/2026 on Nucleo's own training store (0.16.0, `docs/training-store.md`): its records are forwarded into the bank (by case: area, task, source; marks in px), apps' `_training_writes` and `training.jsonl` go only to the bank, and the store is kept read only: every write route answers `410 training_moved`, and nothing in it is deleted until the user says so. `docs/ai-examples.md` §8; `tests/training_test.py`.

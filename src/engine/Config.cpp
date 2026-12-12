@@ -60,6 +60,7 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.aiMaxJobs = s.value("ai/max_jobs", c.aiMaxJobs).toInt();
     c.aiWaitS = s.value("ai/wait_s", c.aiWaitS).toInt();
     c.aiMaxCallMb = s.value("ai/max_call_mb", c.aiMaxCallMb).toInt();
+    c.aiExampleMaxMb = s.value("ai/example_max_mb", c.aiExampleMaxMb).toInt();
     c.trainingRoot = s.value("training/root").toString();
     c.trainingReviewers = list(s, "training/reviewers");
     c.trainingMaxImageMb = s.value("training/max_image_mb", c.trainingMaxImageMb).toLongLong();
@@ -155,6 +156,7 @@ void Config::deriveFromRoot()
     logsDir = layout.dataDir() + QStringLiteral("/logs");
     instrumentsDataDir = layout.dataDir() + QStringLiteral("/instruments");
     aiDataDir = layout.dataDir() + QStringLiteral("/ai");
+    aiExamplesDir = layout.dataDir() + QStringLiteral("/ai-examples");
     watchesDir = layout.dataDir() + QStringLiteral("/watches");
 }
 

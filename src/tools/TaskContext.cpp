@@ -79,6 +79,18 @@ void TaskContext::trainingWrite(const QJsonObject &write)
     m_training->flush();
 }
 
+void TaskContext::aiExample(const QJsonObject &example)
+{
+    if (!m_examples) {
+        m_examples = std::make_unique<QFile>(m_jobDir + QLatin1Char('/') + QLatin1String(jobfile::kAiExamples));
+        if (!m_examples->open(QIODevice::WriteOnly | QIODevice::Append))
+            m_log.error(QStringLiteral("cannot write %1: %2").arg(m_examples->fileName(), m_examples->errorString()));
+    }
+    if (!m_examples->isOpen()) return;
+    m_examples->write(QJsonDocument(example).toJson(QJsonDocument::Compact) + '\n');
+    m_examples->flush();
+}
+
 void TaskContext::tableUpsert(const QString &table, const QJsonObject &row)
 {
     tableLine({{"op", "upsert"}, {"table", table}, {"row", row}});

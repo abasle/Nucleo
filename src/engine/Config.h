@@ -69,6 +69,9 @@ struct Config {
     int aiWaitS = 600;           // longest wait in mff-ai's job lane per call
     int aiMaxCallMb = 32;        // largest body of one call
     QString aiDataDir;           // <root>/.nucleo/ai (derived from the root)
+    // Training examples relayed to mff-ai's intake (docs/ai-examples.md): on with [ai] endpoint and token_file.
+    int aiExampleMaxMb = 256;    // [ai] example_max_mb: largest raw image
+    QString aiExamplesDir;       // <root>/.nucleo/ai-examples (derived from the root)
     QString watchesDir;          // <root>/.nucleo/watches (derived from the root)
     // [training] (docs/training-store.md §1): the AI training-data store; no root: the store is off.
     QString trainingRoot;

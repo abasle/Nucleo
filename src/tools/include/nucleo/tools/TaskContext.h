@@ -67,6 +67,11 @@ public:
     // training.jsonl; Nucleo records them once the job has succeeded. An image is {"file": "<path in the job folder>"},
     // {"root", "path"} (a file_roots file) or {"sha256"}.
     void trainingWrite(const QJsonObject &write);
+    // An example for mff-ai's training-data bank (registration "ai_examples", docs/ai-examples.md §4.3): appended to
+    // ai_examples.jsonl; Nucleo checks and queues it once the job has succeeded. {area, task, session, label,
+    // acquisition, captured?, client_id?, raw, marked}; an image is {"file": "<path in the job folder>"} or
+    // {"root", "path"} (a file_roots file). Never put a project, sample, user, barcode or path in label or acquisition.
+    void aiExample(const QJsonObject &example);
     static QJsonObject ref(const QString &table, const QJsonObject &key) { return {{"$ref", QJsonObject{{"table", table}, {"key", key}}}}; }
     static QJsonObject now() { return {{"$now", true}}; }
     // Rows the service read before the start (the task's "table_inputs"): table_input_<table>.jsonl.
@@ -101,6 +106,7 @@ private:
     QString m_phaseStart;
     std::unique_ptr<QFile> m_tables;
     std::unique_ptr<QFile> m_training;
+    std::unique_ptr<QFile> m_examples;
     int m_tableRequests = 0;
     void tableLine(const QJsonObject &line);
 };

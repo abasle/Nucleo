@@ -5,6 +5,8 @@
 #include "Recorder.h"
 #include "TableIo.h"
 #include "TrainingStore.h"
+#include "AiExamples.h"
+#include "TrainingBank.h"
 #include "AppEvents.h"
 
 #include "nucleo/core/Job.h"
@@ -45,6 +47,12 @@ public:
     const Config &config() const { return m_config; }
     // The AI training-data store (docs/training-store.md), or null when [training] root is not set.
     TrainingStore *training() const { return m_training.get(); }
+    // Training examples relayed to mff-ai's intake (docs/ai-examples.md); off without [ai] endpoint and token_file.
+    AiExamples *aiExamples() const { return m_examples.get(); }
+    // The old store's records forwarded to the bank (docs/ai-examples.md §8.3), those not forwarded at their revision:
+    // done({records, forwarded, examples, skipped, failed}). Runs at start when the store and the relay are both on.
+    void forwardStore(std::function<void(const QJsonObject &)> done);
+    QJsonObject forwardStatus() const;
     // Per-app events for screens (docs/ui-screens.md §5.3).
     AppEvents *appEvents() { return &m_appEvents; }
     const QHash<QString, Registration> &apps() const { return m_apps; }
@@ -175,12 +183,22 @@ private:
     struct QuickTiming { QElapsedTimer total; qint64 inputsMs = -1; qint64 toolsMs = -1; };
     void runQuick(const Registration *reg, const QString &user, const QString &name, const QStringList &launchArgs,
                   const QJsonObject &args, QuickDone done, const QString &actor, std::shared_ptr<QuickTiming> timing);
-    // A training write's images ("image" or "images": {root, path} read as the user, {file} in the job folder,
-    // {sha256}) stored, and the write given back with "images" named by sha256 (docs/training-store.md §7).
-    void resolveTrainingImages(const QString &app, const QString &user, const QString &jobDir, const QJsonObject &write,
-                               std::function<void(const QString &error, const QJsonObject &resolved)> done);
-    // A succeeded job's training.jsonl, recorded in the store; the outcome in training_state.json.
+    // An app's training write (docs/training-store.md §7) made into bank examples (docs/ai-examples.md §8): its images
+    // read ({root, path} as the user, {file} in the job folder, {sha256} from the old store), an "update" with no
+    // image completed from the old store's record. The old store is read, never written.
+    void prepareTraining(const QString &app, const QString &user, const QString &person, const QString &jobDir,
+                         const QJsonObject &write, std::function<void(const PreparedWrite &)> done);
+    // A prepared write's examples queued for the bank: {result: queued|repeat|skipped|failed, key, examples, reason?}.
+    QJsonObject submitTraining(const PreparedWrite &p, const QString &user, const QString &version, const QString &clientPrefix);
+    // A succeeded job's training.jsonl, sent to the bank; the outcome in training_state.json.
     void applyJobTraining(const Job &job);
+    // Examples for mff-ai's training-data bank (docs/ai-examples.md §4.3): each one's two images read ({root, path}
+    // as the user, or {file} in the job folder), then queued. done(results), one per example, in order.
+    // clientPrefix (jobs): the client_id of an example that has none is <clientPrefix>#<line>.
+    void sendExamples(const QString &app, const QString &user, const QString &jobDir, const QString &clientPrefix,
+                      const QJsonArray &items, std::function<void(const QJsonArray &)> done);
+    // A succeeded job's ai_examples.jsonl, queued; the outcome in ai_examples_state.json.
+    void applyJobExamples(const Job &job);
     void runTableWorker(const QString &k, std::function<TablesOutcome()> work, std::function<void(const TablesOutcome &)> done);
     TablesApply tablesRequest(const Job &job, bool includeTail, bool final) const;
     void cancelThroughFinishing(Active *a);
@@ -217,8 +235,9 @@ private:
     QSet<QString> m_tableReads; // "<job key>#<n>" being read
     QNetworkAccessManager m_net; // service sources
     std::unique_ptr<TrainingStore> m_training;
+    std::unique_ptr<AiExamples> m_examples;
     AppEvents m_appEvents;
-    QTimer m_trainingTimer; // the store's daily check
+    bool m_forwarding = false; // the old store's records being forwarded to the bank
     QHash<QString, ProjectOp> m_ops;   // by id
     QSet<QString> m_busyProjects;      // "<user>/<folder>" with an operation running
     bool checkLocation(const QString &user, const QString &location, QString *canonical, QString *error) const;     // an apply failed while running: the job fails at its end

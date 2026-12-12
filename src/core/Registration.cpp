@@ -1,4 +1,5 @@
 #include "nucleo/core/Registration.h"
+
 #include "nucleo/core/TrainingCases.h"
 #include "nucleo/core/JsonFile.h"
 #include "nucleo/core/Version.h"
@@ -72,6 +73,11 @@ bool Registration::load(const QString &path, Registration *out, QString *error)
             return false;
         }
         r.trainingCases << c.toString();
+    }
+    r.aiSource = o.value("ai_source").toString();
+    if (!r.aiSource.isEmpty() && !QRegularExpression(QStringLiteral("^[a-z0-9][a-z0-9-]{0,39}$")).match(r.aiSource).hasMatch()) {
+        if (error) *error = QStringLiteral("%1: ai_source: a source app of the training-data bank (a-z, 0-9, -; docs/ai-examples.md §3)").arg(path);
+        return false;
     }
     r.envVars = env.value("vars").toObject();
     r.configFile = absolute(o.value("config").toString());

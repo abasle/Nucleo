@@ -42,6 +42,10 @@ add_subdirectory(training)
 add_subdirectory(screens/app)
 add_test(NAME training COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/training_test.py ${CMAKE_BINARY_DIR})
 
+# AI examples relayed to mff-ai's intake (docs/ai-examples.md): agents, the API, quick requests and jobs, a stand-in intake.
+add_subdirectory(examples)
+add_test(NAME ai_examples COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/ai_examples_test.py ${CMAKE_BINARY_DIR})
+
 # Adopting another program's project and job folders (docs/adopt.md): nucleo --local ... adopt.
 add_test(NAME adopt COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/adopt_test.py ${CMAKE_BINARY_DIR})
 

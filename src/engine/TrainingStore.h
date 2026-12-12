@@ -69,7 +69,7 @@ public:
     Result append(const QString &id, const QJsonObject &body, const TrainingActor &a, QJsonObject *answer);
     Result complete(const QString &id, const TrainingActor &a, QJsonObject *record);
 
-    // Rebuilds the index from the folders, removes unused images and unfinished uploads older than 24 h.
+    // Rebuilds the index from the folders. Removes nothing: the store is kept as it is (docs/ai-examples.md §8).
     QJsonObject check();
 
 private:

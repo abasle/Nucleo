@@ -140,9 +140,13 @@ Terminal output (stdout/stderr) is captured with a time stamp into `stdout.log`/
 - `quick_requests`: the only names the API forwards (dots allowed: `plates.list`).
 - `file_roots`: read-only folders served by name, `GET /apps/<app>/files/<root>/<relative path>`, read **as the asking user** (§7).
 - `screens_dir` (0.21.0): the folder of the program's screens built by `nucleo_add_screens` (§7.1). Each screen is checked again when Nucleo loads it; one that fails is left out with a warning in the service log, and the others are served.
-- `training_cases` (0.16.0): the AI training-data cases the app's quick requests and jobs may write (`docs/training-store.md` §7).
-  - A quick request calls `QuickContext::trainingWrite({...})`, applied by the service with its table writes.
-  - A task calls `TaskContext::trainingWrite({...})`; the line goes to `training.jsonl` and is recorded when the job succeeds, with the outcome in `training_state.json`.
+- `training_cases` (0.16.0): the AI training-data cases the app's quick requests and jobs may write (`docs/training-store.md` §7). Since 0.29.0 these writes go to mff-ai's training-data bank, made into its examples by case (`docs/ai-examples.md` §8); the old store is read only.
+  - A quick request calls `QuickContext::trainingWrite({...})`, applied by the service after its table writes; the answer's `training_writes` lists the examples queued.
+  - A task calls `TaskContext::trainingWrite({...})`; the line goes to `training.jsonl` and is sent when the job succeeds, with the outcome in `training_state.json`.
+- `ai_source` (0.29.0): the source app its examples go to mff-ai's training-data bank as (e.g. `"crystaleye"`; `docs/ai-examples.md`).
+  - A quick request calls `QuickContext::aiExample({...})` with files `{"root", "path"}`; the answer gets `"ai_examples"`, one outcome per example.
+  - A task calls `TaskContext::aiExample({...})` with files `{"file"}` or `{"root", "path"}`; the line goes to `ai_examples.jsonl` and is queued when the job succeeds, with the outcome in `ai_examples_state.json`.
+  - Never put a project, sample, user, barcode or path in an example; give the session's own key in `session`.
 - `environment.source`: shell scripts sourced (`. script`) before the tools program; `modules`: `module load` lines (no environment modules on nusbf today).
 - Relative paths are taken from the registration file's folder.
 

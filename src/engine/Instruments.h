@@ -35,6 +35,7 @@ struct InstrumentConfig {
     QByteArray key; // HMAC key (base64-decoded content of <name>.key)
     QStringList controllers;
     QStringList trainingCases; // the AI training-data cases its agent may write (docs/training-store.md §6)
+    QString aiSource; // "ai_source": the source app its agent sends training examples as (docs/ai-examples.md §3)
     int defaultTimeoutS = 60;
     int ackTimeoutS = 10;
     int leaseTtlS = 120; // remote control lease length when the request sends no ttl_s (docs/instruments.md §4.1)

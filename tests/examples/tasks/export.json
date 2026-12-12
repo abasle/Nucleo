@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "task": "export",
+  "title": "Export AI examples",
+  "description": "Test task for the AI examples relay: writes the files it is given into its job folder and one ai_examples.jsonl line per example.",
+  "execution": {"modes": ["local"], "default": "local", "local": {"cpus": 1}},
+  "params": [
+    {"id": "spec", "type": "text", "label": "Spec (JSON: files name -> base64, examples)", "default": "{}"}
+  ]
+}

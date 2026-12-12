@@ -258,6 +258,7 @@ void Api::loadClients()
             }
             s.screens.insert(it.key(), names);
         }
+        for (const auto &a : c.value("ai_sources").toArray()) s.aiSources << a.toString();
         s.screenGroup = c.value("screen_users").toObject().value("group").toString();
         s.trustRoles = c.value("roles").toBool();
         const QString token = c.value("token").toString();
@@ -265,7 +266,8 @@ void Api::loadClients()
         if (s.name.isEmpty()) problem = QStringLiteral("no name");
         else if (token.size() < 32) problem = QStringLiteral("token shorter than 32 characters");
         else if (!usersOk) problem = QStringLiteral("no \"users\" (the Unix accounts its jobs may run as)");
-        else if (s.apps.isEmpty() && s.quick.isEmpty() && !s.training() && s.screens.isEmpty()) problem = QStringLiteral("no \"apps\" (app -> tasks it may submit), no \"quick\", no \"training\" and no \"screens\"");
+        else if (s.apps.isEmpty() && s.quick.isEmpty() && !s.training() && s.screens.isEmpty() && s.aiSources.isEmpty())
+            problem = QStringLiteral("no \"apps\" (app -> tasks it may submit), no \"quick\", no \"training\", no \"screens\" and no \"ai_sources\"");
         else if (!screensOk) problem = QStringLiteral("an invalid screen name in \"screens\"");
         else if (!s.screens.isEmpty() && (s.screenGroup.isEmpty() || !getgrnam(s.screenGroup.toLocal8Bit().constData())))
             problem = QStringLiteral("\"screens\" needs \"screen_users\": {\"group\": <an existing Unix group>}");
@@ -349,7 +351,8 @@ quint16 Api::listen(QString *error)
     // allow the largest route limit, and the routes keep their own (a JSON 413 names the limit). 1 MiB over it, so a
     // body just over a route's limit still gets that JSON answer.
     QHttpServerConfiguration hc = m_server.configuration();
-    hc.setMaximumBodySize(std::max({kMaxTrainingBodyBytes, kMaxQuickBytes, qsizetype(c.trainingMaxImageMb) * 1024 * 1024}) + 1024 * 1024);
+    hc.setMaximumBodySize(std::max({kMaxTrainingBodyBytes, kMaxQuickBytes, qsizetype(c.trainingMaxImageMb) * 1024 * 1024,
+                                    qsizetype(c.aiExampleMaxMb) * 1024 * 1024}) + 1024 * 1024);
     m_server.setConfiguration(hc);
     m_tcp = new QTcpServer(this);
     const QHostAddress addr = c.localMode ? QHostAddress(QHostAddress::LocalHost) : QHostAddress(c.httpListen);
@@ -584,7 +587,12 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     // A whole image (POST /training/images) may be as large as the store allows.
     const bool trainingImage = p.size() == 4 && p[2] == QLatin1String("training") && p[3] == QLatin1String("images");
     const bool trainingJson = p.size() >= 4 && p[2] == QLatin1String("training") && !trainingImage;
-    const qsizetype maxBody = trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
+    // An example's file (docs/ai-examples.md §4): as large as [ai] example_max_mb.
+    const bool exampleFile = (p.size() == 5 && p[2] == QLatin1String("ai") && p[3] == QLatin1String("examples") && p[4] == QLatin1String("files"))
+                             || (p.size() == 7 && p[2] == QLatin1String("instruments") && p[4] == QLatin1String("agent")
+                                 && p[5] == QLatin1String("examples") && p[6] == QLatin1String("file"));
+    const qsizetype maxBody = exampleFile ? qsizetype(m_engine->config().aiExampleMaxMb) * 1024 * 1024
+                            : trainingImage ? qsizetype(m_engine->config().trainingMaxImageMb) * 1024 * 1024
                             : trainingJson ? kMaxTrainingBodyBytes
                             : agentFrame || agentLocate ? kMaxFrameMessageBytes
                             : agentBatch ? kMaxAgentBatchBytes : quickRequest ? kMaxQuickBytes : appRequest ? kMaxAppBodyBytes : kMaxBodyBytes;
@@ -600,7 +608,8 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     };
 
     // ---- instrument agents: own networks and HMAC signature, docs/instrument-agent.md
-    if ((r.size() == 4 || (r.size() == 5 && (r[3] == QLatin1String("training") || r[3] == QLatin1String("video") || r[3] == QLatin1String("ai"))))
+    if ((r.size() == 4 || (r.size() == 5 && (r[3] == QLatin1String("training") || r[3] == QLatin1String("video") || r[3] == QLatin1String("ai")
+                                            || r[3] == QLatin1String("examples"))))
         && r[0] == QLatin1String("instruments") && r[2] == QLatin1String("agent")) {
         Instrument *inst = m_instruments ? m_instruments->get(r[1]) : nullptr;
         if (!inst || inst->config().simulated()) { fail(404, "not_found", QStringLiteral("no instrument agent %1").arg(r[1])); return; }
@@ -622,6 +631,13 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (r.size() == 5 && r[3] == QLatin1String("video") && r[4] == QLatin1String("frame") && method == QHttpServerRequest::Method::Post) {
             const InstrumentResult res = inst->addFrame(req.body(), addr);
             if (res.ok()) reply(res.http, res.body); else replyResult(Result::fail(res.http, res.code, res.message, res.body));
+            return;
+        }
+        // Examples for mff-ai's training-data bank (docs/ai-examples.md §4.1): "file" takes the raw bytes.
+        if (r.size() == 5 && r[3] == QLatin1String("examples")) {
+            if (method != QHttpServerRequest::Method::Post) { fail(400, "bad_request", QStringLiteral("POST")); return; }
+            log->insert("examples", r[4]);
+            agentExamples(inst, r[4], req, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
             return;
         }
         QJsonObject body;
@@ -667,6 +683,10 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
     if (caller.service) log->insert("on_behalf_of", caller.onBehalfOf);
     if (caller.service && !caller.actor.isEmpty()) log->insert("actor", caller.actor);
     if (caller.rolesGiven) log->insert("roles", QJsonArray::fromStringList(caller.roles));
+    if (r.value(0) == QLatin1String("ai") && r.value(1) == QLatin1String("examples")) {
+        examples(r, req, caller, [reply](int status, const QJsonObject &o) mutable { reply(status, o); });
+        return;
+    }
     if (trainingRoute) {
         training(r, req, query, caller, [reply](int status, const QJsonObject &o) mutable { reply(status, o); },
                  [responder, log, timer](const QByteArray &data, const QString &type) mutable {
@@ -934,6 +954,7 @@ void Api::dispatch(const QHttpServerRequest &req, QHttpServerResponder &responde
         if (r.size() == 2 && r[1] == QLatin1String("status") && GET) {
             QJsonObject st = m_engine->status();
             if (m_ai) st.insert("ai", m_ai->status());
+            if (m_engine->aiExamples()) st.insert("ai_examples", m_engine->aiExamples()->status());
             reply(200, st);
             return;
         }

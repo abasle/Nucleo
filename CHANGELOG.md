@@ -2,6 +2,30 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.29.0 (12/12/2026)
+
+Added (the user's order of 12/12/2026, via master; agreed with mff-ai): training examples to mff-ai's training-data bank, instrument → Nucleo → AI (`docs/ai-examples.md`). mff-ai's intake is the only writer of the bank; Nucleo follows its API (AI module 0.1.167).
+- **Sources:** an app's or instrument's registration `"ai_source"` (`crystaleye`, `scouteum`, `temcontrol`, `cryoem`), and a service client's `"ai_sources"`. Nucleo sets `source.app` from it, never from the example. `source.version` comes from the example or the app's registered version.
+- **Ways in:**
+  - agents: signed `…/agent/examples/file`, `submit` and `get`;
+  - users and service clients: `POST /ai/examples/files`, `POST /ai/examples`, `GET /ai/examples/{id}`, and `GET /ai/examples/status` (admins; also in `/admin/status`);
+  - quick requests: `QuickContext::aiExample` (the answer gets `ai_examples`);
+  - jobs: `TaskContext::aiExample` (`ai_examples.jsonl`, queued when the job succeeds; `ai_examples_state.json`).
+- **The relay:** every example is queued on disc first (`<root>/.nucleo/ai-examples`), then sent to `<[ai] endpoint>/training/examples` with the AI link's service token.
+  - Files go inline up to 8 MiB; larger ones go through `/training/uploads` in chunks.
+  - Agents and API callers get the first attempt's outcome, waiting at most 60 s, with mff-ai's whole answer (`bank`: id, session, `stripped`, duplicate).
+  - 400, 403 and 409 `conflict` are final. 401 pauses the relay for 10 min. 404, 409 `bad_index`, 503 and network errors are retried from the start (1 min doubling to 30 min; given up after 7 days).
+  - `client_id` makes a sender's repeat safe.
+  - Only the state and mff-ai's answer are kept (30 days), never the label or the images.
+- **Settings:** `[ai] example_max_mb` (1–256, default 256). The relay is on wherever `[ai] endpoint` and `token_file` are set, without the `ai` app registration.
+- **Tests:** `tests/ai_examples_test.py` (ctest `ai_examples`, 47 checks) against a stand-in of mff-ai's API, with a test app `examplestest` (quick request `send`, task `export`).
+
+Changed (master's decision of 12/12/2026 on Nucleo's own training store, `docs/ai-examples.md` §8). Breaking for writers of the old store (0.x: a MINOR release):
+- **The old store's records are forwarded to the bank**, at start and by `POST /ai/examples/forward-store` (admins), each record once per revision (ledger `store-forward.json` in `<root>/.nucleo/ai-examples`). Each case has its source, area and task (`crystal_drop` → `crystaleye` `mx/crystallisation/drop-score`, the Scouteum cases → `scouteum` `mx/xray/...`, `beam_centring` → `temcontrol` `cryoem/alignment/beam-centring`, the cryo-EM cases → `cryoem` `cryoem/processing/...`). One example per image and label kind: marks as points or boxes in px (polygons as their bounding box), the class, the score as `values`. mff-ai's intake anonymises them.
+- **Apps' training writes go only to the bank.** A quick request's `_training_writes` and a job's `training.jsonl` keep their format; Nucleo makes each into examples and queues them. `training_writes` now answers `{result: queued|repeat|skipped|failed, key, examples}`; `training_state.json` is `{bank, lines, queued, results}`. An `update` with no image is completed from the old store's record.
+- **The old store is read only and kept as it is.** Reads are unchanged. Every write route (`/training/images`, `/training/images/chunks`, `POST /training/records`, `PATCH`, `validation`, `append`, `complete`, and agents' `training/chunks`, `records`, `append`, `complete`) answers `410 training_moved`. The daily check is gone; `POST /training/check` only rebuilds the index, and removes nothing.
+- **Tests:** `tests/training_test.py` rewritten (40 checks): an old store laid out on disk, forwarded to a stand-in intake, its files unchanged, the 410s, quick and job writes to the bank, the relay off.
+
 ## 0.28.1 (09/12/2026)
 
 Fixed (found in production at 20:35, the first poll of crystaleye 1.0.71): a watch reads the quick request's answer as a screen answer, `{"ok", "message", "result": {"cursor", "items"}}`, which is what crystaleye-tools' `imagings.completed` answers. 0.28.0 looked for `cursor` at the top and logged `poll_failed` "the answer has no "cursor" string" at every poll. `"ok": false` is a failed poll: `refused: <message>`. `docs/watches.md` §2; `tests/watch_test.py`, 27 checks.

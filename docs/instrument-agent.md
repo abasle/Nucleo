@@ -80,6 +80,8 @@ manager.post(req, body);
 
 Since 0.25.0 an agent may instead keep one WebSocket open (`GET …/agent/ws`, `docs/instruments.md` §9): the same requests and answers, with commands, lease changes and AI results pushed, and live video frames (§10) and AI live sessions (§11). The routes below stay and are its fallback; `video/frame` and `ai/open`, `ai/turn`, `ai/close` are their HTTP forms. `ai/locate` (0.26.0) sends one picture to the AI and answers with where the loop and crystal are (`docs/instruments.md` §11.7).
 
+Training examples for mff-ai's training-data bank (0.29.0): `examples/file` (a file's bytes), `examples/submit` and `examples/get`, in `docs/ai-examples.md` §4.1. They need `"ai_source"` (e.g. `"temcontrol"`, `"scouteum"`) in the instrument's registration.
+
 The AI training-data routes (`training/cases`, `training/chunks`, `training/records`, `training/append`, `training/complete`, `training/get`; 0.16.0) are in `docs/training-store.md` §6. They need `"training_cases"` in the instrument's registration.
 
 | Path | Body | Answer |

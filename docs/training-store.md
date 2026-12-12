@@ -1,5 +1,7 @@
 # AI training-data store — format and API (format 1, Nucleo 0.16.0)
 
+> **Read only since Nucleo 0.29.0 (12/12/2026, master's decision).** Training data goes to mff-ai's training-data bank, which is its only writer. This store's records are forwarded to the bank, and apps' `_training_writes` and `training.jsonl` (§7) are sent to the bank instead of here. Every write route below answers `410 training_moved`; reads are unchanged. Nothing in the store is deleted until the user says so: the check (§2.3) only rebuilds the index. See `docs/ai-examples.md` §8. The rest of this page describes the store as it was written until 0.28.1.
+
 **Purpose (the user's request, 01/12/2026, via master).** Human-marked images build up over time so that they can be used for training later. The AI starts with skills only; fine-tuning or a detector comes later, and only if skills are not enough. Nucleo leads the store and owns its format and API.
 
 **Who writes.** Nucleo writes every record. Apps send theirs through this API in three ways:

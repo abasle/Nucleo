@@ -59,6 +59,8 @@ inline constexpr char kTables[] = "tables.jsonl";            // app table writes
 inline constexpr char kTablesState[] = "tables_state.json";  // how far the service applied them (Nucleo)
 inline constexpr char kTraining[] = "training.jsonl";        // AI training-data writes (tools), docs/training-store.md §7
 inline constexpr char kTrainingState[] = "training_state.json"; // what the service recorded from them (Nucleo)
+inline constexpr char kAiExamples[] = "ai_examples.jsonl";      // examples for mff-ai's training-data bank (tools), docs/ai-examples.md §4.3
+inline constexpr char kAiExamplesState[] = "ai_examples_state.json"; // what the service queued from them (Nucleo)
 inline constexpr char kTableInputPrefix[] = "table_input_";  // table_input_<name>.jsonl: rows read before the start (Nucleo)
 }
 

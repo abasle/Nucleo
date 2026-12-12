@@ -40,7 +40,6 @@ constexpr qsizetype kMaxData = 1024 * 1024;
 constexpr qsizetype kMaxMarkData = 16 * 1024;
 constexpr qsizetype kMaxChunk = 192 * 1024;
 constexpr qint64 kMaxPixels = 400LL * 1000 * 1000;
-constexpr qint64 kSweepAfterMs = 24LL * 3600 * 1000;
 const QStringList kFields{"subject", "time", "images", "marks", "score", "score_label", "class", "data", "links", "complete"};
 // A writer's change to one of these sends a checked record back to "unchecked" (§3.5).
 const QStringList kReviewed{"subject", "images", "marks", "score", "score_label", "class"};
@@ -1261,7 +1260,6 @@ QJsonObject TrainingStore::check()
     q.exec(QStringLiteral("DELETE FROM links"));
     q.exec(QStringLiteral("DELETE FROM record_images"));
     int records = 0, repaired = 0, bad = 0;
-    QSet<QString> used;
     QDirIterator it(m_settings.root + QStringLiteral("/records"), {QStringLiteral("record.json")}, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString path = it.next();
@@ -1282,32 +1280,10 @@ QJsonObject TrainingStore::check()
         const QString id = rec.value("id").toString();
         if (before.value(id, -1) != rec.value("revision").toInt()) ++repaired;
         before.remove(id);
-        for (const auto &iv : rec.value("images").toArray()) used.insert(iv.toObject().value("sha256").toString());
     }
     repaired += int(before.size()); // index rows with no folder
-    // Images no record uses, 24 h after their upload; unfinished uploads after 24 h.
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    int imagesRemoved = 0, partsRemoved = 0;
-    QDirIterator img(m_settings.root + QStringLiteral("/images"), {QStringLiteral("*.json")}, QDir::Files, QDirIterator::Subdirectories);
-    while (img.hasNext()) {
-        const QString path = img.next();
-        QJsonObject info;
-        if (!readObj(path, &info)) continue;
-        const QString sha = info.value("sha256").toString();
-        if (used.contains(sha) || now - fromIso(info.value("first_seen").toString()).toMSecsSinceEpoch() < kSweepAfterMs) continue;
-        QFile::remove(imagePath(sha, info.value("type").toString()));
-        QFile::remove(path);
-        for (const QString &p : QDir(QStringLiteral("%1/previews/%2").arg(m_settings.root, sha.left(2))).entryList({sha + QStringLiteral("-*")}, QDir::Files))
-            QFile::remove(QStringLiteral("%1/previews/%2/%3").arg(m_settings.root, sha.left(2), p));
-        ++imagesRemoved;
-    }
-    for (const QFileInfo &fi : QDir(m_settings.root + QStringLiteral("/incoming")).entryInfoList(QDir::Files)) {
-        if (now - fi.lastModified().toMSecsSinceEpoch() < kSweepAfterMs) continue;
-        QFile::remove(fi.filePath());
-        if (fi.suffix() == QLatin1String("part")) ++partsRemoved;
-    }
-    return {{"records", records}, {"indexed", records}, {"repaired", repaired}, {"unreadable", bad},
-            {"images_removed", imagesRemoved}, {"parts_removed", partsRemoved}};
+    // Nothing is removed: the store is kept as it is until the user decides (docs/ai-examples.md §8).
+    return {{"records", records}, {"indexed", records}, {"repaired", repaired}, {"unreadable", bad}};
 }
 
 }

@@ -38,7 +38,7 @@ A client entry with a missing field is left out, with a warning in the service l
 - `X-Nucleo-Client: web` (optional).
 - `X-Nucleo-User` is refused with a token: the account is the one named by `X-Nucleo-On-Behalf-Of`.
 - `X-Nucleo-Actor: <the person>` (0.16.0, optional; required on `/training`): the person who acts. It is always percent-decoded as UTF-8, and it is recorded, not used for access. On a quick request it is `marked_by` and `${actor}` of the request's training writes.
-- On `/api/v1/training/...` a client sends `X-Nucleo-Actor` and no `X-Nucleo-On-Behalf-Of`. Its clients.json entry needs `"training": {"read", "write": [cases], "review"}` (`docs/training-store.md` §4).
+- On `/api/v1/training/...` a client sends `X-Nucleo-Actor` and no `X-Nucleo-On-Behalf-Of`. Its clients.json entry needs `"training": {"read", "write": [cases], "review"}` (`docs/training-store.md` §4). Since 0.29.0 the store is read only: its write routes answer `410 training_moved` (`docs/ai-examples.md` §8.3).
 
 **What a service client may do:**
 - `GET /apps` (only its apps), and any `GET` under its apps;
@@ -107,6 +107,9 @@ Anything else is `403`. A token is never an admin, even when its account is one.
 | POST | `/ai/requests` | an AI job: `{"skill":…,"inputs":{…}}` → 202 `{"job":…}` (ai-link.md §13) |
 | GET | `/ai/requests/{p}/{j}` | the AI job and, once it succeeded, its result |
 | GET | `/ai/skills`, `/ai/status` | skills the caller may run; the AI link's status |
+| POST | `/ai/examples/files`, `/ai/examples` | a training example for mff-ai's bank: a file's bytes (PNG, TIFF, JPEG, MRC; up to `[ai] example_max_mb`), then the example `{"app", …, "raw": {"file": <sha256>}}` → 201 its state, with mff-ai's answer when it came within 60 s (0.29.0, ai-examples.md §4.2) |
+| GET | `/ai/examples/{id}`, `/ai/examples/status` | an example's state (the caller's own); the relay's status and `store_forward` (admins) |
+| POST | `/ai/examples/forward-store` | admins: the old training store's records not yet forwarded, sent to the bank → `{records, forwarded, examples, skipped, failed, time}` (0.29.0, ai-examples.md §8.3) |
 | … | `/instruments/...` | the instrument channel (docs/instruments.md in the repository) |
 | GET | `/admin/status` | queue, running jobs, SLURM poll state, record errors (admins) |
 | POST | `/admin/check` | check-and-repair (§10.2), `{"repair":bool,…}` (admins) |

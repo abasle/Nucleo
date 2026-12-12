@@ -1465,7 +1465,7 @@ bool InstrumentHub::load(const Config &config, QString *error)
     }
     static const QRegularExpression nameRx(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}$"));
     static const QStringList known = {"title", "simulator", "agent_networks", "controllers", "default_timeout_s", "ack_timeout_s", "lease_ttl_s", "training_cases",
-                                      "ai_user", "video"};
+                                      "ai_user", "video", "ai_source"};
     m_aiLive = std::make_unique<AiLive>(config, this);
     if (!m_aiLive->start(error)) return false;
     for (const QString &file : reg.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name)) {
@@ -1521,6 +1521,11 @@ bool InstrumentHub::load(const Config &config, QString *error)
                 return false;
             }
             c.trainingCases << x.toString();
+        }
+        c.aiSource = i.value("ai_source").toString();
+        if (!c.aiSource.isEmpty() && !QRegularExpression(QStringLiteral("^[a-z0-9][a-z0-9-]{0,39}$")).match(c.aiSource).hasMatch()) {
+            if (error) *error = QStringLiteral("%1: ai_source: a source app of the training-data bank (a-z, 0-9, -; docs/ai-examples.md §3)").arg(path);
+            return false;
         }
         for (const auto &x : i.value("agent_networks").toArray()) {
             const auto subnet = QHostAddress::parseSubnet(x.toString());
