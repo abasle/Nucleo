@@ -95,6 +95,10 @@ bool AiExamples::start(QString *error)
         if (error) *error = QStringLiteral("[ai] endpoint %1: the host must be one of [ai] allowed_hosts").arg(m_config.aiEndpoint);
         return false;
     }
+    if (m_config.aiExampleQueueMax < 1 || m_config.aiExampleQueueMax > 1000000) {
+        if (error) *error = QStringLiteral("[ai] example_queue_max must be 1-1000000");
+        return false;
+    }
     if (m_config.aiExampleMaxMb < 1 || m_config.aiExampleMaxMb > 256) {
         if (error) *error = QStringLiteral("[ai] example_max_mb must be 1-256 (mff-ai takes images up to 256 MB)");
         return false;
@@ -242,6 +246,13 @@ void AiExamples::submitFiles(QJsonObject body, const QByteArray &raw, const QByt
                               {{"field", field}, {"limit", double(maxFileBytes())}}), {});
             return;
         }
+    // A full queue: the sender sends again later (a backfill feeds the queue in batches, docs/ai-examples.md §5).
+    if (m_pending.size() >= m_config.aiExampleQueueMax) {
+        done(Result::fail(503, QStringLiteral("queue_full"),
+                          QStringLiteral("%1 examples are waiting to be sent ([ai] example_queue_max); send again later").arg(m_pending.size()),
+                          {{"queued", int(m_pending.size())}, {"max", m_config.aiExampleQueueMax}}), {});
+        return;
+    }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const qint64 now = nowMs();
     QJsonObject files{{"raw", QJsonObject{{"file", QStringLiteral("raw.") + rawExt}, {"type", rawType}}}};
@@ -305,6 +316,7 @@ QJsonObject AiExamples::status() const
     QJsonObject o{{"enabled", enabled()}};
     if (!enabled()) { o.insert("reason", m_reason); return o; }
     o.insert("queued", int(m_pending.size()));
+    o.insert("queue_max", m_config.aiExampleQueueMax);
     if (!m_pending.isEmpty()) o.insert("oldest_queued", msIso(m_pending.first().queuedMs));
     o.insert("sending", int(m_inFlight.size()));
     if (m_pausedUntilMs > nowMs()) o.insert("paused_until", msIso(m_pausedUntilMs));
@@ -316,18 +328,22 @@ QJsonObject AiExamples::status() const
 
 void AiExamples::tick()
 {
-    // The backlog, one at a time, oldest first.
-    if (!enabled() || !m_inFlight.isEmpty() || m_pending.isEmpty()) return;
+    // The backlog, oldest first, up to kMaxInFlight at once; each answer starts the next (finished()).
+    if (!enabled() || m_pending.isEmpty()) return;
     const qint64 now = nowMs();
     if (now < m_pausedUntilMs) return;
+    QStringList due, expired;
     for (const Pending &p : std::as_const(m_pending)) {
-        if (now - p.queuedMs > kGiveUpMs) {
-            close(p.id, QStringLiteral("refused"), {{"reason", QStringLiteral("not delivered in 7 days: %1").arg(m_lastError)}});
-            ++m_refused;
-            return;
-        }
-        if (p.nextTryMs <= now) { attempt(p.id); return; }
+        if (m_inFlight.size() + due.size() >= kMaxInFlight) break;
+        if (m_inFlight.contains(p.id)) continue;
+        if (now - p.queuedMs > kGiveUpMs) expired << p.id;
+        else if (p.nextTryMs <= now) due << p.id;
     }
+    for (const QString &id : std::as_const(expired)) {
+        close(id, QStringLiteral("refused"), {{"reason", QStringLiteral("not delivered in 7 days: %1").arg(m_lastError)}});
+        ++m_refused;
+    }
+    for (const QString &id : std::as_const(due)) attempt(id);
 }
 
 void AiExamples::post(const QString &path, const QJsonObject &body, Reply reply)
@@ -442,6 +458,7 @@ void AiExamples::attempt(const QString &id)
 void AiExamples::finished(const QString &id, int http, const QJsonObject &answer, const QString &networkError)
 {
     m_inFlight.remove(id);
+    QTimer::singleShot(0, this, &AiExamples::tick); // the next of the backlog at once, not at the next 2 s tick
     const auto it = std::find_if(m_pending.begin(), m_pending.end(), [&](const Pending &p) { return p.id == id; });
     if (it == m_pending.end()) { notify(id); return; }
     // mff-ai's errors: {error, code}.

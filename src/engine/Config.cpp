@@ -61,6 +61,7 @@ bool Config::load(const QString &path, Config *out, QString *error)
     c.aiWaitS = s.value("ai/wait_s", c.aiWaitS).toInt();
     c.aiMaxCallMb = s.value("ai/max_call_mb", c.aiMaxCallMb).toInt();
     c.aiExampleMaxMb = s.value("ai/example_max_mb", c.aiExampleMaxMb).toInt();
+    c.aiExampleQueueMax = s.value("ai/example_queue_max", c.aiExampleQueueMax).toInt();
     c.trainingRoot = s.value("training/root").toString();
     c.trainingReviewers = list(s, "training/reviewers");
     c.trainingMaxImageMb = s.value("training/max_image_mb", c.trainingMaxImageMb).toLongLong();

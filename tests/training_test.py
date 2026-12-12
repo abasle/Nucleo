@@ -114,7 +114,7 @@ def put_image(data, typ, w, h, ext, first_seen="2026-12-01T10:00:00Z"):
     return {"sha256": sha, "type": typ, "width": w, "height": h, "bytes": len(data)}
 
 
-def put_record(case, key, imgs, marks=(), score=None, cls=None, marked_by=None, subject=None, status="unchecked",
+def put_record(case, key, imgs, marks=(), score=None, cls=None, marked_by=None, subject=None, status="unchecked", score_label=None,
                instrument=None, time_="2026-11-30T09:00:00Z", revision=1):
     rid = str(uuid.uuid4())
     rec = {"format": 1, "id": rid, "case": case, "key": key, "revision": revision, "complete": True,
@@ -122,7 +122,7 @@ def put_record(case, key, imgs, marks=(), score=None, cls=None, marked_by=None, 
                       "instrument": instrument},
            "marked_by": marked_by, "time": time_, "created": "2026-12-01T10:02:11Z", "updated": "2026-12-01T10:05:40Z",
            "updated_by": marked_by, "subject": subject or {}, "images": imgs, "marks": list(marks), "score": score,
-           "score_label": None, "class": cls, "data": {}, "event_count": 0, "links": [],
+           "score_label": score_label, "class": cls, "data": {}, "event_count": 0, "links": [],
            "validation": {"status": status, "by": None, "at": None, "note": None}}
     d = f"{troot}/records/{case}/2026-12/{rid}"
     os.makedirs(d)
@@ -144,7 +144,7 @@ DROP_KEY = f"plate123/A1_1/b5.png#{USER}"
 r1 = put_record("crystal_drop", DROP_KEY, [dict(imgA, role="drop", name="b5.png")],
                 marks=[{"image": 0, "kind": "point", "x": 0.5, "y": 0.25, "units": "fraction", "label": "crystal", "number": 1},
                        {"image": 0, "kind": "box", "x": 20, "y": 10, "w": 30, "h": 40, "units": "px", "label": "crystal"}],
-                score=7, marked_by=USER, revision=2,
+                score=7, score_label="Needles", marked_by=USER, revision=2,
                 subject={"barcode": "CE00123", "drop": 1, "imaging_date": "2026-11-30", "well": "A1", "imaging": "visible",
                          "Zoom": 2, "crystal": "PiuB-1", "light": "/home/x/y"})
 r2 = put_record("diffraction_class", "diff-1", [imgB], cls="protein", status="validated", subject={"mount_id": "M42"})
@@ -193,10 +193,10 @@ os.makedirs(f"{work}/storage")
 os.makedirs(f"{BUILD}/training-pics", exist_ok=True)
 
 
-def write_conf(path, port, ai):
+def write_conf(path, port, ai, endpoint_port=None, queue_max=None, storage=None):
     with open(path, "w") as f:
         f.write(f"""[storage]
-root={work}/storage
+root={storage or work + "/storage"}
 [http]
 listen=127.0.0.1
 port={port}
@@ -222,7 +222,8 @@ nucleo_launch={BUILD}/src/launch/nucleo-launch
 plugins={BUILD}/plugins
 [training]
 root={troot}
-""" + (f"[ai]\nendpoint=http://127.0.0.1:{fport}/api/ai/internal\ntoken_file={token_file}\nallowed_hosts=127.0.0.1\n" if ai else ""))
+""" + (f"[ai]\nendpoint=http://127.0.0.1:{endpoint_port or fport}/api/ai/internal\ntoken_file={token_file}\nallowed_hosts=127.0.0.1\n"
+       + (f"example_queue_max={queue_max}\n" if queue_max else "") if ai else ""))
 
 
 conf = os.path.join(work, "nucleo.conf")
@@ -291,23 +292,28 @@ def code(o):
 
 try:
     check("service is up", wait_up(BASE))
+    up_at = time.time()
 
     # ---- the old store's records, forwarded at start
     def forwarded():
         st, o = call("GET", "/ai/examples/status")
-        return o.get("store_forward", {}).get("last_run") and len(received) >= 5 and o
+        return o.get("store_forward", {}).get("last_run") and len(received) >= 6 and o
     st_all = wait_for(forwarded)
+    check("the backlog is sent without waiting 2 s per example (6 in under 6 s)", len(received) == 6 and time.time() - up_at < 6, time.time() - up_at)
     run = (st_all or {}).get("store_forward", {}).get("last_run", {})
     check("forward at start: 5 records, 4 forwarded with examples, 2 with none (no image, no label)",
-          run.get("records") == 5 and run.get("forwarded") == 5 and run.get("examples") == 5 and run.get("skipped") == 2
+          run.get("records") == 5 and run.get("forwarded") == 5 and run.get("examples") == 6 and run.get("skipped") == 2
           and run.get("failed") == 0, st_all)
     drop = got(lambda e: e.get("task") == "crystallisation/drop-class")
     pts = [r for r in drop if r["example"]["label"]["kind"] == "points"]
     bxs = [r for r in drop if r["example"]["label"]["kind"] == "boxes"]
     p = pts[0]["example"] if pts else {}
     check("crystal_drop: mx, crystaleye, points in px (fraction x width), class from the mark label, score as values",
-          len(drop) == 2 and p.get("area") == "mx" and p.get("source", {}).get("app") == "crystaleye"
+          len(drop) == 3 and p.get("area") == "mx" and p.get("source", {}).get("app") == "crystaleye"
           and p["label"] == {"kind": "points", "units": "px", "points": [{"x": 100, "y": 25, "class": "crystal"}], "values": {"score": 7}}, drop)
+    cl = [r["example"] for r in drop if r["example"]["label"]["kind"] == "classes"]
+    check("crystal_drop: the detailed class (score_label) as a classes example in drop-class, with the score",
+          cl and cl[0]["label"] == {"kind": "classes", "class": "Needles", "values": {"score": 7}}, drop)
     check("crystal_drop: a px box kept as it is, with the score",
           bxs and bxs[0]["example"]["label"] == {"kind": "boxes", "units": "px", "boxes": [{"x": 20, "y": 10, "w": 30, "h": 40, "class": "crystal"}],
                                                  "values": {"score": 7}}, bxs)
@@ -336,10 +342,10 @@ try:
             if "store-forward.json" in fn:
                 ledger = json.load(open(os.path.join(dp, "store-forward.json")))
     check("ledger: each record with its revision, notes for those with none",
-          ledger.get("records", {}).get(r1, {}).get("revision") == 2 and ledger["records"][r1].get("examples") == 2
+          ledger.get("records", {}).get(r1, {}).get("revision") == 2 and ledger["records"][r1].get("examples") == 3
           and "no label" in " ".join(ledger["records"].get(r5, {}).get("notes", [])), ledger)
     st, o = call("POST", "/ai/examples/forward-store")
-    check("a second forward sends nothing (ledger)", st == 200 and o.get("records") == 5 and o.get("forwarded") == 0 and len(received) == 5, (st, o))
+    check("a second forward sends nothing (ledger)", st == 200 and o.get("records") == 5 and o.get("forwarded") == 0 and len(received) == 6, (st, o))
     st, o = call("POST", "/ai/examples/forward-store", who=TOKEN)
     check("forward-store: admins only", st == 403, (st, o))
 
@@ -388,12 +394,12 @@ try:
           and qe["label"]["points"] == [{"x": 30, "y": 100, "class": "crystal"}] and qe["label"]["values"] == {"score": 3}
           and qe.get("labelledBy") == "person", q)
     st, s = call("GET", f"/ai/examples/{tw['examples'][0]['id']}") if tw.get("examples") else (0, {})
-    check("quick: the example's state, for its user", st == 200 and s.get("state") in ("queued", "sent") and s.get("task") == "crystallisation/drop-class", (st, s))
+    check("quick: the example's state, for its user", st == 200 and s.get("state") in ("queued", "sent") and s.get("task") == "crystallisation/drop-hit", (st, s))
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [{"op": "update", "case": "crystal_drop", "key": DROP_KEY, "score": 9}]})
     tw = (o.get("training_writes") or [{}])[0]
-    up = wait_for(lambda: len(got(lambda e: e.get("label", {}).get("values") == {"score": 9})) >= 2 and got(lambda e: e.get("label", {}).get("values") == {"score": 9}))
+    up = wait_for(lambda: len(got(lambda e: e.get("label", {}).get("values") == {"score": 9})) >= 3 and got(lambda e: e.get("label", {}).get("values") == {"score": 9}))
     check("quick: an update with no image is completed from the old store's record (its image and marks, the new score)",
-          st == 200 and tw.get("result") == "queued" and len(up) == 2 and all(r["raw"] == images[imgA["sha256"]] for r in up)
+          st == 200 and tw.get("result") == "queued" and len(up) == 3 and all(r["raw"] == images[imgA["sha256"]] for r in up)
           and before == tree(troot), (o, up))
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [{"op": "update", "case": "crystal_drop", "key": "none#${actor}", "score": 1}]})
     check("quick: an update of nothing: skipped not_found, the request still answers",
@@ -405,13 +411,24 @@ try:
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(qw, image={"root": "pics", "path": "q1.png"}, marks=[], score=None)]})
     check("quick: nothing to label: skipped", st == 200 and (o.get("training_writes") or [{}])[0].get("result") == "skipped", o)
 
-    uv = dict(qw, subject={"barcode": "CE010", "drop": 1, "imaging": "UV"}, score=None,
+    hit = dict(qw, subject={"barcode": "CE011", "drop": 1}, **{"class": "hit"}, score=8, marks=[])
+    st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [hit, dict(hit, subject={"barcode": "CE012", "drop": 1}, **{"class": "no_hit"})]})
+    h = wait_for(lambda: len(got(lambda e: e.get("session") in ("CE011", "CE012"))) >= 2 and got(lambda e: e.get("session") in ("CE011", "CE012")))
+    labels = sorted((r["example"]["task"], r["example"]["label"]["class"]) for r in (h or []))
+    check("quick: a hit / no-hit answer (class) goes to drop-hit as Crystals / No crystals, with the score",
+          st == 200 and labels == [("crystallisation/drop-hit", "Crystals"), ("crystallisation/drop-hit", "No crystals")]
+          and all(r["example"]["label"]["values"] == {"score": 8} for r in h), (o, h))
+    check("quick: the answer says how full the queue is (ai_queue)", o.get("ai_queue", {}).get("max") == 5000
+          and isinstance(o.get("ai_queue", {}).get("queued"), int), o)
+    q0 = got(lambda e: e.get("session") == "CE009")
+    check("quick: a score only goes to drop-hit as values", q0 and q0[0]["example"]["task"] == "crystallisation/drop-hit", q0)
+    uv = dict(qw, subject={"barcode": "CE010", "drop": 1, "imaging": "UV"}, score=None, score_label="Clear",
               marks=[{"image": 0, "kind": "box", "x": 1.0, "y": 0.5, "w": 0, "h": 0, "units": "fraction", "label": "crystal"}])
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [uv]})
     u = wait_for(lambda: got(lambda e: e.get("session") == "CE010"))
     check("quick: a UV image goes to crystallisation/uv-drop-class; an empty box is sent 1 px wide and high, inside the image",
-          st == 200 and u and u[0]["example"]["task"] == "crystallisation/uv-drop-class"
-          and u[0]["example"]["label"]["boxes"] == [{"x": 299, "y": 100, "w": 1, "h": 1, "class": "crystal"}], (o, u))
+          st == 200 and u and all(r["example"]["task"] == "crystallisation/uv-drop-class" for r in u)
+          and [r["example"]["label"].get("boxes") for r in u if r["example"]["label"]["kind"] == "boxes"] == [[{"x": 299, "y": 100, "w": 1, "h": 1, "class": "crystal"}]], (o, u))
 
     # ---- a job's training.jsonl: to the bank
     st, proj = call("POST", "/apps/traintest/projects", {"name": "export"})
@@ -468,6 +485,32 @@ try:
 finally:
     svc2.terminate()
     svc2.wait(10)
+
+# ---- a third service whose bank does not answer, with a queue of 1
+port3 = free_port()
+conf3 = os.path.join(work, "nucleo-full.conf")
+os.makedirs(f"{work}/storage3")
+write_conf(conf3, port3, True, endpoint_port=free_port(), queue_max=2, storage=f"{work}/storage3")
+log3 = open(os.path.join(work, "service-full.log"), "w")
+svc3 = subprocess.Popen([f"{BUILD}/src/service/nucleo", "--config", conf3, "serve"], stdout=log3, stderr=subprocess.STDOUT,
+                        env=dict(os.environ, NUCLEO_LAUNCH_CONFIG=conf3))
+BASE3 = f"http://127.0.0.1:{port3}/api/v1"
+try:
+    check("queue of 1: service is up", wait_up(BASE3))
+    st3 = wait_for(lambda: call("GET", "/ai/examples/status", base=BASE3)[1].get("store_forward", {}).get("last_run") and
+                   call("GET", "/ai/examples/status", base=BASE3)[1], 10) or {}
+    lr = st3.get("store_forward", {}).get("last_run", {})
+    check("forward into a full queue (2): stops, says queue_full, leaves the rest for its next run",
+          lr.get("queue_full") is True and lr.get("forwarded", 0) < 5 and st3.get("queued") == 2 and st3.get("queue_max") == 2, st3)
+    w = {"op": "upsert", "case": "crystal_drop", "image": {"root": "pics", "path": "q1.png"}, "score": 2}
+    st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(w, key="f1", subject={"barcode": "F1", "drop": 1})]}, base=BASE3)
+    tw = (o.get("training_writes") or [{}])[0]
+    check("a full queue: the write fails (example_queue_max), the request answers, ai_queue 2 of 2",
+          st == 200 and tw.get("result") == "failed" and "example_queue_max" in tw.get("reason", "")
+          and o.get("ai_queue") == {"queued": 2, "max": 2}, o)
+finally:
+    svc3.terminate()
+    svc3.wait(10)
 
 print(f"{sum(results)}/{len(results)} passed")
 if all(results):

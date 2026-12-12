@@ -1,4 +1,4 @@
-# Training examples to mff-ai's training-data bank (Nucleo 0.29.0, task names and allowlist 0.29.1)
+# Training examples to mff-ai's training-data bank (Nucleo 0.29.0; task names and allowlist 0.29.1; drop-hit, pacing and queue limit 0.30.0)
 
 **The user's order of 12/12/2026, via master.** mff-ai is building a training-data bank. Its sources are:
 - CrystalEye (MX crystallisation);
@@ -84,7 +84,10 @@ Nucleo's own refusals are errors (`{"error": {code, message, details: {field}}}`
   - `queue/<id>/`: `example.json` (without files), `raw.<ext>`, `marked.<ext>` and `state.json`;
   - `sent/<id>.json` and `refused/<id>.json`: the final state, kept 30 days.
 - **State:** `{id, state: queued|sent|refused, source, area, task, queued, tries, next_try?, last_error?, sent?|refused?, http?, bank?, reason?, code?, client_id?}`. `id` is Nucleo's; the bank's id is `bank.id`.
-- **Sending:** each example is written to the queue before anything is sent. New examples from agents and the API get their first attempt at once (up to 4 at a time). The backlog is sent one at a time, oldest first, every 2 s.
+- **Sending:** each example is written to the queue before anything is sent. New examples from agents and the API get their first attempt at once. The backlog is sent oldest first, up to 4 at a time, each answer starting the next (0.30.0; until 0.29.1 one every 2 s).
+- **The queue's limit** (0.30.0): at most `[ai] example_queue_max` examples (default 5000) wait to be sent. A further example is refused `503 queue_full` (`{queued, max}`), and the sender sends it again later. A quick request whose answer has `training_writes` or `ai_examples` also gets `"ai_queue": {"queued", "max"}`. The store forward (§8.3) stops when the queue is full and runs again 60 s later.
+- **Disk:** each queued example holds a copy of its raw (and marked) file until it is sent. 5000 drop images of about 140 KB are about 0.7 GB.
+- **A backfill** (many thousands of examples, for example CrystalEye's 259 000 drop images): send them from a quick request in batches (a few hundred per call, as `_training_writes` or `_ai_examples`), and send the next batch when `ai_queue.queued` is well below `max`. Resend those that failed with `queue_full`. Not from a job: a job's lines are all queued when it ends, so a large job fills the queue and the rest fail.
 - **mff-ai's answers:**
 
 | mff-ai | Nucleo |
@@ -106,6 +109,7 @@ endpoint=http://127.0.0.1:<port>/api/ai/internal   ; the same as the AI link: ex
 token_file=/etc/nucleo/ai.token
 allowed_hosts=127.0.0.1
 example_max_mb=256                                  ; largest file, 1-256 (mff-ai's limit is 256 MB)
+example_queue_max=5000                              ; examples waiting to be sent, 1-1000000 (0.30.0)
 ```
 
 With no `endpoint` or `token_file`, the relay is off. Then the `/ai/examples` and agent `examples` routes answer `404 examples_off`, and quick requests and jobs record their examples as `skipped` (`examples_off`). The relay does not need the `ai` app registration that AI jobs need.
@@ -128,7 +132,7 @@ Master's decision of 12/12/2026: the old training store (`docs/training-store.md
 
   | Case | `source.app` | `area` | `task` |
   |---|---|---|---|
-  | `crystal_drop` | `crystaleye` | `mx` | `crystallisation/drop-class`; a UV image (`imaging` or `light` holding "uv", in the image's `meta` or the subject) `crystallisation/uv-drop-class` |
+  | `crystal_drop` | `crystaleye` | `mx` | by the record's answer (0.30.0, mff-ai): a hit / no-hit `class` (`hit`, `crystals`, `yes` / `no_hit`, `no hit`, `no crystals`, `no`, `miss`; CrystalEye's MARCO) → `crystallisation/drop-hit`, class `Crystals` / `No crystals`; a detailed class (another `class`, else `score_label`: clear, precipitate, needles, crystals, ...) → `crystallisation/drop-class`, or `crystallisation/uv-drop-class` for a UV image (`imaging` or `light` holding "uv", in the image's `meta` or the subject); a score only → `crystallisation/drop-hit` as `values` |
   | `loop_centring` | `scouteum` | `mx` | `xray/loop-centring` |
   | `xray_centring` | `scouteum` | `mx` | `xray/xray-centring` |
   | `diffraction_class` | `scouteum` | `mx` | `xray/diffraction-class` |
@@ -140,7 +144,7 @@ Master's decision of 12/12/2026: the old training store (`docs/training-store.md
   The bank registers only each source's prefix; the names below it were confirmed by mff-ai and master on 12/12/2026 (0.29.1). One task per case: its points, boxes, classes and values examples share it, and the bank keeps the kind on each example.
 - **One example per image and label kind** (the bank's example is one image with one label):
   - the image's point marks → `points`, its box marks → `boxes`, its polygons → `boxes` (their bounding box); each mark's `label` is the point's or box's `class`;
-  - the record's `class` → `classes`;
+  - the record's `class` → `classes` (for `crystal_drop`, the class chosen above; its text keeps only letters, digits, space and `_ . + -`, at most 40 characters);
   - the record's `score` → `values: {"score": n}` on each of those, or alone (`values`) when the image has no marks and the record no class;
   - an image with none of these gives no example. A record with no image gives none (`beam_centring` episodes with no frames, `data_collection` without images).
   - Fractions are turned into pixels of the image (`x × width`, `y × height`, to 0.01 px); px marks are kept.

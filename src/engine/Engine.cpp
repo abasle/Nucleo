@@ -1113,12 +1113,19 @@ void Engine::runQuick(const Registration *reg, const QString &user, const QStrin
     // The examples the request returns ("_ai_examples", docs/ai-examples.md §4.3) are queued once its answer is
     // ready; their outcome is added to the answer and never blocks it.
     auto examplesIn = std::make_shared<QJsonArray>();
+    // A request that sent training writes or examples also gets "ai_queue" {queued, max}, so that a backfill can
+    // feed the queue in batches (docs/ai-examples.md §5).
     const QuickDone done = [this, app, user, answered, examplesIn](const Result &r, const QJsonObject &a) {
-        if (!r.ok() || examplesIn->isEmpty()) { answered(r, a); return; }
-        sendExamples(app, user, QString(), QString(), *examplesIn, [answered, a](const QJsonArray &results) {
+        auto withQueue = [this](QJsonObject b) {
+            if (m_examples && m_examples->enabled() && (b.contains("training_writes") || b.contains("ai_examples")))
+                b.insert(QStringLiteral("ai_queue"), m_examples->queue());
+            return b;
+        };
+        if (!r.ok() || examplesIn->isEmpty()) { answered(r, r.ok() ? withQueue(a) : a); return; }
+        sendExamples(app, user, QString(), QString(), *examplesIn, [answered, a, withQueue](const QJsonArray &results) {
             QJsonObject b = a;
             b.insert(QStringLiteral("ai_examples"), results);
-            answered({}, b);
+            answered({}, withQueue(b));
         });
     };
     const qint64 toolsStart = timing->total.elapsed();
@@ -1633,6 +1640,7 @@ void Engine::forwardStore(std::function<void(const QJsonObject &)> done)
     auto ledger = std::make_shared<QJsonObject>();
     readJsonObject(ledgerPath, ledger.get(), nullptr);
     auto counts = std::make_shared<QHash<QString, int>>();
+    auto full = std::make_shared<bool>(false); // the relay's queue is full: the run stops, and starts again in 60 s
     auto page = std::make_shared<std::function<void(const QString &)>>();
     *page = [=](const QString &after) {
         QUrlQuery q;
@@ -1657,6 +1665,7 @@ void Engine::forwardStore(std::function<void(const QJsonObject &)> done)
             QHash<int, QByteArray> raws;
             int queued = 0, failed = 0;
             for (const BankExample &be : examples) {
+                if (*full) break;
                 if (!raws.contains(be.image)) {
                     QByteArray bytes;
                     QString type;
@@ -1669,9 +1678,12 @@ void Engine::forwardStore(std::function<void(const QJsonObject &)> done)
                 body.insert("client_id", QStringLiteral("store:%1:r%2/%3/%4").arg(id).arg(revision).arg(be.image).arg(be.kind));
                 m_examples->submitFiles(body, raws.value(be.image), {}, sender, false, [&](const Result &r, const QJsonObject &) {
                     if (r.ok()) ++queued;
+                    else if (r.code == QLatin1String("queue_full")) *full = true;
                     else { ++failed; notes << QStringLiteral("image %1 %2: %3").arg(be.image).arg(be.kind, r.message); }
                 });
             }
+            // Not in the ledger: the next run sends it again (its examples already queued are repeats, by client_id).
+            if (*full) break;
             entry.insert("examples", queued);
             if (!notes.isEmpty()) entry.insert("notes", QJsonArray::fromStringList(notes));
             recs.insert(id, entry);
@@ -1682,7 +1694,7 @@ void Engine::forwardStore(std::function<void(const QJsonObject &)> done)
         }
         ledger->insert("records", recs);
         const QString next = list.value("next").toString();
-        if (error.isEmpty() && !next.isEmpty()) {
+        if (error.isEmpty() && !next.isEmpty() && !*full) {
             writeJsonAtomic(ledgerPath, *ledger, nullptr);
             QTimer::singleShot(0, this, [page, next] { (*page)(next); });
             return;
@@ -1690,10 +1702,15 @@ void Engine::forwardStore(std::function<void(const QJsonObject &)> done)
         QJsonObject run{{"time", toIso(QDateTime::currentDateTimeUtc())}};
         for (const char *k : {"records", "forwarded", "examples", "skipped", "failed"}) run.insert(QLatin1String(k), counts->value(QLatin1String(k)));
         if (!error.isEmpty()) run.insert("error", error);
+        if (*full) run.insert("queue_full", true);
         ledger->insert("last_run", run);
         writeJsonAtomic(ledgerPath, *ledger, nullptr);
         m_forwarding = false;
         QTimer::singleShot(0, this, [page] { *page = nullptr; });
+        if (*full)
+            QTimer::singleShot(60000, this, [this] {
+                forwardStore([](const QJsonObject &o) { qInfo().noquote() << "training store forwarded to the bank:" << QJsonDocument(o).toJson(QJsonDocument::Compact); });
+            });
         done(run);
     };
     (*page)(QString());

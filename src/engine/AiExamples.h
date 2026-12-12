@@ -49,6 +49,8 @@ public:
     // {id, state: queued|sent|refused, source, area, task, queued, sent?|refused?, tries, bank?, reason?}; 404 for another owner.
     Result get(const QString &id, const QString &owner, bool admin, QJsonObject *answer) const;
     QJsonObject status() const;
+    // {queued, max}: how full the queue is, so a sender of many examples can pace itself.
+    QJsonObject queue() const { return {{"queued", int(m_pending.size())}, {"max", m_config.aiExampleQueueMax}}; }
 
 private:
     struct Pending {

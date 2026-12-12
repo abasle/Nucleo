@@ -71,6 +71,7 @@ struct Config {
     QString aiDataDir;           // <root>/.nucleo/ai (derived from the root)
     // Training examples relayed to mff-ai's intake (docs/ai-examples.md): on with [ai] endpoint and token_file.
     int aiExampleMaxMb = 256;    // [ai] example_max_mb: largest raw image
+    int aiExampleQueueMax = 5000; // [ai] example_queue_max: examples waiting to be sent; more are refused 503 queue_full
     QString aiExamplesDir;       // <root>/.nucleo/ai-examples (derived from the root)
     QString watchesDir;          // <root>/.nucleo/watches (derived from the root)
     // [training] (docs/training-store.md §1): the AI training-data store; no root: the store is off.

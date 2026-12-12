@@ -2,6 +2,14 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.30.0 (12/12/2026)
+
+Added and changed (mff-ai and crystaleye, 12/12/2026; `docs/ai-examples.md` §5, §8.1):
+- **crystal_drop split by its answer:** a hit / no-hit `class` (CrystalEye's MARCO) → `mx/crystallisation/drop-hit` as `Crystals` / `No crystals`; a detailed class (`class`, else `score_label`) → `drop-class`, or `uv-drop-class` for a UV image; a score only → `drop-hit` as values. 0.29.1 sent every crystal_drop record to `drop-class` and did not send `score_label`.
+- **The backlog is sent up to 4 at a time**, each answer starting the next. Until 0.29.1, one every 2 s (259 000 examples: 6 days).
+- **The queue's limit:** `[ai] example_queue_max` (default 5000). A further example is refused `503 queue_full`; a quick request's answer with `training_writes` or `ai_examples` gets `ai_queue` `{queued, max}`, so a backfill feeds the queue in batches. The store forward stops at a full queue and runs again 60 s later.
+- **Tests:** `tests/training_test.py`, 50 checks.
+
 ## 0.29.1 (12/12/2026)
 
 Fixed (master and mff-ai, 12/12/2026; `docs/ai-examples.md` §8.1):
