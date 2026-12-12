@@ -23,8 +23,9 @@ MFF_QUICK='{"crystaleye": ["formats.list", "screens.list", "barcode.check", "use
 MFF_SCREENS='{"crystaleye": ["mainwindow", "setupwindow", "leftpanel", "platemapview", "wholeplateview", "dropview", "historyview", "dropinfoview", "platelistview", "locationview", "platelinksview", "scoringview"]}'
 MFF_SCREEN_GROUP="${MFF_SCREEN_GROUP:-DomainUsers}"
 MFF_ROLES="${MFF_ROLES:-true}"
-# The AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Set
-# TRAINING_ROOT= (empty) to leave it off. Admins review anyway; TRAINING_REVIEWERS adds other Unix users.
+# The old AI training-data store (docs/training-store.md; switched on by the user's decision of 01/12/2026). Read only
+# since 0.29.0: its records are forwarded to mff-ai's bank at each start (those not yet forwarded), and nothing in it
+# is deleted (master's decision of 12/12/2026, docs/ai-examples.md §8). Set TRAINING_ROOT= (empty) to leave it off.
 TRAINING_ROOT="${TRAINING_ROOT-/home/local/nusbf/MFF-core/ai-training}"
 TRAINING_REVIEWERS="${TRAINING_REVIEWERS:-}"
 # Science's projects route (docs/app-tables.md §3.3; master, 04/12/2026): the projects a user may see, for CrystalEye's
@@ -104,11 +105,15 @@ EOF
     fi
     if [ -n "$AI_ENDPOINT" ]; then
         cat >> /etc/nucleo/nucleo.conf <<EOF
-; mff-ai's internal routes: AI live sessions of the instruments (docs/instruments.md §11).
+; mff-ai's internal routes: AI live sessions of the instruments (docs/instruments.md §11), and training examples
+; to mff-ai's training-data bank, <endpoint>/training/... (docs/ai-examples.md, 0.29.0): one at a time, at most
+; 5 a second, at most example_queue_max waiting (each with a copy of its image under $ROOT/.nucleo/ai-examples).
 [ai]
 endpoint=$AI_ENDPOINT
 token_file=/etc/nucleo/ai.token
 allowed_hosts=127.0.0.1
+example_max_mb=256
+example_queue_max=5000
 EOF
     fi
     if [ -n "$CRYSTALEYE_SIGNAL_URL" ]; then

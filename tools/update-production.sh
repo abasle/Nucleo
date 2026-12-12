@@ -204,7 +204,7 @@ fi
 if [ -n "$AI_ENDPOINT" ]; then
     f=/etc/nucleo/ai.token
     if [ -f "$f" ] && [ "$(stat -c '%U:%G %a' "$f")" = "nucleo:nucleo 600" ]; then
-        echo "   AI live sessions: $AI_ENDPOINT/live, $f present (nucleo:nucleo 0600)"
+        echo "   AI live sessions and training examples: $AI_ENDPOINT/live and /training, $f present (nucleo:nucleo 0600)"
     else
         echo "   WARNING AI live sessions: $f missing or not nucleo:nucleo 0600; AI sessions will fail"
     fi
@@ -352,6 +352,12 @@ else
 fi
 rm -f "$hdr"
 echo "   as namlb (MUNGE): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/apps" | python3 -c 'import json,sys; print([a["app"] for a in json.load(sys.stdin).get("apps",[])])')"
+# Training examples to mff-ai's bank (docs/ai-examples.md): the relay, its queue and the old store's forward.
+echo "   AI examples relay (as namlb): $(sudo -u namlb bash -c "curl -s -H \"Authorization: Munge \$(munge -n)\" $URL/ai/examples/status" | python3 -c 'import json,sys
+s=json.load(sys.stdin)
+print("enabled" if s.get("enabled") else "OFF: " + str(s.get("reason")), "queued", s.get("queued"), "of", s.get("queue_max"),
+      "sent", s.get("sent_since_start"), "refused", s.get("refused_since_start"), "last_error", s.get("last_error"),
+      "store forward", s.get("store_forward"))')"
 check_nodes
 
 [ -z "$SKIPPED" ] || echo "
