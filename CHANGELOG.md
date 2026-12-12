@@ -2,6 +2,15 @@
 
 Nucleo's versions, for the app sessions and master (design §16 Q4). Each MAJOR or MINOR release is announced to master and the app sessions.
 
+## 0.29.1 (12/12/2026)
+
+Fixed (master and mff-ai, 12/12/2026; `docs/ai-examples.md` §8.1):
+- **Task names:** `crystal_drop` goes to `mx/crystallisation/drop-class` (was `drop-score`), and a UV drop image (`imaging` or `light` holding "uv") to `mx/crystallisation/uv-drop-class`. `beam_centring` goes to `cryoem/alignment/centering` (was `beam-centring`). mff-ai confirmed every other name; one task per case, all label kinds in it.
+- **acquisition:** only an allowlist of imaging settings per case group (numbers, true/false; short text only for `imaging` and `light`), from the image's meta and the subject. 0.29.0 sent every scalar field and left the anonymising to the bank.
+- **Boxes:** a box (or a polygon's bounding box) is at least 1 px wide and high, inside the image; the bank refuses an empty box with the whole example.
+- A bank `500` (its tables not made yet) is retried like `503`; no change, now documented. `client_id` was already never sent to the bank; now checked by the test.
+- **Tests:** `tests/training_test.py`, 42 checks.
+
 ## 0.29.0 (12/12/2026)
 
 Added (the user's order of 12/12/2026, via master; agreed with mff-ai): training examples to mff-ai's training-data bank, instrument → Nucleo → AI (`docs/ai-examples.md`). mff-ai's intake is the only writer of the bank; Nucleo follows its API (AI module 0.1.167).

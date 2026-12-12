@@ -15,7 +15,7 @@ BankTarget bankTarget(const QString &c)
     // docs/ai-examples.md §8: the sources and prefixes mff-ai's bank accepts (crystaleye mx/crystallisation, scouteum
     // mx/xray, temcontrol cryoem/alignment, cryoem cryoem/processing).
     static const QHash<QString, BankTarget> map{
-        {"crystal_drop", {"crystaleye", "mx", "crystallisation/drop-score"}},
+        {"crystal_drop", {"crystaleye", "mx", "crystallisation/drop-class"}},
         {"loop_centring", {"scouteum", "mx", "xray/loop-centring"}},
         {"xray_centring", {"scouteum", "mx", "xray/xray-centring"}},
         {"diffraction_class", {"scouteum", "mx", "xray/diffraction-class"}},
@@ -25,7 +25,7 @@ BankTarget bankTarget(const QString &c)
         {"cryoem_square", {"cryoem", "cryoem", "processing/square"}},
         {"cryoem_hole", {"cryoem", "cryoem", "processing/hole"}},
         {"cryoem_micrograph", {"cryoem", "cryoem", "processing/micrograph"}},
-        {"beam_centring", {"temcontrol", "cryoem", "alignment/beam-centring"}},
+        {"beam_centring", {"temcontrol", "cryoem", "alignment/centering"}},
     };
     return map.value(c);
 }
@@ -58,15 +58,59 @@ QString session(const QJsonObject &rec)
     return key.isEmpty() ? rec.value("id").toString() : key;
 }
 
-// Scalar fields with a name the bank accepts; the bank drops what may identify (docs/ai-examples.md §8).
-void addScalars(const QJsonObject &from, QJsonObject *to)
+// The imaging settings a case may send in acquisition: an allowlist by case group (mff-ai, 12/12/2026), so that a
+// sample or construct name under a neutral key never leaves Nucleo. Keys match without case; values are numbers or
+// true/false, and text only for the keys in kTextKeys (at most 32 characters of letters, digits, space, _ . + -).
+const QStringList &allowedKeys(const QString &caseName)
 {
-    static const QRegularExpression name(QStringLiteral("^[A-Za-z0-9_.-]{1,64}$"));
-    for (auto it = from.begin(); it != from.end() && to->size() < 100; ++it) {
-        if (!name.match(it.key()).hasMatch() || to->contains(it.key())) continue;
+    static const QStringList crystallisation{
+        "imaging", "light", "uv", "zoom", "focus", "exposure_ms", "exposure_s", "exposure", "z_slices", "slices", "binning",
+        "inspection", "inspection_number", "days_since_setup", "temperature", "temperature_c", "temperature_k", "wavelength_nm"};
+    static const QStringList xray{
+        "zoom", "light", "exposure_ms", "exposure_s", "exposure", "binning", "wavelength", "wavelength_a", "energy_ev", "energy_kev",
+        "transmission", "transmission_percent", "beam_size_um", "beam_width_um", "beam_height_um", "flux", "oscillation_deg",
+        "omega_deg", "phi_deg", "kappa_deg", "chi_deg", "detector_distance_mm", "resolution_a", "temperature", "temperature_k"};
+    static const QStringList cryoem{
+        "magnification", "pixel_size_a", "pixel_size_nm", "binning", "exposure_s", "exposure_ms", "dose", "dose_e_a2",
+        "defocus_um", "voltage_kv", "spot_size", "intensity", "c2_aperture_um", "objective_aperture_um", "tilt_deg", "frames",
+        "temperature", "temperature_k"};
+    static const QStringList none;
+    if (caseName == QLatin1String("crystal_drop")) return crystallisation;
+    if (caseName.startsWith(QLatin1String("cryoem_")) || caseName == QLatin1String("beam_centring")) return cryoem;
+    if (!bankTarget(caseName).source.isEmpty()) return xray;
+    return none;
+}
+
+void addAllowed(const QString &caseName, const QJsonObject &from, QJsonObject *to)
+{
+    static const QStringList kTextKeys{"imaging", "light"};
+    static const QRegularExpression text(QStringLiteral("^[A-Za-z0-9 _.+-]{1,32}$"));
+    const QStringList &keys = allowedKeys(caseName);
+    for (auto it = from.begin(); it != from.end(); ++it) {
+        const QString k = it.key().toLower();
+        if (!keys.contains(k) || to->contains(k)) continue;
         const QJsonValue v = it.value();
-        if (v.isDouble() || v.isBool() || (v.isString() && !v.toString().isEmpty() && v.toString().size() <= 64)) to->insert(it.key(), v);
+        if (v.isDouble() || v.isBool() || (v.isString() && kTextKeys.contains(k) && text.match(v.toString()).hasMatch())) to->insert(k, v);
     }
+}
+
+// A box the bank accepts: at least 1 px wide and high (it refuses an empty box), inside the image.
+QJsonObject box(double x, double y, double w, double h, double W, double H)
+{
+    w = std::min(std::max(w, 1.0), W);
+    h = std::min(std::max(h, 1.0), H);
+    x = std::max(0.0, std::min(x, W - w));
+    y = std::max(0.0, std::min(y, H - h));
+    return {{"x", px(x)}, {"y", px(y)}, {"w", px(w)}, {"h", px(h)}};
+}
+
+// A UV image of a drop (CrystalEye's UV imaging): its own task (mff-ai, 12/12/2026).
+bool isUv(const QJsonObject &rec, const QJsonObject &img)
+{
+    for (const QJsonObject &o : {img.value("meta").toObject(), rec.value("subject").toObject()})
+        for (const char *k : {"imaging", "light"})
+            if (o.value(QLatin1String(k)).toString().contains(QLatin1String("uv"), Qt::CaseInsensitive)) return true;
+    return false;
 }
 
 }
@@ -106,8 +150,7 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
             if (kind == QLatin1String("point")) {
                 e = {{"x", px(m.value("x").toDouble() * sx)}, {"y", px(m.value("y").toDouble() * sy)}};
             } else if (kind == QLatin1String("box")) {
-                e = {{"x", px(m.value("x").toDouble() * sx)}, {"y", px(m.value("y").toDouble() * sy)},
-                     {"w", px(m.value("w").toDouble() * sx)}, {"h", px(m.value("h").toDouble() * sy)}};
+                e = box(m.value("x").toDouble() * sx, m.value("y").toDouble() * sy, m.value("w").toDouble() * sx, m.value("h").toDouble() * sy, W, H);
             } else if (kind == QLatin1String("polygon")) {
                 // The bank has no outlines: a polygon goes as its bounding box.
                 double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
@@ -116,7 +159,7 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
                     x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
                 }
                 if (x1 < x0) continue;
-                e = {{"x", px(x0)}, {"y", px(y0)}, {"w", px(x1 - x0)}, {"h", px(y1 - y0)}};
+                e = box(x0, y0, x1 - x0, y1 - y0, W, H);
             } else {
                 continue;
             }
@@ -136,7 +179,9 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
             notes->append(QStringLiteral("image %1: no label (no marks, class or score)").arg(i));
             continue;
         }
-        QJsonObject ex{{"schemaVersion", 1}, {"area", t.area}, {"task", t.task}, {"session", session(rec)},
+        const QString task = rec.value("case").toString() == QLatin1String("crystal_drop") && isUv(rec, img)
+                                 ? QStringLiteral("crystallisation/uv-drop-class") : t.task;
+        QJsonObject ex{{"schemaVersion", 1}, {"area", t.area}, {"task", task}, {"session", session(rec)},
                        {"labelledBy", person ? "person" : "auto"}};
         QString date = day(img.value("time"));
         if (date.isEmpty()) date = day(rec.value("time"));
@@ -144,8 +189,8 @@ QList<BankExample> recordExamples(const QJsonObject &rec, QStringList *notes)
         if (!date.isEmpty()) ex.insert("date", date);
         if (!instrument.isEmpty()) ex.insert("instrument", QJsonObject{{"name", instrument}});
         QJsonObject acq;
-        addScalars(img.value("meta").toObject(), &acq);
-        addScalars(rec.value("subject").toObject(), &acq);
+        addAllowed(rec.value("case").toString(), img.value("meta").toObject(), &acq);
+        addAllowed(rec.value("case").toString(), rec.value("subject").toObject(), &acq);
         if (!acq.isEmpty()) ex.insert("acquisition", acq);
         for (const auto &l : std::as_const(labels)) {
             QJsonObject e = ex;

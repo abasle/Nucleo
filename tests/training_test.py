@@ -145,7 +145,8 @@ r1 = put_record("crystal_drop", DROP_KEY, [dict(imgA, role="drop", name="b5.png"
                 marks=[{"image": 0, "kind": "point", "x": 0.5, "y": 0.25, "units": "fraction", "label": "crystal", "number": 1},
                        {"image": 0, "kind": "box", "x": 20, "y": 10, "w": 30, "h": 40, "units": "px", "label": "crystal"}],
                 score=7, marked_by=USER, revision=2,
-                subject={"barcode": "CE00123", "drop": 1, "imaging_date": "2026-11-30", "well": "A1"})
+                subject={"barcode": "CE00123", "drop": 1, "imaging_date": "2026-11-30", "well": "A1", "imaging": "visible",
+                         "Zoom": 2, "crystal": "PiuB-1", "light": "/home/x/y"})
 r2 = put_record("diffraction_class", "diff-1", [imgB], cls="protein", status="validated", subject={"mount_id": "M42"})
 r3 = put_record("loop_centring", "scope:centring:1", [imgC], instrument="scope", time_="2026-11-29T08:00:00Z",
                 marks=[{"image": 0, "kind": "polygon", "points": [[0.1, 0.2], [0.5, 0.2], [0.3, 0.6]], "units": "fraction", "label": "loop"},
@@ -300,7 +301,7 @@ try:
     check("forward at start: 5 records, 4 forwarded with examples, 2 with none (no image, no label)",
           run.get("records") == 5 and run.get("forwarded") == 5 and run.get("examples") == 5 and run.get("skipped") == 2
           and run.get("failed") == 0, st_all)
-    drop = got(lambda e: e.get("task") == "crystallisation/drop-score")
+    drop = got(lambda e: e.get("task") == "crystallisation/drop-class")
     pts = [r for r in drop if r["example"]["label"]["kind"] == "points"]
     bxs = [r for r in drop if r["example"]["label"]["kind"] == "boxes"]
     p = pts[0]["example"] if pts else {}
@@ -313,8 +314,9 @@ try:
     check("crystal_drop: session = barcode/imaging date, date of the image, person, the stored image's bytes",
           p.get("session") == "CE00123/2026-11-30" and p.get("date") == "2026-11-30" and p.get("labelledBy") == "person"
           and pts[0]["raw"] == images[imgA["sha256"]] and p.get("schemaVersion") == 1, p)
-    check("crystal_drop: subject fields go in acquisition for the bank to sort (it drops barcode)",
-          p.get("acquisition", {}).get("well") == "A1" and p.get("acquisition", {}).get("barcode") == "CE00123", p)
+    check("crystal_drop: acquisition holds only the case's allowed imaging settings (no barcode, well, neutral-key names, paths)",
+          p.get("acquisition") == {"imaging": "visible", "zoom": 2}, p)
+    check("no client_id in what reaches the bank", all("client_id" not in r["example"] for r in received), received)
     d = got(lambda e: e.get("task") == "xray/diffraction-class")
     check("diffraction_class: scouteum, a class, validated counts as a person, session = mount_id",
           len(d) == 1 and d[0]["example"]["source"]["app"] == "scouteum" and d[0]["example"]["label"] == {"kind": "classes", "class": "protein"}
@@ -327,7 +329,7 @@ try:
           lcp and lcp[0]["labelledBy"] == "auto" and lcp[0]["instrument"] == {"name": "scope"} and lcp[0]["session"] == "scope:centring:1"
           and lcp[0]["date"] == "2026-11-29" and lc[0]["raw"] == images[imgC["sha256"]], lc)
     check("nothing for beam_centring (no image) or the atlas with no label",
-          not got(lambda e: e.get("task") in ("alignment/beam-centring", "processing/atlas")), received)
+          not got(lambda e: e.get("task") in ("alignment/centering", "processing/atlas")), received)
     ledger = json.load(open(f"{work}/storage/.nucleo/ai-examples/store-forward.json")) if os.path.exists(f"{work}/storage/.nucleo/ai-examples/store-forward.json") else {}
     if not ledger:
         for dp, _dn, fn in os.walk(work):
@@ -386,7 +388,7 @@ try:
           and qe["label"]["points"] == [{"x": 30, "y": 100, "class": "crystal"}] and qe["label"]["values"] == {"score": 3}
           and qe.get("labelledBy") == "person", q)
     st, s = call("GET", f"/ai/examples/{tw['examples'][0]['id']}") if tw.get("examples") else (0, {})
-    check("quick: the example's state, for its user", st == 200 and s.get("state") in ("queued", "sent") and s.get("task") == "crystallisation/drop-score", (st, s))
+    check("quick: the example's state, for its user", st == 200 and s.get("state") in ("queued", "sent") and s.get("task") == "crystallisation/drop-class", (st, s))
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [{"op": "update", "case": "crystal_drop", "key": DROP_KEY, "score": 9}]})
     tw = (o.get("training_writes") or [{}])[0]
     up = wait_for(lambda: len(got(lambda e: e.get("label", {}).get("values") == {"score": 9})) >= 2 and got(lambda e: e.get("label", {}).get("values") == {"score": 9}))
@@ -402,6 +404,14 @@ try:
     check("quick: a case the app does not declare: 502", st == 502 and code(o) == "training_not_recorded", o)
     st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [dict(qw, image={"root": "pics", "path": "q1.png"}, marks=[], score=None)]})
     check("quick: nothing to label: skipped", st == 200 and (o.get("training_writes") or [{}])[0].get("result") == "skipped", o)
+
+    uv = dict(qw, subject={"barcode": "CE010", "drop": 1, "imaging": "UV"}, score=None,
+              marks=[{"image": 0, "kind": "box", "x": 1.0, "y": 0.5, "w": 0, "h": 0, "units": "fraction", "label": "crystal"}])
+    st, o = call("POST", "/apps/traintest/quick/mark", {"writes": [uv]})
+    u = wait_for(lambda: got(lambda e: e.get("session") == "CE010"))
+    check("quick: a UV image goes to crystallisation/uv-drop-class; an empty box is sent 1 px wide and high, inside the image",
+          st == 200 and u and u[0]["example"]["task"] == "crystallisation/uv-drop-class"
+          and u[0]["example"]["label"]["boxes"] == [{"x": 299, "y": 100, "w": 1, "h": 1, "class": "crystal"}], (o, u))
 
     # ---- a job's training.jsonl: to the bank
     st, proj = call("POST", "/apps/traintest/projects", {"name": "export"})

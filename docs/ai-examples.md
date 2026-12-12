@@ -1,4 +1,4 @@
-# Training examples to mff-ai's training-data bank (Nucleo 0.29.0)
+# Training examples to mff-ai's training-data bank (Nucleo 0.29.0, task names and allowlist 0.29.1)
 
 **The user's order of 12/12/2026, via master.** mff-ai is building a training-data bank. Its sources are:
 - CrystalEye (MX crystallisation);
@@ -92,7 +92,7 @@ Nucleo's own refusals are errors (`{"error": {code, message, details: {field}}}`
 | `201`, or `200` with `duplicate: true` | sent |
 | `400`, `403`, `409` with code `conflict` (the id, or this image and label, already in the bank with other content) | refused: final, nothing is written by mff-ai |
 | `401` | the relay pauses 10 min (service log warning); the example stays queued |
-| `404` (an upload expired after 60 min), `409` with code `bad_index` (a chunk out of order), `503` (the bank's folder cannot be written), any other answer or none | tried again from the start after 1 min, doubling to 30 min |
+| `404` (an upload expired after 60 min), `409` with code `bad_index` (a chunk out of order), `503` (the bank's folder cannot be written), `500` (for example the bank's tables not yet made by the AI module's Apply Schema), any other answer or none | tried again from the start after 1 min, doubling to 30 min |
 | no delivery in 7 days | refused, "not delivered in 7 days" |
 
 - **The token:** the same `[ai] token_file` as the AI link (the MFF service token for `nucleo`). It is read at each call, never logged and never sent anywhere else.
@@ -116,7 +116,7 @@ With no `endpoint` or `token_file`, the relay is off. Then the `/ai/examples` an
 2. **cryoSPARC processing (`cryoem`)** comes from the mff-cryoem module straight to mff-ai, not through Nucleo (mff-ai, 12/12/2026). Should CREMP's jobs also send `cryoem` examples (registration `"ai_source": "cryoem"`) once CREMP is on Nucleo? The old store's cryo-EM cases (atlas, square, hole, micrograph) are sent as `cryoem` `processing/...` (§8.1).
 3. **Production:** `[ai] endpoint` and `token_file` are already set for the AI link, so deploying 0.29.0 switches the relay on. Each app (CrystalEye) and instrument (TemControl, Scouteum) then needs its `ai_source` before it can send through §4. An app's `_training_writes` need no `ai_source`: the case decides the source (§8.1).
 4. **Retention:** Nucleo keeps sent and refused states 30 days and gives up after 7 days of failed delivery. Are these right?
-5. **For mff-ai** (§8.1): the bank has no outlines (a polygon is sent as its bounding box), no update (a changed score is a new example of the same image), and one task may receive several label kinds (crystal_drop points with the score, or boxes with it). Nothing is lost: the old store keeps the originals.
+5. **Settled with mff-ai (12/12/2026):** one task per case with several label kinds; a changed score is a new example; polygons go as their bounding box (the old store keeps the outlines). A `client_id` stays on Nucleo's side: it is never in the body sent to the bank.
 
 ## 8. Nucleo's old training store and app training writes (12/12/2026)
 
@@ -128,27 +128,32 @@ Master's decision of 12/12/2026: the old training store (`docs/training-store.md
 
   | Case | `source.app` | `area` | `task` |
   |---|---|---|---|
-  | `crystal_drop` | `crystaleye` | `mx` | `crystallisation/drop-score` |
+  | `crystal_drop` | `crystaleye` | `mx` | `crystallisation/drop-class`; a UV image (`imaging` or `light` holding "uv", in the image's `meta` or the subject) `crystallisation/uv-drop-class` |
   | `loop_centring` | `scouteum` | `mx` | `xray/loop-centring` |
   | `xray_centring` | `scouteum` | `mx` | `xray/xray-centring` |
   | `diffraction_class` | `scouteum` | `mx` | `xray/diffraction-class` |
   | `data_collection` | `scouteum` | `mx` | `xray/data-collection` |
   | `crystal_volume` | `scouteum` | `mx` | `xray/crystal-volume` |
   | `cryoem_atlas`, `cryoem_square`, `cryoem_hole`, `cryoem_micrograph` | `cryoem` | `cryoem` | `processing/atlas`, `processing/square`, `processing/hole`, `processing/micrograph` |
-  | `beam_centring` | `temcontrol` | `cryoem` | `alignment/beam-centring` |
+  | `beam_centring` | `temcontrol` | `cryoem` | `alignment/centering` |
 
+  The bank registers only each source's prefix; the names below it were confirmed by mff-ai and master on 12/12/2026 (0.29.1). One task per case: its points, boxes, classes and values examples share it, and the bank keeps the kind on each example.
 - **One example per image and label kind** (the bank's example is one image with one label):
   - the image's point marks → `points`, its box marks → `boxes`, its polygons → `boxes` (their bounding box); each mark's `label` is the point's or box's `class`;
   - the record's `class` → `classes`;
   - the record's `score` → `values: {"score": n}` on each of those, or alone (`values`) when the image has no marks and the record no class;
   - an image with none of these gives no example. A record with no image gives none (`beam_centring` episodes with no frames, `data_collection` without images).
   - Fractions are turned into pixels of the image (`x × width`, `y × height`, to 0.01 px); px marks are kept.
+  - A box is at least 1 px wide and high, kept inside the image (0.29.1): the bank refuses an empty box, and the whole example with it.
 - **Other fields:**
   - `session`: the subject's `session`; else `barcode/imaging_date` (a plate inspection), or `barcode`; else `mount_id`; else the record's key; else its id. The bank turns it into its own code and never stores it.
   - `date`: the image's `time`, else the record's `time`, else its creation day.
   - `labelledBy`: `person` when the record has a `marked_by` or a reviewer validated or edited it; else `auto`.
   - `instrument`: `{"name": <the writing instrument>}` when there is one.
-  - `acquisition`: the image's `meta` and the record's `subject`, their scalar fields only (numbers, true/false, text of 64 characters at most). The bank anonymises them: it drops `barcode`, names and the rest (its "What the bank removes"); Nucleo sends them as they are.
+  - `acquisition` (0.29.1): an allowlist of imaging settings per case group, taken from the image's `meta` and the record's `subject` (keys matched without case, sent in lower case). Values are numbers or true/false; text only for `imaging` and `light`, at most 32 characters of letters, digits, space and `_ . + -`. Nothing else is sent, so a sample or construct name under a neutral key never leaves Nucleo (mff-ai's request: its own anonymising is the second layer).
+    - `crystal_drop`: imaging, light, uv, zoom, focus, exposure_ms, exposure_s, exposure, z_slices, slices, binning, inspection, inspection_number, days_since_setup, temperature, temperature_c, temperature_k, wavelength_nm.
+    - the Scouteum cases: zoom, light, exposure_ms, exposure_s, exposure, binning, wavelength, wavelength_a, energy_ev, energy_kev, transmission, transmission_percent, beam_size_um, beam_width_um, beam_height_um, flux, oscillation_deg, omega_deg, phi_deg, kappa_deg, chi_deg, detector_distance_mm, resolution_a, temperature, temperature_k.
+    - the cryo-EM cases and `beam_centring`: magnification, pixel_size_a, pixel_size_nm, binning, exposure_s, exposure_ms, dose, dose_e_a2, defocus_um, voltage_kv, spot_size, intensity, c2_aperture_um, objective_aperture_um, tilt_deg, frames, temperature, temperature_k.
   - `raw`: the image's stored bytes. A WebP image (which the old store accepted) is sent as PNG, decoded once; the bank takes PNG, TIFF, JPEG and MRC only. No `marked` image: the bank draws the label.
 
 ### 8.2 App training writes go to the bank
